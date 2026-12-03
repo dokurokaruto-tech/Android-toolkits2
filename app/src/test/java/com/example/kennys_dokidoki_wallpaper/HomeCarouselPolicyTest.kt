@@ -40,9 +40,15 @@ class HomeCarouselPolicyTest {
     }
 
     @Test
-    fun firstSectionIsAllImagesAndSecondIsSets() {
-        assertEquals(HomeSection.ALL_IMAGES, HomeSection.entries.first())
-        assertEquals(HomeSection.IMAGE_SETS, HomeSection.entries[1])
+    fun homeSectionsIncludeMusicAfterVisual() {
+        assertEquals(
+            listOf(HomeSection.VISUAL, HomeSection.MUSIC, HomeSection.DIARY, HomeSection.SETTINGS),
+            HomeSection.entries
+        )
+        assertEquals("ビジュアル", HomeSection.VISUAL.label)
+        assertEquals("ミュージック", HomeSection.MUSIC.label)
+        assertEquals(R.id.nav_all_images, HomeSection.VISUAL.navId)
+        assertEquals(null, HomeSection.MUSIC.navId)
     }
 
     @Test
@@ -63,8 +69,8 @@ class HomeCarouselPolicyTest {
     }
 
     @Test
-    fun unknownKeyFallsBackToAllImages() {
-        assertEquals(HomeSection.ALL_IMAGES, HomeSection.of(null))
-        assertEquals(HomeSection.BUILDER, HomeSection.of("BUILDER"))
+    fun unknownKeyFallsBackToVisual() {
+        assertEquals(HomeSection.VISUAL, HomeSection.of(null))
+        assertEquals(HomeSection.SETTINGS, HomeSection.of("SETTINGS"))
     }
 }

@@ -201,6 +201,7 @@ class HomeCarouselActivity : AppCompatActivity() {
 
     /** 専用画面を持つ機能はその Activity へ、それ以外は MainActivity の該当画面へ */
     private fun intentFor(section: HomeSection): Intent = when (section) {
+        HomeSection.MUSIC -> Intent(this, MusicActivity::class.java)
         HomeSection.DIARY -> Intent(this, DiaryCalendarActivity::class.java)
         else -> Intent(this, MainActivity::class.java)
             .putExtra(HomeSection.EXTRA_KEY, section.name)

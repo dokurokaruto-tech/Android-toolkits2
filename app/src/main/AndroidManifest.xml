@@ -41,6 +41,11 @@
             android:name=".MainActivity"
             android:exported="false" />
         <activity
+            android:name=".MusicActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Kennys.Music"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name=".DiaryCalendarActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />

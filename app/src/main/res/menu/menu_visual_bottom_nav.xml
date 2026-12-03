@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@id/nav_all_images"
+        android:icon="@drawable/ic_home_all_images"
+        android:title="全画像" />
+    <item
+        android:id="@id/nav_sets"
+        android:icon="@drawable/ic_home_image_sets"
+        android:title="イメージセット" />
+    <item
+        android:id="@id/nav_tag_prompts"
+        android:icon="@drawable/ic_home_tags"
+        android:title="タグ" />
+    <item
+        android:id="@id/nav_builder"
+        android:icon="@drawable/ic_home_builder"
+        android:title="画像生成" />
+</menu>

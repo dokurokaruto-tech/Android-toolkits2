@@ -510,12 +510,12 @@ class MyWallpaperService : WallpaperService() {
             }
         }
 
-        private fun openToolFinderSection(section: HomeSection) {
-            val intent = if (section == HomeSection.DIARY) {
+        private fun openToolFinderSection(section: ToolFinderSection) {
+            val intent = if (section == ToolFinderSection.DIARY) {
                 Intent(applicationContext, DiaryCalendarActivity::class.java)
             } else {
                 Intent(applicationContext, MainActivity::class.java)
-                    .putExtra(HomeSection.EXTRA_KEY, section.name)
+                    .putExtra(MainActivity.EXTRA_SECTION_ID, section.navId)
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             launchActivityFromWallpaper(
@@ -1552,8 +1552,21 @@ private enum class ToolFinderTarget {
     SECTION
 }
 
+private enum class ToolFinderSection(
+    val iconRes: Int,
+    val iconColorRes: Int,
+    val navId: Int?
+) {
+    ALL_IMAGES(R.drawable.ic_home_all_images, R.color.home_all_images_icon, R.id.nav_all_images),
+    IMAGE_SETS(R.drawable.ic_home_image_sets, R.color.home_image_sets_icon, R.id.nav_sets),
+    TAGS(R.drawable.ic_home_tags, R.color.home_tags_icon, R.id.nav_tag_prompts),
+    BUILDER(R.drawable.ic_home_builder, R.color.home_builder_icon, R.id.nav_builder),
+    DIARY(R.drawable.ic_home_diary, R.color.home_diary_icon, null),
+    SETTINGS(R.drawable.ic_home_settings, R.color.home_settings_icon, R.id.nav_settings)
+}
+
 private data class ToolFinderOption(
-    val section: HomeSection,
+    val section: ToolFinderSection,
     val label: String,
     val angle: Float
 )
@@ -1602,16 +1615,16 @@ private class ToolFinderOverlay(
     private var lastX = centerX
     private var lastY = centerY
     private var selectedTarget = ToolFinderTarget.NONE
-    private var selectedSection: HomeSection? = null
+    private var selectedSection: ToolFinderSection? = null
 
     // Fixed angles keep each tool in a predictable position.
     private val options = listOf(
-        ToolFinderOption(HomeSection.ALL_IMAGES, "全画像", ToolFinderSpec.OPTION_ANGLE_START),
-        ToolFinderOption(HomeSection.IMAGE_SETS, "セット", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP),
-        ToolFinderOption(HomeSection.TAGS, "タグ", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP * 2f),
-        ToolFinderOption(HomeSection.BUILDER, "生成", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP * 3f),
-        ToolFinderOption(HomeSection.DIARY, "日記", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP * 4f),
-        ToolFinderOption(HomeSection.SETTINGS, "設定", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP * 5f)
+        ToolFinderOption(ToolFinderSection.ALL_IMAGES, "全画像", ToolFinderSpec.OPTION_ANGLE_START),
+        ToolFinderOption(ToolFinderSection.IMAGE_SETS, "セット", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP),
+        ToolFinderOption(ToolFinderSection.TAGS, "タグ", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP * 2f),
+        ToolFinderOption(ToolFinderSection.BUILDER, "生成", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP * 3f),
+        ToolFinderOption(ToolFinderSection.DIARY, "日記", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP * 4f),
+        ToolFinderOption(ToolFinderSection.SETTINGS, "設定", ToolFinderSpec.OPTION_ANGLE_START + ToolFinderSpec.OPTION_ANGLE_STEP * 5f)
     )
 
     private val optionIcons = options.associate { option ->
@@ -1619,7 +1632,7 @@ private class ToolFinderOverlay(
             ?.mutate()
             ?.apply { setTint(ContextCompat.getColor(context, option.section.iconColorRes)) }
     }
-    private val appIcon = ContextCompat.getDrawable(context, HomeSection.ALL_IMAGES.iconRes)
+    private val appIcon = ContextCompat.getDrawable(context, HomeSection.VISUAL.iconRes)
         ?.mutate()
         ?.apply { setTint(appColor) }
     private val chatIcon = ContextCompat.getDrawable(context, R.drawable.ic_md3_smart_toy)
@@ -1721,7 +1734,7 @@ private class ToolFinderOverlay(
 
     fun isChatSelected(): Boolean = selectedTarget == ToolFinderTarget.CHAT
 
-    fun selectedSection(): HomeSection? =
+    fun selectedSection(): ToolFinderSection? =
         selectedSection.takeIf { selectedTarget == ToolFinderTarget.SECTION }
 
     fun beginClosing() {

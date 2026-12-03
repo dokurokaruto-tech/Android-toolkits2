@@ -1,0 +1,166 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import android.app.Dialog
+import android.content.Context
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.SeekBar
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * フルスクリーンの再生コントロールダイアログ。
+ */
+internal class MusicNowPlayingDialog(
+    private val context: Context,
+    private val onAddToPlaylist: (MusicTrack) -> Unit
+) {
+
+    private companion object {
+        const val SEEK_MAX = 1000
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var draggingSeekBar = false
+    private var lastArtPath: String? = null
+
+    fun show() {
+        val view = LayoutInflater.from(context).inflate(R.layout.dialog_music_now_playing, null)
+        val dlg = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dlg.setContentView(view)
+        dlg.setOnDismissListener { scope.cancel() }
+
+        val root = view.findViewById<View>(R.id.now_playing_root)
+        val baseTop = root.paddingTop
+        val baseBottom = root.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(v.paddingLeft, baseTop + bars.top, v.paddingRight, baseBottom + bars.bottom)
+            insets
+        }
+
+        val btnDismiss = view.findViewById<ImageButton>(R.id.btn_now_dismiss)
+        val tvQueuePos = view.findViewById<TextView>(R.id.tv_now_queue_pos)
+        val btnAddPlaylist = view.findViewById<ImageButton>(R.id.btn_now_add_playlist)
+        val ivPlaceholder = view.findViewById<ImageView>(R.id.iv_now_placeholder)
+        val ivArt = view.findViewById<ImageView>(R.id.iv_now_art)
+        val tvTitle = view.findViewById<TextView>(R.id.tv_now_title)
+        val tvArtist = view.findViewById<TextView>(R.id.tv_now_artist)
+        val btnFavorite = view.findViewById<ImageButton>(R.id.btn_now_favorite)
+        val seekBar = view.findViewById<SeekBar>(R.id.seek_now_playing)
+        val tvElapsed = view.findViewById<TextView>(R.id.tv_now_elapsed)
+        val tvDuration = view.findViewById<TextView>(R.id.tv_now_duration)
+        val btnShuffle = view.findViewById<ImageButton>(R.id.btn_now_shuffle)
+        val btnPrev = view.findViewById<ImageButton>(R.id.btn_now_prev)
+        val btnPlayPause = view.findViewById<View>(R.id.btn_now_play_pause)
+        val ivPlayPause = view.findViewById<ImageView>(R.id.iv_now_play_pause)
+        val btnNext = view.findViewById<ImageButton>(R.id.btn_now_next)
+        val btnRepeat = view.findViewById<ImageButton>(R.id.btn_now_repeat)
+
+        btnDismiss.setOnClickListener { dlg.dismiss() }
+        btnAddPlaylist.setOnClickListener {
+            MusicPlayerController.state.value.currentTrack?.let(onAddToPlaylist)
+        }
+        btnFavorite.setOnClickListener {
+            MusicPlayerController.state.value.currentTrack?.let { track ->
+                MusicLibraryStore.toggleFavorite(context, track.id)
+            }
+        }
+        btnShuffle.setOnClickListener { MusicPlayerController.toggleShuffle() }
+        btnPrev.setOnClickListener { MusicPlayerController.previous(context) }
+        btnPlayPause.setOnClickListener { MusicPlayerController.togglePlayPause(context) }
+        btnNext.setOnClickListener { MusicPlayerController.next(context) }
+        btnRepeat.setOnClickListener { MusicPlayerController.cycleRepeat() }
+
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) {
+                    return
+                }
+                val dur = MusicPlayerController.state.value.durationMs
+                val targetMs = (dur * progress) / SEEK_MAX
+                tvElapsed.text = MusicDrivePolicy.formatDuration(targetMs)
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {
+                draggingSeekBar = true
+            }
+
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                draggingSeekBar = false
+                val dur = MusicPlayerController.state.value.durationMs
+                val progress = sb?.progress ?: 0
+                MusicPlayerController.seekTo((dur * progress) / SEEK_MAX)
+            }
+        })
+
+        scope.launch {
+            MusicPlayerController.state.collect { st ->
+                val track = st.currentTrack
+                if (track == null) {
+                    dlg.dismiss()
+                    return@collect
+                }
+                tvTitle.text = track.title
+                tvArtist.text = track.artist
+                tvQueuePos.text = if (st.queue.isNotEmpty() && st.queueIndex >= 0) {
+                    "${st.queueIndex + 1} / ${st.queue.size}"
+                } else {
+                    ""
+                }
+
+                if (lastArtPath != track.artPath) {
+                    lastArtPath = track.artPath
+                    MusicArtworkBinder.bind(ivArt, ivPlaceholder, track.artPath)
+                }
+
+                btnFavorite.setImageResource(
+                    if (track.isFavorite) R.drawable.ic_music_heart else R.drawable.ic_music_heart_outline
+                )
+                ivPlayPause.setImageResource(
+                    if (st.isPlaying) R.drawable.ic_music_pause else R.drawable.ic_music_play
+                )
+
+                val accent = ContextCompat.getColor(context, R.color.music_accent)
+                val muted = ContextCompat.getColor(context, R.color.music_text_secondary)
+                btnShuffle.setColorFilter(if (st.shuffleEnabled) accent else muted)
+                when (st.repeatMode) {
+                    RepeatMode.OFF -> {
+                        btnRepeat.setImageResource(R.drawable.ic_music_repeat)
+                        btnRepeat.setColorFilter(muted)
+                    }
+                    RepeatMode.ALL -> {
+                        btnRepeat.setImageResource(R.drawable.ic_music_repeat)
+                        btnRepeat.setColorFilter(accent)
+                    }
+                    RepeatMode.ONE -> {
+                        btnRepeat.setImageResource(R.drawable.ic_music_repeat_one)
+                        btnRepeat.setColorFilter(accent)
+                    }
+                }
+
+                tvDuration.text = MusicDrivePolicy.formatDuration(st.durationMs)
+                if (!draggingSeekBar) {
+                    tvElapsed.text = MusicDrivePolicy.formatDuration(st.positionMs)
+                    val progress = if (st.durationMs > 0L) {
+                        ((st.positionMs * SEEK_MAX) / st.durationMs).toInt().coerceIn(0, SEEK_MAX)
+                    } else {
+                        0
+                    }
+                    seekBar.progress = progress
+                }
+            }
+        }
+
+        dlg.show()
+    }
+}

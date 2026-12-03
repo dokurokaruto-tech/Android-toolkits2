@@ -31,6 +31,7 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
+import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.floatingactionbutton.FloatingActionButton
@@ -68,6 +69,8 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     private lateinit var recyclerViewPresets: RecyclerView
     private lateinit var fabAdd: FloatingActionButton
     private lateinit var fabAddPromptCategory: FloatingActionButton
+    private lateinit var bottomNavVisual: BottomNavigationView
+    private var syncingBottomNav = false
     private lateinit var selectedStripAdapter: SelectedCardStripAdapter
     private lateinit var selectedStrip: CollapsibleCardStrip
     private var isStripCollapsed = false
@@ -690,7 +693,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.hasExtra(HomeSection.EXTRA_KEY)) {
+        if (intent.hasExtra(HomeSection.EXTRA_KEY) || intent.hasExtra(EXTRA_SECTION_ID)) {
             showSection(sectionIdFrom(intent))
         }
         handleChatConciergeExtras(intent)
@@ -851,6 +854,19 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         recyclerViewPromptCards = findViewById(R.id.recycler_view_prompt_cards)
         recyclerViewPresets = findViewById(R.id.recycler_view_presets)
         fabAddPromptCategory = findViewById(R.id.fab_add_prompt_category)
+        bottomNavVisual = findViewById(R.id.bottom_nav_visual)
+        // ルートViewでシステムバー下余白を適用済みなので、ボトムバー側の二重余白を防ぐ。
+        ViewCompat.setOnApplyWindowInsetsListener(bottomNavVisual) { v, insets ->
+            v.setPadding(0, 0, 0, 0)
+            insets
+        }
+        bottomNavVisual.setOnItemSelectedListener { item ->
+            if (syncingBottomNav || item.itemId == currentSectionId) {
+                return@setOnItemSelectedListener true
+            }
+            showSection(item.itemId)
+            true
+        }
         
         selectionActionBar = findViewById(R.id.selection_action_bar)
         tvSelectionCount = findViewById(R.id.tv_selection_count)
@@ -2795,13 +2811,22 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
 
 
 
-    /** カルーセルホームが指定した機能。専用画面を持つ機能はここには来ない */
-    private fun sectionIdFrom(intent: Intent): Int =
-        HomeSection.of(intent.getStringExtra(HomeSection.EXTRA_KEY)).navId ?: R.id.nav_all_images
+    /** カルーセルホームや壁紙メニューが指定した機能。専用画面を持つ機能はここには来ない */
+    private fun sectionIdFrom(intent: Intent): Int {
+        val explicit = intent.getIntExtra(EXTRA_SECTION_ID, 0)
+        if (explicit != 0) {
+            return explicit
+        }
+        return HomeSection.of(intent.getStringExtra(HomeSection.EXTRA_KEY)).navId ?: R.id.nav_all_images
+    }
 
-    /** カルーセルホームから渡された機能だけを出す。画面の切り替えはここに集約する */
+    /** 画面の切り替えはここに集約し、ビジュアル配下の4画面ではボトムメニューを同期する */
     private fun showSection(sectionId: Int) {
         currentSectionId = sectionId
+        if (sectionId != R.id.nav_all_images && allImagesAdapter.isSelectionMode) {
+            allImagesAdapter.stopSelectionMode()
+        }
+        syncBottomNav(sectionId)
         recyclerViewAllImages.visibility = View.GONE
         recyclerViewSets.visibility = View.GONE
         recyclerViewTagPrompts.visibility = View.GONE
@@ -2832,6 +2857,21 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             R.id.nav_settings -> { 
                 settingsLayout.visibility = View.VISIBLE
             }
+        }
+    }
+
+    /** ビジュアル配下の4画面でのみボトムメニューを表示し、選択タブを同期する */
+    private fun syncBottomNav(sectionId: Int) {
+        val isVisualSection = sectionId in VISUAL_SECTION_IDS
+        bottomNavVisual.visibility = if (isVisualSection) View.VISIBLE else View.GONE
+        if (!isVisualSection || bottomNavVisual.selectedItemId == sectionId) {
+            return
+        }
+        syncingBottomNav = true
+        try {
+            bottomNavVisual.selectedItemId = sectionId
+        } finally {
+            syncingBottomNav = false
         }
     }
 
@@ -3947,6 +3987,17 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         allImagesAdapter.updateList(pinned)
         tvFilterCount.text = "${pinned.size} 枚"
         updateActiveImageHighlight()
+    }
+
+    companion object {
+        const val EXTRA_SECTION_ID = "MAIN_SECTION_ID"
+
+        private val VISUAL_SECTION_IDS = setOf(
+            R.id.nav_all_images,
+            R.id.nav_sets,
+            R.id.nav_tag_prompts,
+            R.id.nav_builder
+        )
     }
 }
 

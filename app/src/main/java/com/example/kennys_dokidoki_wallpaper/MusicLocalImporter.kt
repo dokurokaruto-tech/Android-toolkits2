@@ -1,0 +1,87 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.FileOutputStream
+import java.util.UUID
+
+/**
+ * SAF（端末ファイル選択）から選ばれた音声ファイルをアプリ内部領域へコピーし、
+ * メタデータ抽出のうえライブラリへ登録するインポーター。
+ */
+internal object MusicLocalImporter {
+
+    private const val BUFFER_SIZE = 16 * 1024
+
+    suspend fun importUris(context: Context, uris: List<Uri>): Int = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        MusicLibraryStore.ensureLoaded(app)
+        var imported = 0
+        for (uri in uris) {
+            runCatching {
+                val fileName = resolveDisplayName(app, uri) ?: "track_${System.currentTimeMillis()}.mp3"
+                val ext = MusicDrivePolicy.extensionOf(fileName).ifEmpty { "mp3" }
+                val trackId = UUID.randomUUID().toString()
+                val destFile = MusicLibraryStore.audioFileFor(app, trackId, ext)
+
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) {
+                                break
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                } ?: return@runCatching
+
+                val (fallbackTitle, fallbackArtist) = MusicDrivePolicy.parseFileNameMeta(fileName, "Local")
+                val artFile = MusicLibraryStore.artFileFor(app, trackId)
+                val meta = MusicMetadataReader.extract(
+                    audioFile = destFile,
+                    artDestFile = artFile,
+                    fallbackTitle = fallbackTitle,
+                    fallbackArtist = fallbackArtist,
+                    fallbackAlbum = "Local Songs"
+                )
+                MusicLibraryStore.upsertTrack(
+                    app,
+                    MusicTrack(
+                        id = trackId,
+                        driveFileId = null,
+                        title = meta.title,
+                        artist = meta.artist,
+                        album = meta.album,
+                        durationMs = meta.durationMs,
+                        localPath = destFile.absolutePath,
+                        artPath = meta.artPath,
+                        driveFolderId = null,
+                        isFavorite = false,
+                        addedAtMs = System.currentTimeMillis()
+                    )
+                )
+                imported++
+            }
+        }
+        imported
+    }
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String? {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        return cursor.getString(idx)
+                    }
+                }
+            }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+}

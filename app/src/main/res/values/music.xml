@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="music_bg">#000000</color>
+    <color name="music_surface">#141416</color>
+    <color name="music_surface_elevated">#1C1C1E</color>
+    <color name="music_divider">#1F1F22</color>
+    <color name="music_accent">#FA2D48</color>
+    <color name="music_accent_dim">#40FA2D48</color>
+    <color name="music_text_primary">#FFFFFF</color>
+    <color name="music_text_secondary">#8E8E93</color>
+    <color name="music_bottom_bar_bg">#F2121214</color>
+
+    <style name="Theme.Kennys.Music" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/music_accent</item>
+        <item name="colorOnPrimary">@color/music_text_primary</item>
+        <item name="colorPrimaryContainer">#3A101A</item>
+        <item name="colorOnPrimaryContainer">#FFD9DF</item>
+        <item name="colorSecondary">@color/music_accent</item>
+        <item name="colorSurface">@color/music_surface</item>
+        <item name="colorOnSurface">@color/music_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/music_text_secondary</item>
+        <item name="android:colorBackground">@color/music_bg</item>
+        <item name="android:windowBackground">@color/music_bg</item>
+        <item name="android:statusBarColor">@color/music_bg</item>
+        <item name="android:navigationBarColor">@color/music_surface</item>
+    </style>
+
+    <string name="music_library_title">Library</string>
+    <string name="music_home_title">Home</string>
+    <string name="music_search_title">Search</string>
+    <string name="music_import">Import</string>
+    <string name="music_favorites">Favorites</string>
+    <string name="music_playlists">Playlists</string>
+    <string name="music_local_songs">Local Songs</string>
+    <string name="music_section_playlist">Playlist</string>
+    <string name="music_tab_home">Home</string>
+    <string name="music_tab_library">Library</string>
+    <string name="music_tab_search">Search</string>
+    <string name="music_drive_title">Google Drive から取り込み</string>
+    <string name="music_drive_hint">Google Drive フォルダの共有リンクを貼り付け</string>
+    <string name="music_drive_load">読み込み</string>
+    <string name="music_drive_download_all">すべてダウンロード</string>
+    <string name="music_drive_download_selected">選択をダウンロード</string>
+    <string name="music_drive_sync_playlist">このフォルダをプレイリストに追加</string>
+    <string name="music_search_hint">曲名・アーティスト・プレイリストを検索</string>
+</resources>

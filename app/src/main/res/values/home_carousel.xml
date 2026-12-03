@@ -5,6 +5,10 @@
     <dimen name="home_carousel_dot_size">6dp</dimen>
 
     <!-- 機能ごとの色。地の色と、その上に乗るアイコンの色を対にする -->
+    <color name="home_visual_container">#4F378B</color>
+    <color name="home_visual_icon">#EADDFF</color>
+    <color name="home_music_container">#5E1428</color>
+    <color name="home_music_icon">#FF6B86</color>
     <color name="home_all_images_container">#4F378B</color>
     <color name="home_all_images_icon">#EADDFF</color>
     <color name="home_image_sets_container">#14504F</color>
@@ -18,7 +22,7 @@
     <color name="home_settings_container">#3A4A5E</color>
     <color name="home_settings_icon">#CFE0F5</color>
 
-    <!-- 旧ボトムメニューのID。画面の切り替え先を指す名前として残す -->
+    <!-- MainActivity内の各機能ID。ビジュアル画面のボトムメニューと設定切り替えに使う -->
     <item name="nav_all_images" type="id" />
     <item name="nav_sets" type="id" />
     <item name="nav_tag_prompts" type="id" />

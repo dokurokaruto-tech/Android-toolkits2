@@ -25,24 +25,24 @@ class HomeSectionOrderTest {
 
     @Test
     fun unknownAndDuplicateNamesAreDropped() {
-        val saved = listOf("GONE_FEATURE", HomeSection.TAGS.name, HomeSection.TAGS.name)
+        val saved = listOf("ALL_IMAGES", "TAGS", HomeSection.SETTINGS.name, HomeSection.SETTINGS.name)
         val merged = HomeSectionOrder.merge(saved, all)
-        assertEquals(HomeSection.TAGS, merged.first())
+        assertEquals(HomeSection.SETTINGS, merged.first())
         assertEquals(all.size, merged.size)
     }
 
     @Test
     fun moveReordersOneItem() {
-        val order = listOf(HomeSection.ALL_IMAGES, HomeSection.TAGS, HomeSection.DIARY)
+        val order = listOf(HomeSection.VISUAL, HomeSection.DIARY, HomeSection.SETTINGS)
         assertEquals(
-            listOf(HomeSection.TAGS, HomeSection.ALL_IMAGES, HomeSection.DIARY),
+            listOf(HomeSection.DIARY, HomeSection.VISUAL, HomeSection.SETTINGS),
             HomeSectionOrder.move(order, 0, 1)
         )
     }
 
     @Test
     fun moveOutOfRangeKeepsOrder() {
-        val order = listOf(HomeSection.ALL_IMAGES, HomeSection.TAGS)
+        val order = listOf(HomeSection.VISUAL, HomeSection.DIARY)
         assertEquals(order, HomeSectionOrder.move(order, 0, 5))
         assertEquals(order, HomeSectionOrder.move(order, 1, 1))
     }

@@ -13,21 +13,13 @@ enum class HomeSection(
     val iconColorRes: Int,
     val navId: Int?
 ) {
-    ALL_IMAGES(
-        "全画像", R.drawable.ic_home_all_images,
-        R.color.home_all_images_container, R.color.home_all_images_icon, R.id.nav_all_images
+    VISUAL(
+        "ビジュアル", R.drawable.ic_home_visual,
+        R.color.home_visual_container, R.color.home_visual_icon, R.id.nav_all_images
     ),
-    IMAGE_SETS(
-        "イメージセット", R.drawable.ic_home_image_sets,
-        R.color.home_image_sets_container, R.color.home_image_sets_icon, R.id.nav_sets
-    ),
-    TAGS(
-        "タグ", R.drawable.ic_home_tags,
-        R.color.home_tags_container, R.color.home_tags_icon, R.id.nav_tag_prompts
-    ),
-    BUILDER(
-        "画像生成", R.drawable.ic_home_builder,
-        R.color.home_builder_container, R.color.home_builder_icon, R.id.nav_builder
+    MUSIC(
+        "ミュージック", R.drawable.ic_home_music,
+        R.color.home_music_container, R.color.home_music_icon, null
     ),
     DIARY(
         "日記", R.drawable.ic_home_diary,
@@ -41,6 +33,6 @@ enum class HomeSection(
     companion object {
         const val EXTRA_KEY = "HOME_SECTION"
 
-        fun of(key: String?): HomeSection = entries.firstOrNull { it.name == key } ?: ALL_IMAGES
+        fun of(key: String?): HomeSection = entries.firstOrNull { it.name == key } ?: VISUAL
     }
 }

@@ -1,0 +1,399 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/**
+ * 楽曲・プレイリスト・Google Drive フォルダ参照の永続化とインメモリ状態を管理する。
+ * `filesDir/music/library.json` へ原子的に書き出し、StateFlow で UI へ即時通知する。
+ */
+object MusicLibraryStore {
+
+    private const val DIR_MUSIC = "music"
+    private const val DIR_AUDIO = "audio"
+    private const val DIR_ART = "art"
+    private const val FILE_LIBRARY = "library.json"
+
+    private val lock = Any()
+    private var loaded = false
+
+    private val _snapshot = MutableStateFlow(MusicLibrarySnapshot())
+    val snapshot: StateFlow<MusicLibrarySnapshot> = _snapshot.asStateFlow()
+
+    fun ensureLoaded(context: Context) {
+        synchronized(lock) {
+            if (loaded) {
+                return
+            }
+            val app = context.applicationContext
+            val raw = AtomicFiles.readUtf8(libraryFile(app))
+            val parsed = if (raw != null) parseSnapshot(raw) else MusicLibrarySnapshot()
+            // 物理ファイルが消えた曲は静かに除外して不整合を防ぐ。
+            val validTracks = parsed.tracks.filter { File(it.localPath).isFile }
+            val validIds = validTracks.mapTo(mutableSetOf()) { it.id }
+            val cleanPlaylists = parsed.playlists.map { pl ->
+                pl.copy(trackIds = pl.trackIds.filter { it in validIds })
+            }
+            _snapshot.value = parsed.copy(tracks = validTracks, playlists = cleanPlaylists)
+            loaded = true
+        }
+    }
+
+    fun audioFileFor(context: Context, trackId: String, extension: String): File {
+        val ext = extension.lowercase().ifBlank { "mp3" }
+        val dir = File(musicRoot(context.applicationContext), DIR_AUDIO)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return File(dir, "$trackId.$ext")
+    }
+
+    fun artFileFor(context: Context, key: String): File {
+        val dir = File(musicRoot(context.applicationContext), DIR_ART)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return File(dir, "$key.jpg")
+    }
+
+    fun findTrackByDriveId(driveFileId: String): MusicTrack? =
+        _snapshot.value.tracks.firstOrNull { it.driveFileId == driveFileId && File(it.localPath).isFile }
+
+    fun saveDriveFolder(context: Context, folderId: String, url: String, name: String) {
+        update(context) { current ->
+            val now = System.currentTimeMillis()
+            val updated = DriveFolderSource(
+                folderId = folderId,
+                url = url.ifBlank { MusicDrivePolicy.folderShareUrl(folderId) },
+                name = name.ifBlank { "Google Drive" },
+                lastSyncedAtMs = now
+            )
+            val rest = current.driveFolders.filterNot { it.folderId == folderId }
+            current.copy(driveFolders = listOf(updated) + rest)
+        }
+    }
+
+    fun removeDriveFolder(context: Context, folderId: String) {
+        update(context) { current ->
+            current.copy(driveFolders = current.driveFolders.filterNot { it.folderId == folderId })
+        }
+    }
+
+    fun upsertTrack(context: Context, track: MusicTrack): MusicTrack {
+        var saved = track
+        update(context) { current ->
+            val existing = current.tracks.firstOrNull {
+                it.id == track.id || (track.driveFileId != null && it.driveFileId == track.driveFileId)
+            }
+            val merged = if (existing != null) {
+                track.copy(
+                    id = existing.id,
+                    isFavorite = existing.isFavorite,
+                    addedAtMs = if (existing.addedAtMs > 0L) existing.addedAtMs else track.addedAtMs,
+                    lastPlayedAtMs = existing.lastPlayedAtMs
+                )
+            } else {
+                track
+            }
+            saved = merged
+            val rest = current.tracks.filterNot { it.id == merged.id }
+            current.copy(tracks = listOf(merged) + rest)
+        }
+        return saved
+    }
+
+    fun toggleFavorite(context: Context, trackId: String) {
+        update(context) { current ->
+            current.copy(
+                tracks = current.tracks.map { track ->
+                    if (track.id == trackId) track.copy(isFavorite = !track.isFavorite) else track
+                }
+            )
+        }
+    }
+
+    fun markPlayed(context: Context, trackId: String) {
+        val now = System.currentTimeMillis()
+        update(context) { current ->
+            current.copy(
+                tracks = current.tracks.map { track ->
+                    if (track.id == trackId) track.copy(lastPlayedAtMs = now) else track
+                }
+            )
+        }
+    }
+
+    fun deleteTrack(context: Context, trackId: String) {
+        val target = _snapshot.value.tracks.firstOrNull { it.id == trackId }
+        if (target != null) {
+            runCatching { File(target.localPath).delete() }
+            target.artPath?.let { path -> runCatching { File(path).delete() } }
+        }
+        update(context) { current ->
+            current.copy(
+                tracks = current.tracks.filterNot { it.id == trackId },
+                playlists = current.playlists.map { pl ->
+                    pl.copy(trackIds = pl.trackIds.filterNot { it == trackId })
+                }
+            )
+        }
+    }
+
+    fun createPlaylist(
+        context: Context,
+        name: String,
+        subtitle: String = "",
+        driveFolderId: String? = null,
+        coverPath: String? = null,
+        trackIds: List<String> = emptyList()
+    ): MusicPlaylist {
+        val created = MusicPlaylist(
+            id = UUID.randomUUID().toString(),
+            name = name.trim().ifEmpty { "New Playlist" },
+            subtitle = subtitle.trim(),
+            coverPath = coverPath,
+            driveFolderId = driveFolderId,
+            trackIds = trackIds.distinct(),
+            createdAtMs = System.currentTimeMillis()
+        )
+        update(context) { current ->
+            current.copy(playlists = listOf(created) + current.playlists)
+        }
+        return created
+    }
+
+    /** Google Drive フォルダに対応するプレイリストを作成または曲を追加して更新する */
+    fun upsertDrivePlaylist(
+        context: Context,
+        folderId: String,
+        folderName: String,
+        coverPath: String?,
+        newTrackIds: List<String>
+    ): MusicPlaylist {
+        var result: MusicPlaylist? = null
+        update(context) { current ->
+            val existing = current.playlists.firstOrNull { it.driveFolderId == folderId }
+            if (existing != null) {
+                val mergedIds = (existing.trackIds + newTrackIds).distinct()
+                val updated = existing.copy(
+                    name = folderName.ifBlank { existing.name },
+                    coverPath = coverPath ?: existing.coverPath,
+                    trackIds = mergedIds
+                )
+                result = updated
+                current.copy(
+                    playlists = current.playlists.map { if (it.id == updated.id) updated else it }
+                )
+            } else {
+                val created = MusicPlaylist(
+                    id = UUID.randomUUID().toString(),
+                    name = folderName.ifBlank { "Google Drive" },
+                    subtitle = "Google Drive",
+                    coverPath = coverPath,
+                    driveFolderId = folderId,
+                    trackIds = newTrackIds.distinct(),
+                    createdAtMs = System.currentTimeMillis()
+                )
+                result = created
+                current.copy(playlists = listOf(created) + current.playlists)
+            }
+        }
+        return result!!
+    }
+
+    fun addTracksToPlaylist(context: Context, playlistId: String, trackIds: List<String>) {
+        if (trackIds.isEmpty()) {
+            return
+        }
+        update(context) { current ->
+            current.copy(
+                playlists = current.playlists.map { pl ->
+                    if (pl.id == playlistId) {
+                        pl.copy(trackIds = (pl.trackIds + trackIds).distinct())
+                    } else {
+                        pl
+                    }
+                }
+            )
+        }
+    }
+
+    fun removeTrackFromPlaylist(context: Context, playlistId: String, trackId: String) {
+        update(context) { current ->
+            current.copy(
+                playlists = current.playlists.map { pl ->
+                    if (pl.id == playlistId) {
+                        pl.copy(trackIds = pl.trackIds.filterNot { it == trackId })
+                    } else {
+                        pl
+                    }
+                }
+            )
+        }
+    }
+
+    fun renamePlaylist(context: Context, playlistId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            return
+        }
+        update(context) { current ->
+            current.copy(
+                playlists = current.playlists.map { pl ->
+                    if (pl.id == playlistId) pl.copy(name = trimmed) else pl
+                }
+            )
+        }
+    }
+
+    fun deletePlaylist(context: Context, playlistId: String) {
+        update(context) { current ->
+            current.copy(playlists = current.playlists.filterNot { it.id == playlistId })
+        }
+    }
+
+    private fun update(context: Context, transform: (MusicLibrarySnapshot) -> MusicLibrarySnapshot) {
+        val app = context.applicationContext
+        synchronized(lock) {
+            if (!loaded) {
+                ensureLoaded(app)
+            }
+            val next = transform(_snapshot.value)
+            _snapshot.value = next
+            AtomicFiles.writeUtf8(libraryFile(app), serializeSnapshot(next))
+        }
+    }
+
+    private fun musicRoot(context: Context): File = File(context.filesDir, DIR_MUSIC)
+    private fun libraryFile(context: Context): File = File(musicRoot(context), FILE_LIBRARY)
+
+    private fun serializeSnapshot(snapshot: MusicLibrarySnapshot): String {
+        val root = JSONObject()
+        root.put("tracks", JSONArray().apply {
+            snapshot.tracks.forEach { t ->
+                put(JSONObject().apply {
+                    put("id", t.id)
+                    put("driveFileId", t.driveFileId ?: JSONObject.NULL)
+                    put("title", t.title)
+                    put("artist", t.artist)
+                    put("album", t.album)
+                    put("durationMs", t.durationMs)
+                    put("localPath", t.localPath)
+                    put("artPath", t.artPath ?: JSONObject.NULL)
+                    put("driveFolderId", t.driveFolderId ?: JSONObject.NULL)
+                    put("isFavorite", t.isFavorite)
+                    put("addedAtMs", t.addedAtMs)
+                    put("lastPlayedAtMs", t.lastPlayedAtMs)
+                })
+            }
+        })
+        root.put("playlists", JSONArray().apply {
+            snapshot.playlists.forEach { p ->
+                put(JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("subtitle", p.subtitle)
+                    put("coverPath", p.coverPath ?: JSONObject.NULL)
+                    put("driveFolderId", p.driveFolderId ?: JSONObject.NULL)
+                    put("trackIds", JSONArray(p.trackIds))
+                    put("createdAtMs", p.createdAtMs)
+                })
+            }
+        })
+        root.put("driveFolders", JSONArray().apply {
+            snapshot.driveFolders.forEach { f ->
+                put(JSONObject().apply {
+                    put("folderId", f.folderId)
+                    put("url", f.url)
+                    put("name", f.name)
+                    put("lastSyncedAtMs", f.lastSyncedAtMs)
+                })
+            }
+        })
+        return root.toString()
+    }
+
+    private fun parseSnapshot(raw: String): MusicLibrarySnapshot {
+        return try {
+            val root = JSONObject(raw)
+            val tracks = mutableListOf<MusicTrack>()
+            val tracksArr = root.optJSONArray("tracks")
+            if (tracksArr != null) {
+                for (i in 0 until tracksArr.length()) {
+                    val o = tracksArr.optJSONObject(i) ?: continue
+                    tracks.add(
+                        MusicTrack(
+                            id = o.optString("id"),
+                            driveFileId = o.optString("driveFileId").takeIf { it.isNotEmpty() && it != "null" },
+                            title = o.optString("title"),
+                            artist = o.optString("artist"),
+                            album = o.optString("album"),
+                            durationMs = o.optLong("durationMs", 0L),
+                            localPath = o.optString("localPath"),
+                            artPath = o.optString("artPath").takeIf { it.isNotEmpty() && it != "null" },
+                            driveFolderId = o.optString("driveFolderId").takeIf { it.isNotEmpty() && it != "null" },
+                            isFavorite = o.optBoolean("isFavorite", false),
+                            addedAtMs = o.optLong("addedAtMs", 0L),
+                            lastPlayedAtMs = o.optLong("lastPlayedAtMs", 0L)
+                        )
+                    )
+                }
+            }
+
+            val playlists = mutableListOf<MusicPlaylist>()
+            val playlistsArr = root.optJSONArray("playlists")
+            if (playlistsArr != null) {
+                for (i in 0 until playlistsArr.length()) {
+                    val o = playlistsArr.optJSONObject(i) ?: continue
+                    val idsArr = o.optJSONArray("trackIds")
+                    val trackIds = mutableListOf<String>()
+                    if (idsArr != null) {
+                        for (j in 0 until idsArr.length()) {
+                            val id = idsArr.optString(j)
+                            if (id.isNotEmpty()) {
+                                trackIds.add(id)
+                            }
+                        }
+                    }
+                    playlists.add(
+                        MusicPlaylist(
+                            id = o.optString("id"),
+                            name = o.optString("name"),
+                            subtitle = o.optString("subtitle"),
+                            coverPath = o.optString("coverPath").takeIf { it.isNotEmpty() && it != "null" },
+                            driveFolderId = o.optString("driveFolderId").takeIf { it.isNotEmpty() && it != "null" },
+                            trackIds = trackIds,
+                            createdAtMs = o.optLong("createdAtMs", 0L)
+                        )
+                    )
+                }
+            }
+
+            val driveFolders = mutableListOf<DriveFolderSource>()
+            val foldersArr = root.optJSONArray("driveFolders")
+            if (foldersArr != null) {
+                for (i in 0 until foldersArr.length()) {
+                    val o = foldersArr.optJSONObject(i) ?: continue
+                    driveFolders.add(
+                        DriveFolderSource(
+                            folderId = o.optString("folderId"),
+                            url = o.optString("url"),
+                            name = o.optString("name"),
+                            lastSyncedAtMs = o.optLong("lastSyncedAtMs", 0L)
+                        )
+                    )
+                }
+            }
+
+            MusicLibrarySnapshot(tracks = tracks, playlists = playlists, driveFolders = driveFolders)
+        } catch (_: Exception) {
+            MusicLibrarySnapshot()
+        }
+    }
+}
