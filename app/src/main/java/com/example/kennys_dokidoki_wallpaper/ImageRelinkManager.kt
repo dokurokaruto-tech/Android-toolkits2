@@ -83,6 +83,7 @@ internal object ImageRelinkManager {
         var addedCount = 0
         var relinkedCount = 0
         var skippedDuplicateCount = 0
+        val touchedEntries = mutableListOf<ImageEntry>()
 
         for (item in indexed) {
             val uriStr = item.uri.toString()
@@ -97,6 +98,7 @@ internal object ImageRelinkManager {
                 if (broken != null) {
                     broken.uri = item.uri
                     existingUriSet.add(uriStr)
+                    touchedEntries.add(broken)
                     relinkedCount++
                 } else {
                     skippedDuplicateCount++
@@ -108,7 +110,12 @@ internal object ImageRelinkManager {
             DataManager.allImages.add(0, newEntry)
             existingUriSet.add(uriStr)
             existingByName.getOrPut(item.nameLower) { mutableListOf() }.add(newEntry)
+            touchedEntries.add(newEntry)
             addedCount++
+        }
+
+        if (touchedEntries.isNotEmpty()) {
+            runCatching { PcTagRestoreManager.enrichImportedEntries(context, touchedEntries) }
         }
 
         if (addedCount > 0 || relinkedCount > 0) {

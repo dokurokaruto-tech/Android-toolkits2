@@ -184,6 +184,79 @@ class GenerationService:
             for image in self._folder_images(folder)
         ]
 
+    def resolve_library_metadata(self, raw_names: Any) -> dict[str, Any]:
+        if not isinstance(raw_names, list):
+            raise ValueError("names must be an array")
+        if len(raw_names) > 5000:
+            raise ValueError("at most 5000 names may be resolved per request")
+
+        by_rel: dict[str, dict[str, Any]] = {}
+        by_name: dict[str, dict[str, Any]] = {}
+        all_tags: set[str] = set()
+
+        def register_entry(date: str, name: str, tags: list[str], card_states: dict[str, Any]) -> None:
+            clean_tags = [str(t).strip() for t in tags if str(t).strip()]
+            all_tags.update(clean_tags)
+            if not clean_tags and not card_states:
+                return
+            record = {
+                "date": date,
+                "name": name,
+                "tags": clean_tags,
+                "card_states": card_states if isinstance(card_states, dict) else {},
+            }
+            rel_key = f"{date}/{name}".lower() if date else name.lower()
+            name_key = name.lower()
+            by_rel.setdefault(rel_key, record)
+            by_name.setdefault(name_key, record)
+
+        # 1. Scan metadata/<date>/<name>.json sidecars
+        meta_root = self.config.database_path.parent / "metadata"
+        if meta_root.is_dir():
+            for date_dir in sorted(meta_root.iterdir(), reverse=True):
+                if not date_dir.is_dir():
+                    continue
+                date_str = date_dir.name
+                for json_file in date_dir.iterdir():
+                    if not json_file.is_file() or json_file.suffix.lower() != ".json":
+                        continue
+                    image_name = json_file.name[:-5]
+                    try:
+                        data = json.loads(json_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+                    tags = data.get("tags") if isinstance(data.get("tags"), list) else []
+                    card_states = data.get("card_states") if isinstance(data.get("card_states"), dict) else {}
+                    register_entry(date_str, image_name, tags, card_states)
+
+        # 2. Fallback to completed SQLite task payloads
+        for output_path, payload in self.database.all_completed_outputs():
+            date_name = self._date_name(output_path)
+            if date_name is None:
+                continue
+            date_str, image_name = date_name
+            tags = payload.get("_agent_tags") if isinstance(payload.get("_agent_tags"), list) else []
+            card_states = payload.get("_agent_card_states") if isinstance(payload.get("_agent_card_states"), dict) else {}
+            register_entry(date_str, image_name, tags, card_states)
+
+        matched: dict[str, dict[str, Any]] = {}
+        for raw in raw_names:
+            key = str(raw or "").strip()
+            if not key:
+                continue
+            norm = key.replace("\\", "/").strip("/").lower()
+            base = norm.rsplit("/", 1)[-1]
+            hit = by_rel.get(norm) or by_name.get(base)
+            if hit is not None:
+                matched[key] = hit
+
+        return {
+            "matched": matched,
+            "all_known_tags": sorted(all_tags),
+        }
+
     def library_page(self, date: str, limit: int, cursor: str = "") -> dict[str, Any]:
         page = self.library_index.page(date, limit, cursor)
         images = []

@@ -353,6 +353,52 @@ object GenerationAgentClient {
 
     data class ImagePage(val images: List<AgentGeneratedImage>, val nextCursor: String?, val indexing: Boolean)
 
+    data class PcResolvedMetadata(
+        val tags: List<String>,
+        val date: String
+    )
+
+    data class PcMetadataResolveResponse(
+        val matched: Map<String, PcResolvedMetadata>,
+        val allKnownTags: List<String>
+    )
+
+    suspend fun resolveMetadataByNames(
+        context: Context,
+        names: List<String>
+    ): PcMetadataResolveResponse = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("names", JSONArray(names))
+        val response = requestJson(context, "/api/v1/library/resolve-metadata", "POST", body)
+        val matchedObj = response.optJSONObject("matched") ?: JSONObject()
+        val matched = HashMap<String, PcResolvedMetadata>()
+        matchedObj.keys().forEach { key ->
+            val item = matchedObj.optJSONObject(key) ?: return@forEach
+            val tagsArr = item.optJSONArray("tags") ?: JSONArray()
+            val tags = buildList {
+                for (i in 0 until tagsArr.length()) {
+                    val t = tagsArr.optString(i).trim()
+                    if (t.isNotEmpty()) {
+                        add(t)
+                    }
+                }
+            }
+            matched[key] = PcResolvedMetadata(
+                tags = tags,
+                date = item.optString("date", "")
+            )
+        }
+        val allTagsArr = response.optJSONArray("all_known_tags") ?: JSONArray()
+        val allTags = buildList {
+            for (i in 0 until allTagsArr.length()) {
+                val t = allTagsArr.optString(i).trim()
+                if (t.isNotEmpty()) {
+                    add(t)
+                }
+            }
+        }
+        PcMetadataResolveResponse(matched = matched, allKnownTags = allTags)
+    }
+
     suspend fun fetchImagePage(context: Context, date: String, cursor: String? = null): ImagePage = withContext(Dispatchers.IO) {
         val query = "date=${URLEncoder.encode(date, "UTF-8")}&limit=$LIBRARY_PAGE_SIZE" +
             (cursor?.let { "&cursor=${URLEncoder.encode(it, "UTF-8")}" } ?: "")

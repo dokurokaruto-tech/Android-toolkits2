@@ -262,6 +262,16 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             except Exception as error:
                 self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
             return
+        if path == "/api/v1/library/resolve-metadata":
+            try:
+                body = self._read_json()
+                result = self.server.service.resolve_library_metadata(body.get("names", []))
+                self._json(HTTPStatus.OK, result)
+            except ValueError as error:
+                self._error(HTTPStatus.BAD_REQUEST, str(error))
+            except Exception as error:
+                self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
+            return
         if path == "/api/v1/models/checkpoints/active":
             try:
                 active = self.server.service.model_imports.set_active_checkpoint(self._read_json().get("name", ""))

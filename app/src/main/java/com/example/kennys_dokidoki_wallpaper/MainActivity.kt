@@ -3347,6 +3347,10 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                 showImageRelinkDialog()
             })
 
+            addView(createSettingsRow("🖥️ PC から画像タグ・迷子タグを一括復元", "SD稼働PCの生成履歴と端末内画像を照合し、失われた画像タグと迷子タグを自動復元します。") {
+                runPcTagRestore()
+            })
+
             addView(createSettingsRow("☁️ Google Drive バックアップ（保存・復元・自動同期）", "GAS 経由で全データを Google Drive へ保存・復元し、再インストール時の消失を防ぎます。") {
                 showDriveBackupMenuDialog()
             })
@@ -3440,6 +3444,36 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         lifecycleScope.launch {
             val report = ImageRelinkManager.relinkFromMediaStore(this@MainActivity)
             showRelinkReport(report)
+        }
+    }
+
+    private fun runPcTagRestore() {
+        Toast.makeText(this, "SD稼働PCと照合してタグを復元中...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            try {
+                val report = PcTagRestoreManager.restoreAllFromPc(
+                    context = this@MainActivity,
+                    scope = PcTagRescueScope.INCLUDE_ALL_PC_TAGS
+                )
+                refreshAllUI()
+                val msg = buildString {
+                    appendLine("照合した画像: ${report.checkedImages} 件")
+                    appendLine("PC履歴と一致した画像: ${report.matchedImages} 件")
+                    appendLine("画像へ復元したタグ数: ${report.tagsRestoredToImages} 個")
+                    appendLine("マスターへ救出した迷子タグ: ${report.rescuedMasterTags} 個")
+                }.trim()
+                AlertDialog.Builder(this@MainActivity, R.style.Theme_Kennys_dokidoki_wallpaper)
+                    .setTitle("PC からのタグ復元結果")
+                    .setMessage(msg)
+                    .setPositiveButton("OK", null)
+                    .show()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "PC への接続に失敗しました: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 

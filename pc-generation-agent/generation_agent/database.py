@@ -295,6 +295,21 @@ class JobDatabase:
             )
             return cursor.rowcount > 0
 
+    def all_completed_outputs(self) -> list[tuple[str, dict[str, Any]]]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT output_path, payload FROM tasks WHERE status='completed' AND output_path IS NOT NULL"
+            ).fetchall()
+        results: list[tuple[str, dict[str, Any]]] = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"])
+            except Exception:
+                continue
+            if isinstance(payload, dict):
+                results.append((str(row["output_path"]), payload))
+        return results
+
     def _update_job(self, job_id: str, **values: Any) -> None:
         if not values:
             return
