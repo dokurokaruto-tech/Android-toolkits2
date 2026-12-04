@@ -73,6 +73,19 @@ data class VaultFullRestoreReport(
     val failedMediaCount: Int
 )
 
+enum class DiaryPullStatus {
+    UPDATED,
+    UP_TO_DATE,
+    SKIPPED_UNCONFIGURED,
+    FAILED
+}
+
+data class DiaryPullResult(
+    val status: DiaryPullStatus,
+    val entryCount: Int = 0,
+    val remoteModifiedMs: Long = 0L
+)
+
 /**
  * マイドライブ / My digital record / user data へ
  * 全ユーザーデータ（ジャンル別JSON + 統合スナップショット + イラスト/サムネ/日記写真の実ファイル）を
@@ -85,6 +98,7 @@ internal object DriveBackupSync {
     private const val KEY_AUTO_ENABLED = "auto_backup_enabled"
     private const val KEY_LAST_SYNC_MS = "last_sync_at_ms"
     private const val KEY_LAST_HASH = "last_uploaded_sha256"
+    private const val KEY_LAST_PULLED_DIARY_MS = "last_pulled_diary_remote_ms"
     private const val MANIFEST_FILE = "drive_vault_manifest.json"
     private const val DIARY_IMG_PREFIX = "diary_img:"
     private const val RESTORED_IMAGES_DIR = "vault_restored/images"
@@ -462,6 +476,94 @@ internal object DriveBackupSync {
     suspend fun restoreLatest(context: Context): Boolean =
         fullVaultRestore(context).metadataRestored
 
+    /**
+     * Google Drive の diary/diary_latest.json が端末の日記より新しい場合、
+     * 端末の日記データを最新版へ自動更新する。
+     */
+    suspend fun pullNewerDiaryIfNeeded(context: Context): DiaryPullResult = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (url.isBlank() || token.isBlank()) {
+            return@withContext DiaryPullResult(DiaryPullStatus.SKIPPED_UNCONFIGURED)
+        }
+        syncMutex.withLock {
+            pullNewerDiaryUnlocked(app, url, token)
+        }
+    }
+
+    private suspend fun pullNewerDiaryUnlocked(
+        app: Context,
+        url: String,
+        token: String
+    ): DiaryPullResult {
+        return try {
+            val direct = acquireDirectSession(url, token)
+                ?: return DiaryPullResult(DiaryPullStatus.FAILED)
+            val diaryMediaFolderId = direct.folderIds[VaultMediaCategory.DIARY]
+                ?: return DiaryPullResult(DiaryPullStatus.FAILED)
+            val remote = GoogleDriveClient.findDiaryLatestDirect(direct.accessToken, diaryMediaFolderId)
+                ?: return DiaryPullResult(DiaryPullStatus.UP_TO_DATE)
+
+            val localModifiedMs = DiaryStore.lastModifiedMs(app)
+            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastPulledMs = prefs.getLong(KEY_LAST_PULLED_DIARY_MS, 0L)
+            if (remote.modifiedTimeMs <= localModifiedMs || remote.modifiedTimeMs <= lastPulledMs) {
+                return DiaryPullResult(DiaryPullStatus.UP_TO_DATE, remoteModifiedMs = remote.modifiedTimeMs)
+            }
+
+            val remoteJsonText = GoogleDriveClient.downloadFileTextDirect(direct.accessToken, remote.fileId)
+            val remoteCanonical = canonicalizeDiaryJson(remoteJsonText)
+            val localCanonical = DiaryStore.exportCanonicalMapJson(app)
+            if (remoteCanonical.isEmpty() || remoteCanonical == localCanonical) {
+                prefs.edit().putLong(KEY_LAST_PULLED_DIARY_MS, remote.modifiedTimeMs).apply()
+                return DiaryPullResult(DiaryPullStatus.UP_TO_DATE, remoteModifiedMs = remote.modifiedTimeMs)
+            }
+
+            val updatedCount = DiaryStore.replaceAllFromDriveJson(app, remoteJsonText, remote.modifiedTimeMs)
+            prefs.edit().putLong(KEY_LAST_PULLED_DIARY_MS, remote.modifiedTimeMs).apply()
+            if (updatedCount <= 0) {
+                return DiaryPullResult(DiaryPullStatus.UP_TO_DATE, remoteModifiedMs = remote.modifiedTimeMs)
+            }
+
+            // 反映された日記が参照する未取得写真も補完する
+            val manifest = loadManifest(app)
+            val neededPhotos = collectDiaryPhotoNames(app, DiaryStore.savedDates(app))
+            for (photoName in neededPhotos) {
+                if (DiaryStore.hasImage(app, photoName)) {
+                    continue
+                }
+                val rec = manifest["$DIARY_IMG_PREFIX$photoName"] ?: continue
+                downloadToExactFile(url, token, rec, DiaryStore.imageFile(app, photoName))
+            }
+
+            Log.i(TAG, "Pulled newer diary from Drive ($updatedCount entries, modified=${remote.modifiedTimeMs})")
+            DiaryPullResult(DiaryPullStatus.UPDATED, entryCount = updatedCount, remoteModifiedMs = remote.modifiedTimeMs)
+        } catch (e: Exception) {
+            Log.w(TAG, "Pull newer diary failed: ${e.message}")
+            DiaryPullResult(DiaryPullStatus.FAILED)
+        }
+    }
+
+    private fun canonicalizeDiaryJson(jsonText: String): String {
+        val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return ""
+        val keys = ArrayList<String>()
+        obj.keys().forEach { keys.add(it) }
+        keys.sort()
+        val sorted = JSONObject()
+        for (k in keys) {
+            val v = obj.opt(k)
+            val raw = when (v) {
+                is String -> v.trim()
+                is JSONObject -> v.toString()
+                else -> ""
+            }
+            if (raw.isNotEmpty()) {
+                sorted.put(k, raw)
+            }
+        }
+        return sorted.toString()
+    }
+
     fun scheduleAutoBackupIfEnabled(context: Context) {
         val app = context.applicationContext
         if (!isAutoBackupEnabled(app)) {
@@ -772,6 +874,8 @@ internal object DriveBackupSync {
     private suspend fun uploadSnapshotUnlocked(app: Context, mode: BackupTriggerMode): String =
         withContext(Dispatchers.IO) {
             val (url, token) = requireConfig(app)
+            // Drive 側に新しい日記があれば先に端末へ取り込み、古い日記で上書きしない
+            pullNewerDiaryUnlocked(app, url, token)
             val out = ByteArrayOutputStream()
             if (!BackupManager.exportBackup(app, out)) {
                 throw IOException("バックアップデータの生成に失敗しました。")

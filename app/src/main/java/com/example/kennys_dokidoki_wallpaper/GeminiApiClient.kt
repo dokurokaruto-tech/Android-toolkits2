@@ -1,0 +1,293 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+data class GeminiModelInfo(
+    val id: String,
+    val displayName: String
+) {
+    fun label(): String = if (displayName.isNotBlank() && displayName != id) {
+        "$displayName ($id)"
+    } else {
+        id
+    }
+}
+
+/**
+ * Gemini Developer API (v1beta) のモデル一覧取得および generateContent 呼び出しを担うドライバ層。
+ */
+internal object GeminiApiClient {
+
+    const val DEFAULT_MODEL_ID = "gemini-4-hydrogen"
+    private const val DEFAULT_MODEL_DISPLAY = "Gemini 4 Hydrogen"
+    private const val THINKING_LEVEL_LOW = "LOW"
+    private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+    private const val PREFS_NAME = "settings"
+    private const val KEY_API_KEY = "gemini_api_key"
+    private const val KEY_SELECTED_MODEL = "gemini_bulk_tag_model"
+    private const val KEY_MODELS_CACHE = "gemini_models_cache_json"
+    private const val CONNECT_TIMEOUT_MS = 20_000
+    private const val READ_TIMEOUT_MS = 180_000
+
+    fun loadApiKey(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
+    }
+
+    fun saveApiKey(context: Context, apiKey: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_API_KEY, apiKey.trim()).apply()
+    }
+
+    fun loadSelectedModel(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID)?.trim()
+            ?.ifBlank { DEFAULT_MODEL_ID }
+            ?: DEFAULT_MODEL_ID
+    }
+
+    fun saveSelectedModel(context: Context, modelId: String) {
+        val cleaned = modelId.trim().removePrefix("models/")
+        if (cleaned.isEmpty()) {
+            return
+        }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_SELECTED_MODEL, cleaned).apply()
+    }
+
+    fun loadCachedModels(context: Context): List<GeminiModelInfo> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_MODELS_CACHE, null)
+        val parsed = if (raw.isNullOrBlank()) emptyList() else parseModelsResponse(raw)
+        return ensureDefaultModelPresent(parsed)
+    }
+
+    suspend fun fetchModels(context: Context, apiKey: String): List<GeminiModelInfo> =
+        withContext(Dispatchers.IO) {
+            val trimmedKey = apiKey.trim()
+            if (trimmedKey.isEmpty()) {
+                throw IOException("Gemini API キーを入力してください。")
+            }
+            val url = "$BASE_URL/models?pageSize=200"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 30_000
+                setRequestProperty("x-goog-api-key", trimmedKey)
+                setRequestProperty("Accept", "application/json")
+            }
+            val body = try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    throw IOException("モデル一覧取得エラー (HTTP $code): ${extractErrorMessage(text)}")
+                }
+                text
+            } finally {
+                conn.disconnect()
+            }
+
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_MODELS_CACHE, body)
+                .apply()
+
+            ensureDefaultModelPresent(parseModelsResponse(body))
+        }
+
+    /**
+     * Google検索グラウンディング有効・Thinking effort=LOW でテキストを生成する。
+     */
+    suspend fun generateWithSearch(
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String
+    ): String = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            throw IOException("Gemini API キーが未設定です。")
+        }
+        val cleanModel = modelId.trim().removePrefix("models/").ifBlank { DEFAULT_MODEL_ID }
+        val payload = buildGenerateRequest(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            thinkingMode = ThinkingMode.LOW
+        )
+        try {
+            executeGenerate(trimmedKey, cleanModel, payload)
+        } catch (firstErr: IOException) {
+            val msg = firstErr.message.orEmpty().lowercase()
+            val thinkingRejected = msg.contains("thinking") && (msg.contains("400") || msg.contains("not supported"))
+            if (!thinkingRejected) {
+                throw firstErr
+            }
+            // 旧世代モデル等で thinkingLevel 非対応の場合のみ thinkingConfig を省いて再試行する
+            val fallbackPayload = buildGenerateRequest(
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                thinkingMode = ThinkingMode.OMIT
+            )
+            executeGenerate(trimmedKey, cleanModel, fallbackPayload)
+        }
+    }
+
+    private fun executeGenerate(apiKey: String, modelId: String, requestJson: String): String {
+        val encodedModel = URLEncoder.encode(modelId, "UTF-8")
+        val url = "$BASE_URL/models/$encodedModel:generateContent"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("x-goog-api-key", apiKey)
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(requestJson)
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("Gemini API エラー (HTTP $code): ${extractErrorMessage(text)}")
+            }
+            return parseGeneratedText(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private enum class ThinkingMode {
+        LOW,
+        OMIT
+    }
+
+    private fun buildGenerateRequest(
+        systemPrompt: String,
+        userPrompt: String,
+        thinkingMode: ThinkingMode
+    ): String {
+        val root = JSONObject()
+        if (systemPrompt.isNotBlank()) {
+            root.put(
+                "system_instruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", systemPrompt))
+                )
+            )
+        }
+        root.put(
+            "contents",
+            JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+            )
+        )
+        // Google 検索グラウンディングを常時有効化する
+        root.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+
+        if (thinkingMode == ThinkingMode.LOW) {
+            val thinking = JSONObject().put("thinkingLevel", THINKING_LEVEL_LOW)
+            root.put("generationConfig", JSONObject().put("thinkingConfig", thinking))
+        }
+        return root.toString()
+    }
+
+    private fun parseGeneratedText(responseText: String): String {
+        val root = runCatching { JSONObject(responseText) }.getOrNull()
+            ?: throw IOException("Gemini API の応答を解析できませんでした。")
+        val candidates = root.optJSONArray("candidates")
+        if (candidates == null || candidates.length() == 0) {
+            val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+            val detail = if (blockReason.isNotBlank()) " ($blockReason)" else ""
+            throw IOException("応答候補が空でした$detail")
+        }
+        val content = candidates.optJSONObject(0)?.optJSONObject("content")
+        val parts = content?.optJSONArray("parts")
+            ?: throw IOException("応答テキストが含まれていません。")
+
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) {
+                continue
+            }
+            val piece = part.optString("text")
+            if (piece.isNotEmpty()) {
+                sb.append(piece)
+            }
+        }
+        val result = sb.toString().trim()
+        if (result.isEmpty()) {
+            throw IOException("生成結果が空でした。")
+        }
+        return result
+    }
+
+    private fun parseModelsResponse(rawJson: String): List<GeminiModelInfo> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val arr = root.optJSONArray("models") ?: return emptyList()
+        val list = ArrayList<GeminiModelInfo>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val methods = obj.optJSONArray("supportedGenerationMethods")
+            if (!supportsGenerateContent(methods)) {
+                continue
+            }
+            val id = obj.optString("name").removePrefix("models/").trim()
+            if (id.isEmpty() || !id.contains("gemini", ignoreCase = true)) {
+                continue
+            }
+            val display = obj.optString("displayName").trim().ifBlank { id }
+            list.add(GeminiModelInfo(id = id, displayName = display))
+        }
+        return list.sortedWith(compareByDescending<GeminiModelInfo> { it.id == DEFAULT_MODEL_ID }.thenBy { it.id })
+    }
+
+    private fun supportsGenerateContent(methods: JSONArray?): Boolean {
+        if (methods == null) {
+            return false
+        }
+        for (i in 0 until methods.length()) {
+            if (methods.optString(i) == "generateContent") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun ensureDefaultModelPresent(models: List<GeminiModelInfo>): List<GeminiModelInfo> {
+        if (models.any { it.id == DEFAULT_MODEL_ID }) {
+            return models
+        }
+        val result = ArrayList<GeminiModelInfo>(models.size + 1)
+        result.add(GeminiModelInfo(DEFAULT_MODEL_ID, DEFAULT_MODEL_DISPLAY))
+        result.addAll(models)
+        return result
+    }
+
+    private fun extractErrorMessage(raw: String): String {
+        val parsed = runCatching { JSONObject(raw) }.getOrNull()
+        val msg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
+        if (msg.isNotBlank()) {
+            return msg.take(240)
+        }
+        return raw.take(240).ifBlank { "詳細不明" }
+    }
+}

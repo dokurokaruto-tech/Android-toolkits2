@@ -25,6 +25,11 @@ data class DriveDirectSession(
     fun isExpired(): Boolean = System.currentTimeMillis() >= expiresAtMs
 }
 
+data class RemoteDriveFileInfo(
+    val fileId: String,
+    val modifiedTimeMs: Long
+)
+
 /**
  * Google Drive 公開リンクのフォルダ一覧取得とファイルダウンロードを担うドライバ層。
  */
@@ -505,6 +510,94 @@ object GoogleDriveClient {
                 throw IOException("GAS 送信エラー (HTTP $code): ${text.take(160)}")
             }
             return text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * diary/media の親フォルダ（My digital record/user data/diary）から
+     * diary_latest.json の fileId と modifiedTime を取得する。
+     */
+    suspend fun findDiaryLatestDirect(
+        accessToken: String,
+        diaryMediaFolderId: String
+    ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
+        val parentUrl = "https://www.googleapis.com/drive/v3/files/" +
+            "${java.net.URLEncoder.encode(diaryMediaFolderId, "UTF-8")}?fields=parents"
+        val parentJson = getDriveApiJson(accessToken, parentUrl)
+        val diaryFolderId = parentJson.optJSONArray("parents")?.optString(0)?.trim().orEmpty()
+        if (diaryFolderId.isEmpty()) {
+            return@withContext null
+        }
+
+        val q = java.net.URLEncoder.encode(
+            "'$diaryFolderId' in parents and name = 'diary_latest.json' and trashed = false",
+            "UTF-8"
+        )
+        val fields = java.net.URLEncoder.encode("files(id,modifiedTime)", "UTF-8")
+        val orderBy = java.net.URLEncoder.encode("modifiedTime desc", "UTF-8")
+        val searchUrl = "https://www.googleapis.com/drive/v3/files?q=$q&fields=$fields&orderBy=$orderBy&pageSize=1"
+        val searchJson = getDriveApiJson(accessToken, searchUrl)
+        val files = searchJson.optJSONArray("files") ?: return@withContext null
+        if (files.length() == 0) {
+            return@withContext null
+        }
+        val first = files.optJSONObject(0) ?: return@withContext null
+        val fileId = first.optString("id").trim()
+        val modifiedIso = first.optString("modifiedTime").trim()
+        if (fileId.isEmpty() || modifiedIso.isEmpty()) {
+            return@withContext null
+        }
+        val modifiedMs = runCatching { java.time.Instant.parse(modifiedIso).toEpochMilli() }.getOrDefault(0L)
+        if (modifiedMs <= 0L) {
+            return@withContext null
+        }
+        RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
+    }
+
+    /** Google Drive API v3 から指定ファイルのテキスト本体を直接ダウンロードする */
+    suspend fun downloadFileTextDirect(
+        accessToken: String,
+        fileId: String
+    ): String = withContext(Dispatchers.IO) {
+        val url = "https://www.googleapis.com/drive/v3/files/" +
+            "${java.net.URLEncoder.encode(fileId, "UTF-8")}?alt=media"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("Drive API download error (HTTP $code): ${text.take(160)}")
+            }
+            text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun getDriveApiJson(accessToken: String, url: String): JSONObject {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("Drive API error (HTTP $code): ${text.take(160)}")
+            }
+            return JSONObject(text)
         } finally {
             conn.disconnect()
         }

@@ -177,6 +177,15 @@ class DiaryCalendarActivity : AppCompatActivity() {
         super.onResume()
         refreshDiary()
         lifecycleScope.launch {
+            val pulled = DriveBackupSync.pullNewerDiaryIfNeeded(this@DiaryCalendarActivity)
+            if (pulled.status == DiaryPullStatus.UPDATED && !isEditingEntry) {
+                refreshDiary()
+                Toast.makeText(
+                    this@DiaryCalendarActivity,
+                    "Google Driveの最新の日記を反映しました（${pulled.entryCount}件）",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
             DiaryBackupSync.backupIfDirty(this@DiaryCalendarActivity)
         }
     }

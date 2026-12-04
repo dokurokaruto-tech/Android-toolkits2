@@ -146,6 +146,10 @@ class TagPromptAdapter(
                 refreshItemsFromManager()
             }
 
+            holder.btnCategorySettings.setOnClickListener {
+                onCategoryClick(item.name)
+            }
+
             holder.categoryName.setOnClickListener {
                 onCategoryClick(item.name)
             }
@@ -166,6 +170,7 @@ class TagPromptAdapter(
 
     class HeaderViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val categoryName: TextView = view.findViewById(R.id.tv_category_name)
+        val btnCategorySettings: ImageButton = view.findViewById(R.id.btn_category_settings)
         val btnSortMode: ImageButton = view.findViewById(R.id.btn_sort_mode)
     }
 

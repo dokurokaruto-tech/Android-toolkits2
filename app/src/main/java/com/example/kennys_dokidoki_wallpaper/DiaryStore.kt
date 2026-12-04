@@ -19,6 +19,9 @@ object DiaryStore {
     private const val IMAGES_DIR_NAME = "images"
     private const val FILE_SUFFIX = ".json"
     private const val IMAGE_SUFFIX = ".img"
+    private const val META_PREFS = "diary_sync_meta_prefs"
+    private const val KEY_LOCAL_MODIFIED_MS = "local_diary_modified_ms"
+    private val DATE_KEY_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
 
     /** 「2026-09-30」形式。ファイル名にも一覧の並びにもそのまま使える */
     fun dateKey(year: Int, month: Int, day: Int): String =
@@ -46,6 +49,7 @@ object DiaryStore {
 
     fun save(context: Context, entry: DiaryEntry) {
         val file = entryFile(context, entry.date)
+        recordLocalModified(context, System.currentTimeMillis())
         if (entry.isEmpty()) {
             file.delete()
             DriveBackupSync.scheduleRealtimeSync(context)
@@ -72,6 +76,7 @@ object DiaryStore {
         return try {
             target.parentFile?.mkdirs()
             target.outputStream().use { output -> source.copyTo(output) }
+            recordLocalModified(context, System.currentTimeMillis())
             DriveBackupSync.scheduleRealtimeSync(context)
             fileName
         } catch (_: Exception) {
@@ -92,6 +97,80 @@ object DiaryStore {
 
     fun entryModifiedMs(context: Context, dateKey: String): Long =
         entryFile(context, dateKey).let { if (it.isFile) it.lastModified() else 0L }
+
+    /** 端末内の日記データ全体の最新更新時刻(ms)を返す */
+    fun lastModifiedMs(context: Context): Long {
+        val prefs = context.applicationContext.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
+        val recorded = prefs.getLong(KEY_LOCAL_MODIFIED_MS, 0L)
+        val fileMax = dir(context).listFiles()
+            ?.filter { it.isFile && it.name.endsWith(FILE_SUFFIX) }
+            ?.maxOfOrNull { it.lastModified() }
+            ?: 0L
+        return maxOf(recorded, fileMax)
+    }
+
+    /** 差分比較用の正規化済みJSON文字列（日付昇順）を返す */
+    fun exportCanonicalMapJson(context: Context): String {
+        val sorted = savedDates(context).sorted()
+        val root = org.json.JSONObject()
+        for (date in sorted) {
+            val raw = readRaw(context, date)
+            if (!raw.isNullOrBlank()) {
+                root.put(date, raw)
+            }
+        }
+        return root.toString()
+    }
+
+    /**
+     * Google Drive 上の diary_latest.json で端末の日記を最新化する。
+     * リアルタイム再アップロードは発火せず、更新時刻を remoteModifiedMs に揃える。
+     */
+    fun replaceAllFromDriveJson(context: Context, jsonText: String, remoteModifiedMs: Long): Int {
+        val root = org.json.JSONObject(jsonText)
+        val parsed = LinkedHashMap<String, String>()
+        root.keys().forEach { dateKey ->
+            if (!DATE_KEY_REGEX.matches(dateKey)) {
+                return@forEach
+            }
+            val value = root.opt(dateKey)
+            val rawEntry = when (value) {
+                is String -> value.trim()
+                is org.json.JSONObject -> value.toString()
+                else -> ""
+            }
+            if (rawEntry.isNotEmpty()) {
+                parsed[dateKey] = rawEntry
+            }
+        }
+        if (parsed.isEmpty()) {
+            return 0
+        }
+
+        val existingDates = savedDates(context).toSet()
+        for (oldDate in existingDates) {
+            if (!parsed.containsKey(oldDate)) {
+                entryFile(context, oldDate).delete()
+            }
+        }
+        for ((dateKey, raw) in parsed) {
+            val file = entryFile(context, dateKey)
+            AtomicFiles.writeUtf8(file, raw)
+            if (remoteModifiedMs > 0L) {
+                file.setLastModified(remoteModifiedMs)
+            }
+        }
+        recordLocalModified(context, remoteModifiedMs.coerceAtLeast(1L))
+        return parsed.size
+    }
+
+    private fun recordLocalModified(context: Context, timestampMs: Long) {
+        context.applicationContext
+            .getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_LOCAL_MODIFIED_MS, timestampMs)
+            .apply()
+    }
 
     fun hasImage(context: Context, fileName: String): Boolean = imageFile(context, fileName).isFile
 

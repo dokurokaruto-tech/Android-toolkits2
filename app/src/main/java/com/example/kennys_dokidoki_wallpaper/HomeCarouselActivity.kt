@@ -11,11 +11,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.launch
 
 /**
  * アプリの入口。機能ごとの丸アイコンをカルーセルで見せ、選んだ画面だけを開く。
@@ -55,6 +57,16 @@ class HomeCarouselActivity : AppCompatActivity() {
         applyOrder(HomeSectionOrder.load(this))
         window.decorView.post {
             DriveVaultDialog.showStartupPromptIfNeeded(this)
+            lifecycleScope.launch {
+                val pulled = DriveBackupSync.pullNewerDiaryIfNeeded(this@HomeCarouselActivity)
+                if (pulled.status == DiaryPullStatus.UPDATED) {
+                    Toast.makeText(
+                        this@HomeCarouselActivity,
+                        "Driveの最新の日記を反映しました（${pulled.entryCount}件）",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
     }
 

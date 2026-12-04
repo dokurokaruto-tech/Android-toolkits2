@@ -3176,20 +3176,32 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     private fun showCategoryOptionsDialog(categoryName: String) {
-        val options = arrayOf("名前の変更", "統一規格（親カテゴリー）の設定", "上へ移動", "下へ移動", "削除する")
+        val options = arrayOf(
+            "✨ AI召喚用文章を一括生成",
+            "名前の変更",
+            "統一規格（親カテゴリー）の設定",
+            "上へ移動",
+            "下へ移動",
+            "削除する"
+        )
         AlertDialog.Builder(this).setTitle(categoryName).setItems(options) { _, which ->
             when (which) {
                 0 -> {
+                    TagBulkAiGeneratorDialog(this, categoryName) {
+                        tagPromptAdapter.refreshItemsFromManager()
+                    }.show()
+                }
+                1 -> {
                     val input = EditText(this).apply { setText(categoryName) }
                     AlertDialog.Builder(this).setTitle("名前の変更").setView(input).setPositiveButton("保存") { _, _ ->
                         TagManager.renameCategory(this, categoryName, input.text.toString().trim())
                         tagPromptAdapter.refreshItemsFromManager(); applyQuickFilter()
                     }.show()
                 }
-                1 -> showSetParentCategoryDialog(categoryName)
-                2 -> { TagManager.moveCategoryUp(this, categoryName); tagPromptAdapter.refreshItemsFromManager() }
-                3 -> { TagManager.moveCategoryDown(this, categoryName); tagPromptAdapter.refreshItemsFromManager() }
-                4 -> {
+                2 -> showSetParentCategoryDialog(categoryName)
+                3 -> { TagManager.moveCategoryUp(this, categoryName); tagPromptAdapter.refreshItemsFromManager() }
+                4 -> { TagManager.moveCategoryDown(this, categoryName); tagPromptAdapter.refreshItemsFromManager() }
+                5 -> {
                     val category = TagManager.categories.find { it.name == categoryName }
                     if (category != null && category.tags.isNotEmpty()) {
                         AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
