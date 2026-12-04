@@ -1602,8 +1602,7 @@ class MyWallpaperService : WallpaperService() {
                         MusicAudioVisualizer.bands.collect {
                             if (engineVisible &&
                                 activeSourceKind == WallpaperSourceKind.MUSIC &&
-                                MusicWallpaperLayoutStore.activeLayout.value.showVisualizer &&
-                                MusicPlayerController.state.value.isPlaying
+                                MusicWallpaperLayoutStore.activeLayout.value.showVisualizer
                             ) {
                                 draw()
                             }

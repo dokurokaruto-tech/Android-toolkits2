@@ -111,8 +111,8 @@ internal class MusicWallpaperRenderer {
             paletteRect.setEmpty()
         }
 
-        // 3. 実音声FFT連動ビジュアライザー（再生中かつONのときのみ描画）
-        if (layout.showVisualizer && state.isPlaying) {
+        // 3. 実音声FFT連動ビジュアライザー（ONかつバーが残っている間のみ描画。停止後は減衰しきってから非表示）
+        if (layout.showVisualizer && hasVisibleVisualizer(visualizerBands)) {
             drawAudioVisualizer(canvas, artRect, visualizerBands, layout.visualizerHeight, theme.accentArgb, unit)
         }
 
@@ -179,6 +179,15 @@ internal class MusicWallpaperRenderer {
         drawPaletteIcon(canvas, cx, cy, size * 0.28f, theme.foregroundArgb)
     }
 
+    private fun hasVisibleVisualizer(bands: FloatArray): Boolean {
+        for (i in bands.indices) {
+            if (bands[i] >= 0.01f) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun drawAudioVisualizer(
         canvas: Canvas,
         artRect: RectF,
@@ -191,16 +200,17 @@ internal class MusicWallpaperRenderer {
         if (count <= 0) {
             return
         }
-        eqPaint.color = withAlpha(accentArgb, 215)
         val slotW = artRect.width() / count
         val barW = (slotW * 0.56f).coerceAtLeast(2f)
         val maxBarH = unit * 0.055f * heightScale.coerceIn(0.4f, 2.2f)
 
         for (i in 0 until count) {
             val level = bands[i].coerceIn(0f, 1f)
-            if (level < 0.02f) {
+            if (level < 0.01f) {
                 continue
             }
+            val fadeAlpha = (215f * (level / 0.14f).coerceIn(0f, 1f)).toInt()
+            eqPaint.color = withAlpha(accentArgb, fadeAlpha)
             val bh = maxBarH * level
             val left = artRect.left + i * slotW + (slotW - barW) / 2f
             val top = artRect.top - bh
