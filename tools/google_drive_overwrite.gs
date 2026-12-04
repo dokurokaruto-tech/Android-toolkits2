@@ -155,6 +155,10 @@ function handleBackupSave(body) {
       const musicDir = getOrCreateChildFolder(userData, "music");
       upsertTextFile(musicDir, "music_library_latest.json", JSON.stringify(parsed.music_library, null, 2));
     }
+    if (parsed.diary_entries) {
+      const diaryDir = getOrCreateChildFolder(userData, "diary");
+      upsertTextFile(diaryDir, "diary_latest.json", JSON.stringify(parsed.diary_entries, null, 2));
+    }
   } catch (splitErr) {
     // 統合スナップショット自体は保存済みなので分割失敗は致命傷にしない
   }
@@ -259,8 +263,8 @@ function handleDownloadMedia(body) {
 
 function sanitizeCategory(raw) {
   const value = String(raw || "images").trim().toLowerCase();
-  if (value === "thumbnails") {
-    return "thumbnails";
+  if (value === "thumbnails" || value === "diary") {
+    return value;
   }
   return "images";
 }

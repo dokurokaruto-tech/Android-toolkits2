@@ -34,7 +34,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="保存先: My digital record / user data\nジャンル別: snapshots / tags / prompt_builder / images / thumbnails / chat / music"
+                android:text="保存先: My digital record / user data\nジャンル別: snapshots / tags / prompt_builder / images / thumbnails / diary / chat / music"
                 android:textColor="#9AA0A6"
                 android:textSize="11sp"
                 tools:ignore="HardcodedText" />

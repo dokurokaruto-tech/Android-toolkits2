@@ -13,7 +13,8 @@ import java.util.Base64
 
 enum class VaultMediaCategory(val wireName: String) {
     IMAGES("images"),
-    THUMBNAILS("thumbnails")
+    THUMBNAILS("thumbnails"),
+    DIARY("diary")
 }
 
 /**

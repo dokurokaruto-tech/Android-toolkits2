@@ -5,7 +5,9 @@ import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,17 +38,22 @@ data class VaultMediaRecord(
 data class VaultStatusSummary(
     val configured: Boolean,
     val autoEnabled: Boolean,
+    val backgroundSyncRunning: Boolean,
     val lastSyncedAtMs: Long,
     val totalImages: Int,
     val syncedImages: Int,
     val totalThumbs: Int,
-    val syncedThumbs: Int
+    val syncedThumbs: Int,
+    val totalDiaryEntries: Int,
+    val totalDiaryPhotos: Int,
+    val syncedDiaryPhotos: Int
 )
 
 data class VaultFullBackupReport(
     val snapshotFileName: String,
     val uploadedImages: Int,
     val uploadedThumbs: Int,
+    val uploadedDiaryPhotos: Int,
     val skippedAlreadyInCloud: Int,
     val failedMediaCount: Int
 )
@@ -55,13 +62,14 @@ data class VaultFullRestoreReport(
     val metadataRestored: Boolean,
     val downloadedImages: Int,
     val downloadedThumbs: Int,
+    val downloadedDiaryPhotos: Int,
     val failedMediaCount: Int
 )
 
 /**
  * マイドライブ / My digital record / user data へ
- * 全ユーザーデータ（ジャンル別JSON + 統合スナップショット + イラスト/サムネイル実ファイル）を
- * 変更時に逐一自動保存し、端末初期化・機種変時にも完全復元できるクラウド Vault エンジン。
+ * 全ユーザーデータ（ジャンル別JSON + 統合スナップショット + イラスト/サムネ/日記写真の実ファイル）を
+ * リアルタイム＆継続的にクラウド自動保存・完全復元する Vault エンジン。
  */
 internal object DriveBackupSync {
 
@@ -71,10 +79,13 @@ internal object DriveBackupSync {
     private const val KEY_LAST_SYNC_MS = "last_sync_at_ms"
     private const val KEY_LAST_HASH = "last_uploaded_sha256"
     private const val MANIFEST_FILE = "drive_vault_manifest.json"
+    private const val DIARY_IMG_PREFIX = "diary_img:"
     private const val RESTORED_IMAGES_DIR = "vault_restored/images"
     private const val RESTORED_THUMBS_DIR = "vault_restored/thumbnails"
-    private const val AUTO_SYNC_MIN_INTERVAL_MS = 30_000L
-    private const val AUTO_MEDIA_BATCH_LIMIT = 8
+    private const val AUTO_SYNC_MIN_INTERVAL_MS = 20_000L
+    private const val REALTIME_DEBOUNCE_MS = 3_000L
+    private const val MEDIA_PACING_DELAY_MS = 350L
+    private const val MAX_CONSECUTIVE_MEDIA_ERRORS = 5
     private const val MAX_MEDIA_UPLOAD_BYTES = 24 * 1024 * 1024
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -84,14 +95,27 @@ internal object DriveBackupSync {
     @Volatile
     private var lastAttemptMs = 0L
 
+    @Volatile
+    private var realtimeJob: Job? = null
+
+    @Volatile
+    private var mediaWorkerJob: Job? = null
+
     fun isAutoBackupEnabled(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_AUTO_ENABLED, false)
     }
 
     fun setAutoBackupMode(context: Context, mode: DriveAutoBackupMode) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_AUTO_ENABLED, mode == DriveAutoBackupMode.ENABLED).apply()
+        if (mode == DriveAutoBackupMode.ENABLED) {
+            ensureBackgroundMediaWorker(app)
+        } else {
+            mediaWorkerJob?.cancel()
+            mediaWorkerJob = null
+        }
     }
 
     fun lastSyncedAtMs(context: Context): Long {
@@ -106,26 +130,34 @@ internal object DriveBackupSync {
 
         val imageUris = DataManager.allImages.map { it.uri.toString() }.distinct()
         val thumbUris = collectThumbUris()
+        val diaryDates = DiaryStore.savedDates(app)
+        val diaryPhotoNames = collectDiaryPhotoNames(app, diaryDates)
+
         val syncedImages = imageUris.count { manifest.containsKey(it) }
         val syncedThumbs = thumbUris.count { manifest.containsKey(it) }
+        val syncedDiaryPhotos = diaryPhotoNames.count { manifest.containsKey("$DIARY_IMG_PREFIX$it") }
 
         return VaultStatusSummary(
             configured = url.isNotBlank() && token.isNotBlank(),
             autoEnabled = isAutoBackupEnabled(app),
+            backgroundSyncRunning = mediaWorkerJob?.isActive == true,
             lastSyncedAtMs = lastSyncedAtMs(app),
             totalImages = imageUris.size,
             syncedImages = syncedImages,
             totalThumbs = thumbUris.size,
-            syncedThumbs = syncedThumbs
+            syncedThumbs = syncedThumbs,
+            totalDiaryEntries = diaryDates.size,
+            totalDiaryPhotos = diaryPhotoNames.size,
+            syncedDiaryPhotos = syncedDiaryPhotos
         )
     }
 
     fun exportManifestJson(context: Context): JSONObject {
         val map = loadManifest(context.applicationContext)
         val root = JSONObject()
-        for ((uriStr, rec) in map) {
+        for ((key, rec) in map) {
             root.put(
-                uriStr,
+                key,
                 JSONObject().apply {
                     put("category", rec.category.wireName)
                     put("fileName", rec.cloudFileName)
@@ -138,29 +170,49 @@ internal object DriveBackupSync {
 
     fun importManifestJson(context: Context, obj: JSONObject) {
         val merged = loadManifest(context.applicationContext).toMutableMap()
-        obj.keys().forEach { uriStr ->
-            val item = obj.optJSONObject(uriStr) ?: return@forEach
+        obj.keys().forEach { key ->
+            val item = obj.optJSONObject(key) ?: return@forEach
             val fileName = item.optString("fileName")
             if (fileName.isBlank()) {
                 return@forEach
             }
-            val cat = if (item.optString("category") == VaultMediaCategory.THUMBNAILS.wireName) {
-                VaultMediaCategory.THUMBNAILS
-            } else {
-                VaultMediaCategory.IMAGES
-            }
-            merged[uriStr] = VaultMediaRecord(cat, fileName, item.optString("fileId"))
+            val cat = parseCategory(item.optString("category"))
+            merged[key] = VaultMediaRecord(cat, fileName, item.optString("fileId"))
         }
         saveManifest(context.applicationContext, merged)
     }
 
-    // GAS 連携を新規設定した直後に自動バックアップを有効化し、初回同期を開始する。
+    // GAS 連携を新規設定した直後に自動バックアップを有効化し、初回スナップショットと全メディア同期を開始する。
     fun enableAndSyncAfterConfig(context: Context) {
         val app = context.applicationContext
         setAutoBackupMode(app, DriveAutoBackupMode.ENABLED)
         scope.launch {
             runCatching { uploadSnapshot(app, BackupTriggerMode.MANUAL_FORCE) }
                 .onFailure { Log.w(TAG, "Initial Drive backup failed: ${it.message}") }
+            ensureBackgroundMediaWorker(app)
+        }
+    }
+
+    // 日記編集などリアルタイム性が重要な変更時に、3秒デバウンスで即座にクラウドへ同期する。
+    fun scheduleRealtimeSync(context: Context) {
+        val app = context.applicationContext
+        if (!isAutoBackupEnabled(app)) {
+            return
+        }
+        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (url.isBlank() || token.isBlank()) {
+            return
+        }
+        realtimeJob?.cancel()
+        realtimeJob = scope.launch {
+            delay(REALTIME_DEBOUNCE_MS)
+            runCatching {
+                syncMutex.withLock {
+                    syncDiaryPhotosUnlocked(app, url, token)
+                    uploadSnapshotUnlocked(app, BackupTriggerMode.AUTO_IF_CHANGED)
+                }
+            }.onFailure { Log.w(TAG, "Realtime diary sync failed: ${it.message}") }
+            ensureBackgroundMediaWorker(app)
         }
     }
 
@@ -169,7 +221,7 @@ internal object DriveBackupSync {
 
     /**
      * 全ユーザーデータ（ジャンル別JSON＋統合スナップショット）と、
-     * 未同期の画像・イラスト本体＆サムネイル本体をすべて Google Drive Vault へ保存する。
+     * 未同期の日記写真・サムネイル・イラスト本体すべてを Google Drive Vault へ保存する。
      */
     suspend fun fullVaultBackupNow(
         context: Context,
@@ -181,20 +233,40 @@ internal object DriveBackupSync {
             val manifest = loadManifest(app).toMutableMap()
 
             onProgress("クラウドの既存メディア一覧を確認中...")
-            val remoteImages = runCatching {
-                GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.IMAGES)
+            val remoteDiary = runCatching {
+                GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.DIARY)
             }.getOrDefault(emptyMap()).toMutableMap()
             val remoteThumbs = runCatching {
                 GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.THUMBNAILS)
             }.getOrDefault(emptyMap()).toMutableMap()
+            val remoteImages = runCatching {
+                GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.IMAGES)
+            }.getOrDefault(emptyMap()).toMutableMap()
 
-            val imageTargets = DataManager.allImages.map { it.uri }.distinctBy { it.toString() }
+            val diaryPhotos = collectDiaryPhotoNames(app, DiaryStore.savedDates(app))
             val thumbTargets = collectThumbUris().map(Uri::parse)
+            val imageTargets = DataManager.allImages.map { it.uri }.distinctBy { it.toString() }
 
-            var uploadedImages = 0
+            var uploadedDiary = 0
             var uploadedThumbs = 0
+            var uploadedImages = 0
             var skipped = 0
             var failed = 0
+
+            for ((idx, name) in diaryPhotos.withIndex()) {
+                val key = "$DIARY_IMG_PREFIX$name"
+                if (manifest.containsKey(key)) {
+                    skipped++
+                    continue
+                }
+                onProgress("日記写真を同期中 (${idx + 1} / ${diaryPhotos.size})...")
+                val res = syncDiaryPhotoFile(app, url, token, name, remoteDiary, manifest)
+                when (res) {
+                    MediaSyncOutcome.UPLOADED -> uploadedDiary++
+                    MediaSyncOutcome.DEDUPLICATED -> skipped++
+                    MediaSyncOutcome.FAILED -> failed++
+                }
+            }
 
             for ((idx, uri) in thumbTargets.withIndex()) {
                 val uriStr = uri.toString()
@@ -237,6 +309,7 @@ internal object DriveBackupSync {
                 snapshotFileName = snapName,
                 uploadedImages = uploadedImages,
                 uploadedThumbs = uploadedThumbs,
+                uploadedDiaryPhotos = uploadedDiary,
                 skippedAlreadyInCloud = skipped,
                 failedMediaCount = failed
             )
@@ -245,7 +318,7 @@ internal object DriveBackupSync {
 
     /**
      * クラウド Vault から全ユーザーデータを復元し、
-     * 端末内に実ファイルが存在しない画像・サムネイル本体も Google Drive から自動ダウンロードして復活させる。
+     * 端末内に実ファイルが存在しない画像・サムネイル・日記写真本体も Drive から自動ダウンロードして復活させる。
      */
     suspend fun fullVaultRestore(
         context: Context,
@@ -259,7 +332,7 @@ internal object DriveBackupSync {
             val json = GoogleDriveClient.downloadBackupJson(url, token)
             val ok = BackupManager.importBackup(app, ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)))
             if (!ok) {
-                return@withLock VaultFullRestoreReport(false, 0, 0, 0)
+                return@withLock VaultFullRestoreReport(false, 0, 0, 0, 0)
             }
 
             TagManager.loadTags(app, forceReload = true)
@@ -272,10 +345,28 @@ internal object DriveBackupSync {
             val manifest = loadManifest(app)
             var downloadedImages = 0
             var downloadedThumbs = 0
+            var downloadedDiary = 0
             var failed = 0
             var imagesChanged = false
             var cardsChanged = false
             var presetsChanged = false
+
+            // 欠損している日記写真をクラウドから復元
+            val diaryPhotos = collectDiaryPhotoNames(app, DiaryStore.savedDates(app))
+            for ((idx, fileName) in diaryPhotos.withIndex()) {
+                if (DiaryStore.hasImage(app, fileName)) {
+                    continue
+                }
+                val rec = manifest["$DIARY_IMG_PREFIX$fileName"] ?: continue
+                onProgress("日記写真をクラウドから復元中 (${idx + 1} / ${diaryPhotos.size})...")
+                val dest = DiaryStore.imageFile(app, fileName)
+                val restored = downloadToExactFile(url, token, rec, dest)
+                if (restored) {
+                    downloadedDiary++
+                } else {
+                    failed++
+                }
+            }
 
             // 欠損しているイラスト本体をクラウドから復元
             val brokenImages = DataManager.allImages.filter { !canOpenUri(app, it.uri) }
@@ -344,6 +435,7 @@ internal object DriveBackupSync {
                 metadataRestored = true,
                 downloadedImages = downloadedImages,
                 downloadedThumbs = downloadedThumbs,
+                downloadedDiaryPhotos = downloadedDiary,
                 failedMediaCount = failed
             )
         }
@@ -352,7 +444,7 @@ internal object DriveBackupSync {
     suspend fun restoreLatest(context: Context): Boolean =
         fullVaultRestore(context).metadataRestored
 
-    // 変更発生時にメタデータを即座にクラウド保存し、未同期の新規画像・サムネイルも段階的にクラウドへ退避する。
+    // 変更発生時にスナップショットを即座にクラウド保存し、未同期の画像本体すべてを継続バックグラウンド同期する。
     fun scheduleAutoBackupIfEnabled(context: Context) {
         val app = context.applicationContext
         if (!isAutoBackupEnabled(app)) {
@@ -363,19 +455,127 @@ internal object DriveBackupSync {
             return
         }
         val now = System.currentTimeMillis()
-        if (now - lastAttemptMs < AUTO_SYNC_MIN_INTERVAL_MS) {
+        if (now - lastAttemptMs >= AUTO_SYNC_MIN_INTERVAL_MS) {
+            lastAttemptMs = now
+            scope.launch {
+                runCatching {
+                    syncMutex.withLock {
+                        uploadSnapshotUnlocked(app, BackupTriggerMode.AUTO_IF_CHANGED)
+                    }
+                }.onFailure { Log.w(TAG, "Auto snapshot sync failed: ${it.message}") }
+            }
+        }
+        ensureBackgroundMediaWorker(app)
+    }
+
+    // 未同期の日記写真・サムネイル・イラスト本体を全件完了するまでバックグラウンドで継続アップロードする。
+    private fun ensureBackgroundMediaWorker(app: Context) {
+        if (!isAutoBackupEnabled(app)) {
             return
         }
-        lastAttemptMs = now
-
-        scope.launch {
-            runCatching {
-                syncMutex.withLock {
-                    syncPendingMediaBatch(app, url, token, AUTO_MEDIA_BATCH_LIMIT)
-                    uploadSnapshotUnlocked(app, BackupTriggerMode.AUTO_IF_CHANGED)
-                }
-            }.onFailure { Log.w(TAG, "Auto Drive Vault sync failed: ${it.message}") }
+        if (mediaWorkerJob?.isActive == true) {
+            return
         }
+        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (url.isBlank() || token.isBlank()) {
+            return
+        }
+
+        mediaWorkerJob = scope.launch {
+            runCatching {
+                runContinuousMediaSyncLoop(app, url, token)
+            }.onFailure { Log.w(TAG, "Background media worker stopped: ${it.message}") }
+        }
+    }
+
+    private suspend fun runContinuousMediaSyncLoop(app: Context, url: String, token: String) {
+        val manifest = loadManifest(app).toMutableMap()
+        val pendingDiary = collectDiaryPhotoNames(app, DiaryStore.savedDates(app))
+            .filterNot { manifest.containsKey("$DIARY_IMG_PREFIX$it") }
+        val pendingThumbs = collectThumbUris().filterNot { manifest.containsKey(it) }
+        val pendingImages = DataManager.allImages.map { it.uri.toString() }.distinct()
+            .filterNot { manifest.containsKey(it) }
+
+        if (pendingDiary.isEmpty() && pendingThumbs.isEmpty() && pendingImages.isEmpty()) {
+            return
+        }
+
+        val remoteDiary = runCatching {
+            GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.DIARY)
+        }.getOrDefault(emptyMap()).toMutableMap()
+        val remoteThumbs = runCatching {
+            GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.THUMBNAILS)
+        }.getOrDefault(emptyMap()).toMutableMap()
+        val remoteImages = runCatching {
+            GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.IMAGES)
+        }.getOrDefault(emptyMap()).toMutableMap()
+
+        var consecutiveErrors = 0
+        var uploadedSinceSave = 0
+
+        suspend fun handleOutcome(outcome: MediaSyncOutcome): Boolean {
+            if (outcome == MediaSyncOutcome.FAILED) {
+                consecutiveErrors++
+                return consecutiveErrors < MAX_CONSECUTIVE_MEDIA_ERRORS
+            }
+            consecutiveErrors = 0
+            uploadedSinceSave++
+            if (uploadedSinceSave >= 10) {
+                saveManifest(app, manifest)
+                uploadedSinceSave = 0
+            }
+            delay(MEDIA_PACING_DELAY_MS)
+            return isAutoBackupEnabled(app)
+        }
+
+        for (name in pendingDiary) {
+            val res = syncMutex.withLock {
+                syncDiaryPhotoFile(app, url, token, name, remoteDiary, manifest)
+            }
+            if (!handleOutcome(res)) {
+                saveManifest(app, manifest)
+                return
+            }
+        }
+
+        for (uriStr in pendingThumbs) {
+            val res = syncMutex.withLock {
+                syncSingleMedia(app, url, token, Uri.parse(uriStr), VaultMediaCategory.THUMBNAILS, remoteThumbs, manifest)
+            }
+            if (!handleOutcome(res)) {
+                saveManifest(app, manifest)
+                return
+            }
+        }
+
+        for (uriStr in pendingImages) {
+            val res = syncMutex.withLock {
+                syncSingleMedia(app, url, token, Uri.parse(uriStr), VaultMediaCategory.IMAGES, remoteImages, manifest)
+            }
+            if (!handleOutcome(res)) {
+                saveManifest(app, manifest)
+                return
+            }
+        }
+
+        saveManifest(app, manifest)
+        syncMutex.withLock {
+            uploadSnapshotUnlocked(app, BackupTriggerMode.AUTO_IF_CHANGED)
+        }
+    }
+
+    private suspend fun syncDiaryPhotosUnlocked(app: Context, url: String, token: String) {
+        val manifest = loadManifest(app).toMutableMap()
+        val pending = collectDiaryPhotoNames(app, DiaryStore.savedDates(app))
+            .filterNot { manifest.containsKey("$DIARY_IMG_PREFIX$it") }
+        if (pending.isEmpty()) {
+            return
+        }
+        val remote = HashMap<String, String>()
+        for (name in pending) {
+            syncDiaryPhotoFile(app, url, token, name, remote, manifest)
+        }
+        saveManifest(app, manifest)
     }
 
     private enum class MediaSyncOutcome {
@@ -384,38 +584,41 @@ internal object DriveBackupSync {
         FAILED
     }
 
-    private suspend fun syncPendingMediaBatch(
+    private suspend fun syncDiaryPhotoFile(
         app: Context,
         url: String,
         token: String,
-        limit: Int
-    ) {
-        val manifest = loadManifest(app).toMutableMap()
-        val pendingThumbs = collectThumbUris().filterNot { manifest.containsKey(it) }
-        val pendingImages = DataManager.allImages.map { it.uri.toString() }.distinct()
-            .filterNot { manifest.containsKey(it) }
-        if (pendingThumbs.isEmpty() && pendingImages.isEmpty()) {
-            return
+        fileName: String,
+        remoteMap: MutableMap<String, String>,
+        manifest: MutableMap<String, VaultMediaRecord>
+    ): MediaSyncOutcome {
+        val file = DiaryStore.imageFile(app, fileName)
+        if (!file.isFile) {
+            return MediaSyncOutcome.FAILED
         }
-
-        var processed = 0
-        val remoteThumbs = HashMap<String, String>()
-        for (uriStr in pendingThumbs) {
-            if (processed >= limit) {
-                break
-            }
-            syncSingleMedia(app, url, token, Uri.parse(uriStr), VaultMediaCategory.THUMBNAILS, remoteThumbs, manifest)
-            processed++
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return MediaSyncOutcome.FAILED
+        if (bytes.isEmpty() || bytes.size > MAX_MEDIA_UPLOAD_BYTES) {
+            return MediaSyncOutcome.FAILED
         }
-        val remoteImages = HashMap<String, String>()
-        for (uriStr in pendingImages) {
-            if (processed >= limit) {
-                break
-            }
-            syncSingleMedia(app, url, token, Uri.parse(uriStr), VaultMediaCategory.IMAGES, remoteImages, manifest)
-            processed++
+        val hashPrefix = sha256Bytes(bytes).take(16)
+        val cloudName = "${hashPrefix}_$fileName"
+        val key = "$DIARY_IMG_PREFIX$fileName"
+        val existingId = remoteMap[cloudName]
+        if (!existingId.isNullOrBlank()) {
+            manifest[key] = VaultMediaRecord(VaultMediaCategory.DIARY, cloudName, existingId)
+            return MediaSyncOutcome.DEDUPLICATED
         }
-        saveManifest(app, manifest)
+        return try {
+            val driveId = GoogleDriveClient.uploadVaultMedia(
+                url, token, VaultMediaCategory.DIARY, cloudName, "application/octet-stream", bytes
+            )
+            remoteMap[cloudName] = driveId
+            manifest[key] = VaultMediaRecord(VaultMediaCategory.DIARY, cloudName, driveId)
+            MediaSyncOutcome.UPLOADED
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed diary photo upload ($cloudName): ${e.message}")
+            MediaSyncOutcome.FAILED
+        }
     }
 
     private suspend fun syncSingleMedia(
@@ -457,6 +660,29 @@ internal object DriveBackupSync {
         }
     }
 
+    private suspend fun downloadToExactFile(
+        url: String,
+        token: String,
+        rec: VaultMediaRecord,
+        destFile: File
+    ): Boolean {
+        return try {
+            val bytes = GoogleDriveClient.downloadVaultMedia(
+                webAppUrl = url,
+                token = token,
+                category = rec.category,
+                fileName = rec.cloudFileName,
+                fileId = rec.driveFileId
+            )
+            destFile.parentFile?.mkdirs()
+            destFile.writeBytes(bytes)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed diary photo restore (${rec.cloudFileName}): ${e.message}")
+            false
+        }
+    }
+
     private suspend fun restoreMediaFile(
         app: Context,
         url: String,
@@ -472,20 +698,7 @@ internal object DriveBackupSync {
         if (destFile.isFile && destFile.length() > 0L) {
             return Uri.fromFile(destFile)
         }
-        return try {
-            val bytes = GoogleDriveClient.downloadVaultMedia(
-                webAppUrl = url,
-                token = token,
-                category = rec.category,
-                fileName = rec.cloudFileName,
-                fileId = rec.driveFileId
-            )
-            destFile.writeBytes(bytes)
-            Uri.fromFile(destFile)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed media restore (${rec.cloudFileName}): ${e.message}")
-            null
-        }
+        return if (downloadToExactFile(url, token, rec, destFile)) Uri.fromFile(destFile) else null
     }
 
     private suspend fun uploadSnapshot(app: Context, mode: BackupTriggerMode): String =
@@ -531,32 +744,46 @@ internal object DriveBackupSync {
         return set.toList()
     }
 
+    private fun collectDiaryPhotoNames(app: Context, dates: List<String>): List<String> {
+        val set = LinkedHashSet<String>()
+        for (date in dates) {
+            DiaryStore.load(app, date).photos.forEach { photo ->
+                if (photo.fileName.isNotBlank()) {
+                    set.add(photo.fileName)
+                }
+            }
+        }
+        return set.toList()
+    }
+
+    private fun parseCategory(raw: String): VaultMediaCategory = when (raw) {
+        VaultMediaCategory.THUMBNAILS.wireName -> VaultMediaCategory.THUMBNAILS
+        VaultMediaCategory.DIARY.wireName -> VaultMediaCategory.DIARY
+        else -> VaultMediaCategory.IMAGES
+    }
+
     private fun loadManifest(app: Context): Map<String, VaultMediaRecord> = synchronized(manifestLock) {
         val file = File(app.filesDir, MANIFEST_FILE)
         val raw = AtomicFiles.readUtf8(file) ?: return emptyMap()
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
         val map = HashMap<String, VaultMediaRecord>()
-        obj.keys().forEach { uriStr ->
-            val item = obj.optJSONObject(uriStr) ?: return@forEach
+        obj.keys().forEach { key ->
+            val item = obj.optJSONObject(key) ?: return@forEach
             val fileName = item.optString("fileName")
             if (fileName.isBlank()) {
                 return@forEach
             }
-            val cat = if (item.optString("category") == VaultMediaCategory.THUMBNAILS.wireName) {
-                VaultMediaCategory.THUMBNAILS
-            } else {
-                VaultMediaCategory.IMAGES
-            }
-            map[uriStr] = VaultMediaRecord(cat, fileName, item.optString("fileId"))
+            val cat = parseCategory(item.optString("category"))
+            map[key] = VaultMediaRecord(cat, fileName, item.optString("fileId"))
         }
         map
     }
 
     private fun saveManifest(app: Context, map: Map<String, VaultMediaRecord>) = synchronized(manifestLock) {
         val root = JSONObject()
-        for ((uriStr, rec) in map) {
+        for ((key, rec) in map) {
             root.put(
-                uriStr,
+                key,
                 JSONObject().apply {
                     put("category", rec.category.wireName)
                     put("fileName", rec.cloudFileName)

@@ -106,10 +106,12 @@ internal class DriveVaultDialog(
         } else {
             "未実行"
         }
+        val bgText = if (summary.backgroundSyncRunning) "（バックグラウンド画像同期中...）" else ""
         tvStats.text = buildString {
-            appendLine("最終バックアップ: $lastText")
+            appendLine("最終バックアップ: $lastText $bgText".trim())
             appendLine("クラウド退避済みイラスト: ${summary.syncedImages} / ${summary.totalImages} 枚")
-            append("クラウド退避済みサムネ: ${summary.syncedThumbs} / ${summary.totalThumbs} 枚")
+            appendLine("クラウド退避済みサムネ: ${summary.syncedThumbs} / ${summary.totalThumbs} 枚")
+            append("日記: ${summary.totalDiaryEntries} 日分（写真退避: ${summary.syncedDiaryPhotos} / ${summary.totalDiaryPhotos} 枚）")
         }
         cbAutoSync.isChecked = summary.autoEnabled
     }
@@ -140,6 +142,7 @@ internal class DriveVaultDialog(
                         appendLine("保存スナップショット: ${report.snapshotFileName}")
                         appendLine("新規アップロードしたイラスト: ${report.uploadedImages} 枚")
                         appendLine("新規アップロードしたサムネ: ${report.uploadedThumbs} 枚")
+                        appendLine("新規アップロードした日記写真: ${report.uploadedDiaryPhotos} 枚")
                         appendLine("既にクラウド保存済み（スキップ）: ${report.skippedAlreadyInCloud} 件")
                         if (report.failedMediaCount > 0) {
                             append("読み取り/送信スキップ: ${report.failedMediaCount} 件")
@@ -179,9 +182,10 @@ internal class DriveVaultDialog(
                     showResult(
                         title = "完全復元が完了しました",
                         body = buildString {
-                            appendLine("全メタデータ（タグ・プロンプト・プリセット・チャット・音楽）を復元しました")
+                            appendLine("全メタデータ（タグ・プロンプト・プリセット・チャット・日記・音楽）を復元しました")
                             appendLine("クラウドから復元したイラスト本体: ${report.downloadedImages} 枚")
                             appendLine("クラウドから復元したサムネイル本体: ${report.downloadedThumbs} 枚")
+                            appendLine("クラウドから復元した日記写真: ${report.downloadedDiaryPhotos} 枚")
                             if (report.failedMediaCount > 0) {
                                 append("取得できなかったメディア: ${report.failedMediaCount} 件")
                             }

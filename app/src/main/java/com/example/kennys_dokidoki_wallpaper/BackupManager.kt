@@ -171,6 +171,18 @@ object BackupManager {
                 }
             }
 
+            // --- Diary Entries JSON ---
+            val diaryObj = JSONObject()
+            for (dateKey in DiaryStore.savedDates(context)) {
+                val raw = DiaryStore.readRaw(context, dateKey)
+                if (!raw.isNullOrBlank()) {
+                    diaryObj.put(dateKey, raw)
+                }
+            }
+            if (diaryObj.length() > 0) {
+                root.put("diary_entries", diaryObj)
+            }
+
             // --- Cloud Media Vault Manifest ---
             val manifestJson = DriveBackupSync.exportManifestJson(context)
             if (manifestJson.length() > 0) {
@@ -398,6 +410,19 @@ object BackupManager {
                         musicDir.mkdirs()
                     }
                     AtomicFiles.writeUtf8(File(musicDir, "library.json"), musicObj.toString())
+                }
+            }
+
+            // --- Restore Diary Entries ---
+            if (root.has("diary_entries")) {
+                val diaryObj = root.optJSONObject("diary_entries")
+                if (diaryObj != null) {
+                    diaryObj.keys().forEach { dateKey ->
+                        val raw = diaryObj.optString(dateKey)
+                        if (dateKey.matches(Regex("""\d{4}-\d{2}-\d{2}""")) && raw.isNotBlank()) {
+                            DiaryStore.writeRaw(context, dateKey, raw)
+                        }
+                    }
                 }
             }
 

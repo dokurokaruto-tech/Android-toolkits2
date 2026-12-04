@@ -48,9 +48,11 @@ object DiaryStore {
         val file = entryFile(context, entry.date)
         if (entry.isEmpty()) {
             file.delete()
+            DriveBackupSync.scheduleRealtimeSync(context)
             return
         }
         AtomicFiles.writeUtf8(file, DiaryJson.encode(entry))
+        DriveBackupSync.scheduleRealtimeSync(context)
     }
 
     fun hasEntry(context: Context, dateKey: String): Boolean = entryFile(context, dateKey).isFile
@@ -70,6 +72,7 @@ object DiaryStore {
         return try {
             target.parentFile?.mkdirs()
             target.outputStream().use { output -> source.copyTo(output) }
+            DriveBackupSync.scheduleRealtimeSync(context)
             fileName
         } catch (_: Exception) {
             target.delete()
