@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDialog
 import androidx.lifecycle.lifecycleScope
@@ -20,6 +21,9 @@ import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * タグカテゴリー単位で Gemini API (Google検索ON / Effort LOW) を用いて
@@ -34,28 +38,7 @@ internal class TagBulkAiGeneratorDialog(
     companion object {
         private const val PREFS_NAME = "tag_bulk_ai_prefs"
         private const val KEY_PREFIX_BASE = "category_prefix_"
-
-        private val DEFAULT_SUMMON_SYSTEM_PROMPT = """
-私は自分のスマホの中でaiキャラチャットを柔軟に管理できるアプリを開発しています。あなたには、キャラクターを始めとした色々な要素の埋め合わせをして欲しい。
-
-もし私がキャラの名前や、服装、場所、ストーリー、もしくはイラストなどを入力したら、その要素をaiキャラチャットに正しく召喚させるような指示書を書いてください。
-
-でも、私の開発しているaiキャラチャットは、タグでコンテキストの管理をしています。例えば、「キャラの名前＋衣装＋ストーリー」のように作ることで、非破壊的なプロシージャルの手順でコンテキストを生成しています。
-
-なので、要素を生成する時、繋がりがあるからといってほかの領域にまで干渉してしまう事柄は書かないように。
-
-生成する文章には小難しい英語は書かず、日本語のみで表現する。
-
-説明文は2000字以上を狙うほど長めに書く。だけど、キャラを再現する要素で重複する内容が無くなるまで文字数制限は気にせず無制限で書く。
-キャラの口癖や喋り方、語尾や口調を色々な場合や視点から見て記述する。
-キャラはユーザーのことを必ず「トレーナー」か、それに類するキャラ特有の呼び方で呼ぶ。
-
-もし創作のキャラが指定された場合、そのキャラのセリフや特徴を検索を通して情報収集し、それを踏まえた上で書く。キャラの身体的特徴(スリーサイズ等の体型、髪の色等)も文章の一段落目に書いておく。
-
-あえてキャラの感情がこもった文章は書かない。できるだけキャラの性格をニュートラルに表現する、だけどわざわざ「ニュートラルに」みたいな書き方はしない。例文を書く時は、キャラのお決まりのセリフや、いちばん性格を代表するような決まり文句だけを書く。
-
-生成する文章の中には「了解しました」などのメタ的な文章を生成しない。すぐに本題に入り、書き終えれば回答を終了する。
-        """.trimIndent()
+        private const val MAX_DISPLAYED_SOURCES = 4
     }
 
     private enum class ModelFetchMode {
@@ -71,17 +54,28 @@ internal class TagBulkAiGeneratorDialog(
     private var dialog: AppCompatDialog? = null
     private var generationJob: Job? = null
     private var models: List<GeminiModelInfo> = emptyList()
+    private var presets: List<BulkPromptPreset> = emptyList()
     private val checkBoxes = mutableListOf<Pair<String, CheckBox>>()
 
     private lateinit var etApiKey: EditText
     private lateinit var spinnerModel: Spinner
     private lateinit var btnRefreshModels: MaterialButton
     private lateinit var tvModelStatus: TextView
+    private lateinit var etVariantName: EditText
+    private lateinit var btnFillVariantTemplate: MaterialButton
     private lateinit var etPrefix: EditText
     private lateinit var tvPreview: TextView
+    private lateinit var spinnerPreset: Spinner
+    private lateinit var btnSavePreset: MaterialButton
+    private lateinit var btnAddPreset: MaterialButton
+    private lateinit var btnRenamePreset: MaterialButton
+    private lateinit var btnDeletePreset: MaterialButton
+    private lateinit var etSystemPrompt: EditText
     private lateinit var tvSelectedCount: TextView
     private lateinit var llCheckboxes: LinearLayout
     private lateinit var tvProgress: TextView
+    private lateinit var tvSearchHeader: TextView
+    private lateinit var tvSearchLog: TextView
     private lateinit var btnClose: MaterialButton
     private lateinit var btnStart: MaterialButton
 
@@ -116,18 +110,30 @@ internal class TagBulkAiGeneratorDialog(
         spinnerModel = view.findViewById(R.id.spinner_gemini_model)
         btnRefreshModels = view.findViewById(R.id.btn_refresh_gemini_models)
         tvModelStatus = view.findViewById(R.id.tv_model_fetch_status)
+        etVariantName = view.findViewById(R.id.et_variant_name)
+        btnFillVariantTemplate = view.findViewById(R.id.btn_fill_variant_template)
         etPrefix = view.findViewById(R.id.et_common_prefix)
         tvPreview = view.findViewById(R.id.tv_prompt_preview)
+        spinnerPreset = view.findViewById(R.id.spinner_prompt_preset)
+        btnSavePreset = view.findViewById(R.id.btn_save_prompt_preset)
+        btnAddPreset = view.findViewById(R.id.btn_add_prompt_preset)
+        btnRenamePreset = view.findViewById(R.id.btn_rename_prompt_preset)
+        btnDeletePreset = view.findViewById(R.id.btn_delete_prompt_preset)
+        etSystemPrompt = view.findViewById(R.id.et_system_prompt)
         tvSelectedCount = view.findViewById(R.id.tv_selected_count)
         llCheckboxes = view.findViewById(R.id.ll_tag_checkboxes)
         tvProgress = view.findViewById(R.id.tv_bulk_progress)
+        tvSearchHeader = view.findViewById(R.id.tv_search_evidence_header)
+        tvSearchLog = view.findViewById(R.id.tv_search_evidence_log)
         btnClose = view.findViewById(R.id.btn_bulk_close)
         btnStart = view.findViewById(R.id.btn_bulk_start)
 
         etApiKey.setText(GeminiApiClient.loadApiKey(activity))
+        etVariantName.setText(TagBulkPromptStore.loadLastVariantName(activity))
         etPrefix.setText(loadCategoryPrefix())
 
         bindModelSpinner(GeminiApiClient.loadCachedModels(activity), GeminiApiClient.loadSelectedModel(activity))
+        bindPromptPresets(TagBulkPromptStore.loadPresets(activity), TagBulkPromptStore.loadSelectedPresetId(activity))
         buildTagCheckboxes(tags)
         updateSelectionUi(tags)
 
@@ -140,6 +146,14 @@ internal class TagBulkAiGeneratorDialog(
             GeminiApiClient.saveApiKey(activity, key)
             refreshModelsFromApi(ModelFetchMode.MANUAL)
         }
+
+        btnFillVariantTemplate.setOnClickListener {
+            val dateLabel = SimpleDateFormat("M月d日", Locale.JAPAN).format(Date())
+            val shortModel = selectedModelId().removePrefix("gemini-")
+            etVariantName.setText("${dateLabel}に${shortModel}で作った文章")
+        }
+
+        wirePresetButtons()
 
         etPrefix.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -179,12 +193,115 @@ internal class TagBulkAiGeneratorDialog(
         }
     }
 
+    private fun wirePresetButtons() {
+        btnSavePreset.setOnClickListener {
+            val current = currentPreset() ?: return@setOnClickListener
+            val text = etSystemPrompt.text.toString().trim()
+            if (text.isEmpty()) {
+                Toast.makeText(activity, "プロンプトが空です。", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val updated = TagBulkPromptStore.updatePreset(activity, current.id, current.name, text)
+            bindPromptPresets(updated, current.id)
+            Toast.makeText(activity, "『${current.name}』を上書き保存しました。", Toast.LENGTH_SHORT).show()
+        }
+
+        btnAddPreset.setOnClickListener {
+            val text = etSystemPrompt.text.toString().trim()
+            if (text.isEmpty()) {
+                Toast.makeText(activity, "保存するプロンプトを入力してください。", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val input = EditText(activity).apply {
+                hint = "プリセット名（例: 衣装用指示書）"
+            }
+            AlertDialog.Builder(activity)
+                .setTitle("新規プロンプトプリセット")
+                .setView(input)
+                .setPositiveButton("作成") { _, _ ->
+                    val name = input.text.toString().trim()
+                    val created = TagBulkPromptStore.addPreset(activity, name, text)
+                    bindPromptPresets(TagBulkPromptStore.loadPresets(activity), created.id)
+                    Toast.makeText(activity, "『${created.name}』を追加しました。", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
+
+        btnRenamePreset.setOnClickListener {
+            val current = currentPreset() ?: return@setOnClickListener
+            val input = EditText(activity).apply { setText(current.name) }
+            AlertDialog.Builder(activity)
+                .setTitle("プリセット名の変更")
+                .setView(input)
+                .setPositiveButton("保存") { _, _ ->
+                    val newName = input.text.toString().trim()
+                    if (newName.isEmpty()) {
+                        return@setPositiveButton
+                    }
+                    val updated = TagBulkPromptStore.updatePreset(
+                        activity,
+                        current.id,
+                        newName,
+                        etSystemPrompt.text.toString()
+                    )
+                    bindPromptPresets(updated, current.id)
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
+
+        btnDeletePreset.setOnClickListener {
+            val current = currentPreset() ?: return@setOnClickListener
+            AlertDialog.Builder(activity)
+                .setTitle("プリセットを削除")
+                .setMessage("『${current.name}』を削除しますか？")
+                .setPositiveButton("削除") { _, _ ->
+                    val updated = TagBulkPromptStore.deletePreset(activity, current.id)
+                    bindPromptPresets(updated, updated.first().id)
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
+    }
+
+    private fun bindPromptPresets(list: List<BulkPromptPreset>, targetId: String) {
+        presets = list
+        val names = list.map { it.name }
+        val adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, names).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        spinnerPreset.adapter = adapter
+        val idx = list.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
+        if (list.isNotEmpty()) {
+            spinnerPreset.setSelection(idx)
+            etSystemPrompt.setText(list[idx].prompt)
+        }
+        spinnerPreset.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val chosen = presets.getOrNull(position) ?: return
+                TagBulkPromptStore.saveSelectedPresetId(activity, chosen.id)
+                etSystemPrompt.setText(chosen.prompt)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+    }
+
+    private fun currentPreset(): BulkPromptPreset? =
+        presets.getOrNull(spinnerPreset.selectedItemPosition) ?: presets.firstOrNull()
+
     private fun buildTagCheckboxes(tags: List<String>) {
         llCheckboxes.removeAllViews()
         checkBoxes.clear()
         for (tag in tags) {
+            val variants = TagManager.getTagPromptVariants(tag)
             val len = existingPromptLength(tag)
-            val status = if (len > 0) "設定済み・${len}字" else "未設定"
+            val status = when {
+                variants.size >= 2 -> "${variants.size}通り・${len}字"
+                len > 0 -> "設定済み・${len}字"
+                else -> "未設定"
+            }
             val cb = CheckBox(activity).apply {
                 text = "#$tag ($status)"
                 setTextColor(if (len > 0) Color.parseColor("#B8B0C2") else Color.parseColor("#E6E1E5"))
@@ -254,6 +371,11 @@ internal class TagBulkAiGeneratorDialog(
             Toast.makeText(activity, "Gemini API キーを入力してください。", Toast.LENGTH_SHORT).show()
             return
         }
+        val systemPrompt = etSystemPrompt.text.toString().trim()
+        if (systemPrompt.isEmpty()) {
+            Toast.makeText(activity, "指示プロンプトを入力してください。", Toast.LENGTH_SHORT).show()
+            return
+        }
         val targets = checkBoxes.filter { it.second.isChecked }.map { it.first }
         if (targets.isEmpty()) {
             Toast.makeText(activity, "生成するタグを1つ以上選択してください。", Toast.LENGTH_SHORT).show()
@@ -261,17 +383,24 @@ internal class TagBulkAiGeneratorDialog(
         }
 
         val prefix = etPrefix.text.toString().trim()
+        val variantName = etVariantName.text.toString().trim()
         val modelId = selectedModelId()
         GeminiApiClient.saveApiKey(activity, apiKey)
         GeminiApiClient.saveSelectedModel(activity, modelId)
+        TagBulkPromptStore.saveLastVariantName(activity, variantName)
         saveCategoryPrefix(prefix)
 
         setUiState(BatchUiState.RUNNING)
         tvProgress.visibility = View.VISIBLE
+        tvSearchHeader.visibility = View.VISIBLE
+        tvSearchLog.visibility = View.VISIBLE
+        val searchLogBuilder = StringBuilder()
+        tvSearchLog.text = "Google検索の実行結果を待機中..."
 
         generationJob = activity.lifecycleScope.launch {
             var succeeded = 0
             var failed = 0
+            var searchUsedCount = 0
             val errorLines = mutableListOf<String>()
 
             try {
@@ -279,25 +408,32 @@ internal class TagBulkAiGeneratorDialog(
                     val userPrompt = buildUserPrompt(prefix, tag)
                     tvProgress.text = "生成中 (${index + 1} / ${targets.size}): $userPrompt\nモデル: $modelId"
                     try {
-                        val generated = GeminiApiClient.generateWithSearch(
+                        val result = GeminiApiClient.generateWithSearch(
                             apiKey = apiKey,
                             modelId = modelId,
-                            systemPrompt = DEFAULT_SUMMON_SYSTEM_PROMPT,
+                            systemPrompt = systemPrompt,
                             userPrompt = userPrompt
                         )
-                        TagManager.setTagPrompt(activity, tag, generated)
+                        TagManager.upsertTagPromptVariant(activity, tag, variantName, result.text)
                         succeeded++
-                        updateCheckboxLabel(tag, generated.length)
+                        if (result.usedGoogleSearch) {
+                            searchUsedCount++
+                        }
+                        appendSearchLog(searchLogBuilder, tag, variantName, result)
+                        tvSearchLog.text = searchLogBuilder.toString().trim()
+                        updateCheckboxLabel(tag)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         failed++
                         errorLines.add("#$tag: ${e.message}")
+                        searchLogBuilder.append("#$tag → ❌ 失敗: ${e.message}\n\n")
+                        tvSearchLog.text = searchLogBuilder.toString().trim()
                     }
                 }
                 onTagsUpdated()
                 val summary = buildString {
-                    append("完了: 成功 ${succeeded}件 / 失敗 ${failed}件")
+                    append("完了: 成功 ${succeeded}件 / 失敗 ${failed}件（Google検索実行 ${searchUsedCount}/${succeeded}件）")
                     if (errorLines.isNotEmpty()) {
                         append("\n")
                         append(errorLines.take(3).joinToString("\n"))
@@ -314,9 +450,34 @@ internal class TagBulkAiGeneratorDialog(
         }
     }
 
-    private fun updateCheckboxLabel(tag: String, newLength: Int) {
+    private fun appendSearchLog(
+        sb: StringBuilder,
+        tag: String,
+        variantName: String,
+        result: GeminiGenerateResult
+    ) {
+        val savedAs = variantName.ifBlank { TagVariantPolicy.ORIGINAL_NAME }
+        sb.append("#$tag → 「$savedAs」 (${result.text.length}字)\n")
+        if (result.usedGoogleSearch) {
+            sb.append("  ✅ Google検索実行済み（クエリ${result.searchQueries.size}件 / 参照${result.sources.size}件）\n")
+            for (query in result.searchQueries) {
+                sb.append("  🔎 $query\n")
+            }
+            for (src in result.sources.take(MAX_DISPLAYED_SOURCES)) {
+                sb.append("  🌐 ${src.title}\n")
+            }
+        } else {
+            sb.append("  ⚠️ Google検索クエリなし（モデル内部知識のみで生成）\n")
+        }
+        sb.append("\n")
+    }
+
+    private fun updateCheckboxLabel(tag: String) {
         val pair = checkBoxes.find { it.first == tag } ?: return
-        pair.second.text = "#$tag (設定済み・${newLength}字)"
+        val variants = TagManager.getTagPromptVariants(tag)
+        val len = existingPromptLength(tag)
+        val status = if (variants.size >= 2) "${variants.size}通り・${len}字" else "設定済み・${len}字"
+        pair.second.text = "#$tag ($status)"
         pair.second.setTextColor(Color.parseColor("#B8B0C2"))
         pair.second.isChecked = false
     }
@@ -327,7 +488,15 @@ internal class TagBulkAiGeneratorDialog(
         btnRefreshModels.isEnabled = !running
         spinnerModel.isEnabled = !running
         etApiKey.isEnabled = !running
+        etVariantName.isEnabled = !running
+        btnFillVariantTemplate.isEnabled = !running
         etPrefix.isEnabled = !running
+        spinnerPreset.isEnabled = !running
+        btnSavePreset.isEnabled = !running
+        btnAddPreset.isEnabled = !running
+        btnRenamePreset.isEnabled = !running
+        btnDeletePreset.isEnabled = !running
+        etSystemPrompt.isEnabled = !running
         checkBoxes.forEach { (_, cb) -> cb.isEnabled = !running }
         btnClose.text = if (running) "中止" else "閉じる"
     }

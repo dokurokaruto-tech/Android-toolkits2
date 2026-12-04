@@ -393,6 +393,28 @@ object TagManager {
     }
 
     /**
+     * 指定した名前のバリエーションを追加または更新する。
+     * 名前が空ならデフォルト（「オリジナル」優先）を更新する。
+     */
+    @Synchronized
+    fun upsertTagPromptVariant(context: Context, tag: String, variantName: String, text: String) {
+        val cleanedName = variantName.trim()
+        if (cleanedName.isEmpty()) {
+            setTagPrompt(context, tag, text)
+            return
+        }
+        val variants = getTagPromptVariants(tag).toMutableList()
+        val existingIndex = variants.indexOfFirst { it.name == cleanedName }
+        if (existingIndex >= 0) {
+            variants[existingIndex] = variants[existingIndex].copy(text = text)
+        } else {
+            variants.add(TagPromptVariant(cleanedName, text))
+        }
+        tagPromptVariants[tag] = variants
+        saveTags(context)
+    }
+
+    /**
      * 指定した名前のバリエーションの文章だけを書き換える。
      */
     @Synchronized

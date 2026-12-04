@@ -22,6 +22,20 @@ data class GeminiModelInfo(
     }
 }
 
+data class GeminiGroundingSource(
+    val title: String,
+    val uri: String
+)
+
+data class GeminiGenerateResult(
+    val text: String,
+    val searchQueries: List<String>,
+    val sources: List<GeminiGroundingSource>
+) {
+    val usedGoogleSearch: Boolean
+        get() = searchQueries.isNotEmpty() || sources.isNotEmpty()
+}
+
 /**
  * Gemini Developer API (v1beta) のモデル一覧取得および generateContent 呼び出しを担うドライバ層。
  */
@@ -107,14 +121,14 @@ internal object GeminiApiClient {
         }
 
     /**
-     * Google検索グラウンディング有効・Thinking effort=LOW でテキストを生成する。
+     * Google検索グラウンディング有効・Thinking effort=LOW でテキストと検索証跡を生成する。
      */
     suspend fun generateWithSearch(
         apiKey: String,
         modelId: String,
         systemPrompt: String,
         userPrompt: String
-    ): String = withContext(Dispatchers.IO) {
+    ): GeminiGenerateResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
             throw IOException("Gemini API キーが未設定です。")
@@ -143,7 +157,7 @@ internal object GeminiApiClient {
         }
     }
 
-    private fun executeGenerate(apiKey: String, modelId: String, requestJson: String): String {
+    private fun executeGenerate(apiKey: String, modelId: String, requestJson: String): GeminiGenerateResult {
         val encodedModel = URLEncoder.encode(modelId, "UTF-8")
         val url = "$BASE_URL/models/$encodedModel:generateContent"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -165,7 +179,7 @@ internal object GeminiApiClient {
             if (code !in 200..299) {
                 throw IOException("Gemini API エラー (HTTP $code): ${extractErrorMessage(text)}")
             }
-            return parseGeneratedText(text)
+            return parseGenerateResult(text)
         } finally {
             conn.disconnect()
         }
@@ -209,7 +223,7 @@ internal object GeminiApiClient {
         return root.toString()
     }
 
-    private fun parseGeneratedText(responseText: String): String {
+    private fun parseGenerateResult(responseText: String): GeminiGenerateResult {
         val root = runCatching { JSONObject(responseText) }.getOrNull()
             ?: throw IOException("Gemini API の応答を解析できませんでした。")
         val candidates = root.optJSONArray("candidates")
@@ -218,7 +232,9 @@ internal object GeminiApiClient {
             val detail = if (blockReason.isNotBlank()) " ($blockReason)" else ""
             throw IOException("応答候補が空でした$detail")
         }
-        val content = candidates.optJSONObject(0)?.optJSONObject("content")
+        val firstCandidate = candidates.optJSONObject(0)
+            ?: throw IOException("応答候補の解析に失敗しました。")
+        val content = firstCandidate.optJSONObject("content")
         val parts = content?.optJSONArray("parts")
             ?: throw IOException("応答テキストが含まれていません。")
 
@@ -233,11 +249,50 @@ internal object GeminiApiClient {
                 sb.append(piece)
             }
         }
-        val result = sb.toString().trim()
-        if (result.isEmpty()) {
+        val resultText = sb.toString().trim()
+        if (resultText.isEmpty()) {
             throw IOException("生成結果が空でした。")
         }
-        return result
+
+        val grounding = firstCandidate.optJSONObject("groundingMetadata")
+        val queries = parseSearchQueries(grounding)
+        val sources = parseGroundingSources(grounding)
+        return GeminiGenerateResult(
+            text = resultText,
+            searchQueries = queries,
+            sources = sources
+        )
+    }
+
+    private fun parseSearchQueries(grounding: JSONObject?): List<String> {
+        val arr = grounding?.optJSONArray("webSearchQueries") ?: return emptyList()
+        val list = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val q = arr.optString(i).trim()
+            if (q.isNotEmpty() && !list.contains(q)) {
+                list.add(q)
+            }
+        }
+        return list
+    }
+
+    private fun parseGroundingSources(grounding: JSONObject?): List<GeminiGroundingSource> {
+        val chunks = grounding?.optJSONArray("groundingChunks") ?: return emptyList()
+        val list = ArrayList<GeminiGroundingSource>()
+        val seen = HashSet<String>()
+        for (i in 0 until chunks.length()) {
+            val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+            val uri = web.optString("uri").trim()
+            val title = web.optString("title").trim().ifBlank { uri }
+            if (title.isEmpty()) {
+                continue
+            }
+            val key = if (uri.isNotEmpty()) uri else title
+            if (seen.add(key)) {
+                list.add(GeminiGroundingSource(title = title, uri = uri))
+            }
+        }
+        return list
     }
 
     private fun parseModelsResponse(rawJson: String): List<GeminiModelInfo> {
