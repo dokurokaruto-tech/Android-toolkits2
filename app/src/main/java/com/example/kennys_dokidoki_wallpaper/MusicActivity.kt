@@ -46,6 +46,8 @@ class MusicActivity : AppCompatActivity() {
         data object Favorites : DetailScreen()
         data object AllPlaylists : DetailScreen()
         data object LocalSongs : DetailScreen()
+        data object AllTags : DetailScreen()
+        data class Tag(val tagName: String) : DetailScreen()
         data class Playlist(val playlistId: String) : DetailScreen()
     }
 
@@ -63,6 +65,7 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var tvFavCount: TextView
     private lateinit var tvPlaylistsCount: TextView
     private lateinit var tvLocalSongsCount: TextView
+    private lateinit var tvTagsCount: TextView
     private lateinit var libraryPlaylistEmpty: View
 
     private lateinit var tvHomeDriveEmpty: View
@@ -91,6 +94,7 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var libraryPlaylistAdapter: MusicPlaylistGridAdapter
     private lateinit var detailPlaylistAdapter: MusicPlaylistGridAdapter
     private lateinit var detailTrackAdapter: MusicTrackAdapter
+    private lateinit var detailTagAdapter: MusicTagListAdapter
     private lateinit var homeDriveAdapter: MusicSavedDriveAdapter
     private lateinit var homeTrackAdapter: MusicTrackAdapter
     private lateinit var searchTrackAdapter: MusicTrackAdapter
@@ -164,6 +168,7 @@ class MusicActivity : AppCompatActivity() {
         tvFavCount = findViewById(R.id.tv_favorites_count)
         tvPlaylistsCount = findViewById(R.id.tv_playlists_count)
         tvLocalSongsCount = findViewById(R.id.tv_local_songs_count)
+        tvTagsCount = findViewById(R.id.tv_tags_count)
         libraryPlaylistEmpty = findViewById(R.id.layout_library_playlist_empty)
 
         tvHomeDriveEmpty = findViewById(R.id.tv_home_drive_empty)
@@ -211,6 +216,11 @@ class MusicActivity : AppCompatActivity() {
             onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
         )
 
+        detailTagAdapter = MusicTagListAdapter(
+            onTagClick = { tag -> openDetail(DetailScreen.Tag(tag)) },
+            onTagPlayClick = { tag -> playTracksForTag(tag, shuffled = false) }
+        )
+
         homeDriveAdapter = MusicSavedDriveAdapter(
             onOpen = { openDriveDialog(it.folderId) },
             onDelete = { MusicLibraryStore.removeDriveFolder(this, it.folderId) }
@@ -250,6 +260,7 @@ class MusicActivity : AppCompatActivity() {
         findViewById<View>(R.id.row_music_favorites).setOnClickListener { openDetail(DetailScreen.Favorites) }
         findViewById<View>(R.id.row_music_playlists).setOnClickListener { openDetail(DetailScreen.AllPlaylists) }
         findViewById<View>(R.id.row_music_local_songs).setOnClickListener { openDetail(DetailScreen.LocalSongs) }
+        findViewById<View>(R.id.row_music_tags).setOnClickListener { openDetail(DetailScreen.AllTags) }
 
         findViewById<View>(R.id.btn_detail_back).setOnClickListener { closeDetail() }
         findViewById<View>(R.id.btn_detail_play_all).setOnClickListener { playDetailTracks(shuffled = false) }
@@ -320,6 +331,7 @@ class MusicActivity : AppCompatActivity() {
         tvFavCount.text = snap.favoriteTracks().size.toString()
         tvPlaylistsCount.text = snap.playlists.size.toString()
         tvLocalSongsCount.text = snap.tracks.size.toString()
+        tvTagsCount.text = snap.allTagsWithCount().size.toString()
 
         libraryPlaylistAdapter.submit(snap)
         libraryPlaylistEmpty.visibility = if (snap.playlists.isEmpty()) View.VISIBLE else View.GONE
@@ -344,7 +356,8 @@ class MusicActivity : AppCompatActivity() {
             snap.tracks.filter { track ->
                 track.title.lowercase().contains(query) ||
                     track.artist.lowercase().contains(query) ||
-                    track.album.lowercase().contains(query)
+                    track.album.lowercase().contains(query) ||
+                    track.effectiveTags().any { it.lowercase().contains(query) }
             }
         }
         searchTrackAdapter.submit(matched, MusicPlayerController.state.value.currentTrack?.id)
@@ -390,6 +403,32 @@ class MusicActivity : AppCompatActivity() {
                 detailPlaylistAdapter.submit(snap)
                 tvDetailEmpty.visibility = if (snap.playlists.isEmpty()) View.VISIBLE else View.GONE
                 tvDetailEmpty.text = "プレイリストがまだありません。"
+            }
+            DetailScreen.AllTags -> {
+                val tags = snap.allTagsWithCount()
+                cardDetailArt.visibility = View.GONE
+                tvDetailTitle.text = "音楽タグ"
+                tvDetailSubtitle.text = "${tags.size}件（歌手・アルバムは自動付与）"
+                btnDetailAction.visibility = View.GONE
+                detailPlayButtons.visibility = View.GONE
+                if (recyclerDetail.adapter !== detailTagAdapter) {
+                    recyclerDetail.layoutManager = LinearLayoutManager(this)
+                    recyclerDetail.adapter = detailTagAdapter
+                }
+                detailTagAdapter.submit(tags)
+                tvDetailEmpty.visibility = if (tags.isEmpty()) View.VISIBLE else View.GONE
+                tvDetailEmpty.text = "まだ音楽タグがありません。曲メニューからタグを追加できます。"
+            }
+            is DetailScreen.Tag -> {
+                val tracks = snap.tracksWithTag(screen.tagName)
+                cardDetailArt.visibility = View.GONE
+                tvDetailTitle.text = "#${screen.tagName}"
+                tvDetailSubtitle.text = "${tracks.size}曲"
+                btnDetailAction.visibility = View.VISIBLE
+                btnDetailAction.text = "タグ一覧"
+                btnDetailAction.setOnClickListener { openDetail(DetailScreen.AllTags) }
+                detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
+                showTrackDetailList(tracks, currentId, "このタグが付いた曲はありません。")
             }
             is DetailScreen.Playlist -> {
                 val playlist = snap.playlists.firstOrNull { it.id == screen.playlistId }
@@ -482,6 +521,7 @@ class MusicActivity : AppCompatActivity() {
         val tracks = when (val screen = detailScreen) {
             DetailScreen.Favorites -> snap.favoriteTracks()
             DetailScreen.LocalSongs -> snap.tracks
+            is DetailScreen.Tag -> snap.tracksWithTag(screen.tagName)
             is DetailScreen.Playlist -> snap.playlists
                 .firstOrNull { it.id == screen.playlistId }
                 ?.let { snap.tracksForPlaylist(it) }
@@ -511,7 +551,21 @@ class MusicActivity : AppCompatActivity() {
         if (MusicPlayerController.state.value.currentTrack == null) {
             return
         }
-        MusicNowPlayingDialog(this) { track -> showAddToPlaylistDialog(track) }.show()
+        MusicNowPlayingDialog(
+            context = this,
+            onAddToPlaylist = { track -> showAddToPlaylistDialog(track) },
+            onEditTags = { track -> showEditTrackTagsDialog(track) }
+        ).show()
+    }
+
+    private fun playTracksForTag(tagName: String, shuffled: Boolean) {
+        val tracks = MusicLibraryStore.snapshot.value.tracksWithTag(tagName)
+        if (tracks.isEmpty()) {
+            Toast.makeText(this, "#$tagName の曲がありません", Toast.LENGTH_SHORT).show()
+            return
+        }
+        MusicPlayerController.playQueue(this, tracks, startIndex = 0, startShuffled = shuffled)
+        Toast.makeText(this, "#$tagName を再生（${tracks.size}曲）", Toast.LENGTH_SHORT).show()
     }
 
     private fun showAddMenu(anchor: View) {
@@ -587,15 +641,17 @@ class MusicActivity : AppCompatActivity() {
 
     private fun showTrackMenu(track: MusicTrack, anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 4, 0, "曲情報・ジャケットを編集")
-        popup.menu.add(0, 1, 1, "プレイリストに追加")
+        popup.menu.add(0, 5, 0, "🏷 音楽タグを編集")
+        popup.menu.add(0, 4, 1, "曲情報・ジャケットを編集")
+        popup.menu.add(0, 1, 2, "プレイリストに追加")
         val currentPlaylist = (detailScreen as? DetailScreen.Playlist)?.playlistId
         if (currentPlaylist != null) {
-            popup.menu.add(0, 2, 2, "このプレイリストから外す")
+            popup.menu.add(0, 2, 3, "このプレイリストから外す")
         }
-        popup.menu.add(0, 3, 3, "端末から曲を削除")
+        popup.menu.add(0, 3, 4, "端末から曲を削除")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                5 -> showEditTrackTagsDialog(track)
                 4 -> openTrackEditor(track)
                 1 -> showAddToPlaylistDialog(track)
                 2 -> if (currentPlaylist != null) {
@@ -606,6 +662,70 @@ class MusicActivity : AppCompatActivity() {
             true
         }
         popup.show()
+    }
+
+    private fun showEditTrackTagsDialog(track: MusicTrack) {
+        val dp = resources.displayMetrics.density
+        val pad = (18 * dp).toInt()
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        val autoTags = track.autoTags()
+        val tvAuto = TextView(this).apply {
+            text = if (autoTags.isNotEmpty()) {
+                "自動タグ（歌手・アルバム）:\n" + autoTags.joinToString(" ") { "#$it" }
+            } else {
+                "自動タグ: なし"
+            }
+            textSize = 12f
+            setTextColor(android.graphics.Color.parseColor("#A0A6B8"))
+        }
+        container.addView(tvAuto)
+
+        val etTags = EditText(this).apply {
+            hint = "例: ポップス, カワイイ系, 作業用"
+            setText(track.tags.joinToString(", "))
+            setSingleLine(false)
+        }
+        container.addView(etTags)
+
+        val existingCustom = MusicLibraryStore.snapshot.value.allCustomTags()
+        if (existingCustom.isNotEmpty()) {
+            val tvSuggest = TextView(this).apply {
+                text = "既存タグ（タップで追加）: " + existingCustom.take(12).joinToString(" ") { "#$it" }
+                textSize = 11f
+                setTextColor(android.graphics.Color.parseColor("#D0BCFF"))
+                setPadding(0, (8 * dp).toInt(), 0, 0)
+            }
+            tvSuggest.setOnClickListener {
+                AlertDialog.Builder(this)
+                    .setTitle("既存タグを選択")
+                    .setItems(existingCustom.toTypedArray()) { _, which ->
+                        val picked = existingCustom[which]
+                        val cur = etTags.text.toString().trim()
+                        val next = if (cur.isEmpty()) picked else "$cur, $picked"
+                        etTags.setText(next)
+                        etTags.setSelection(next.length)
+                    }
+                    .show()
+            }
+            container.addView(tvSuggest)
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("音楽タグを編集: ${track.title}")
+            .setView(container)
+            .setPositiveButton("保存") { _, _ ->
+                val custom = etTags.text?.toString().orEmpty()
+                    .split(',', '、', '\n')
+                    .map { it.trim().removePrefix("#").trim() }
+                    .filter { it.isNotEmpty() }
+                MusicLibraryStore.updateTrackTags(this, track.id, custom)
+                Toast.makeText(this, "音楽タグを保存しました（Drive自動同期予約済み）", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     private fun openTrackEditor(track: MusicTrack) {

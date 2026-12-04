@@ -131,6 +131,34 @@
             android:textColorHint="@color/music_text_secondary"
             tools:ignore="HardcodedText" />
 
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="音楽タグ（カンマ区切り・歌手/アルバムは自動付与）"
+            android:textColor="@color/music_text_secondary"
+            android:textSize="12sp"
+            tools:ignore="HardcodedText" />
+
+        <EditText
+            android:id="@+id/et_edit_track_tags"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="例: ポップス, カワイイ系, 作業用"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textColor="@color/music_text_primary"
+            android:textColorHint="@color/music_text_secondary"
+            tools:ignore="HardcodedText" />
+
+        <TextView
+            android:id="@+id/tv_edit_auto_tags"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textColor="@color/music_text_secondary"
+            android:textSize="11sp" />
+
         <LinearLayout
             android:id="@+id/layout_edit_busy"
             android:layout_width="match_parent"

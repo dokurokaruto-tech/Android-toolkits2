@@ -5,7 +5,8 @@ import kotlin.random.Random
 
 enum class WallpaperSourceKind {
     IMAGES,
-    THREE_JS;
+    THREE_JS,
+    MUSIC;
 
     companion object {
         fun fromStored(raw: String?): WallpaperSourceKind {
@@ -113,6 +114,7 @@ object ThreeJsCatalog {
 
 object ThreeJsPolicy {
     const val DEFAULT_SET_BASE_NAME = "three.js"
+    const val MUSIC_DEFAULT_SET_BASE_NAME = "ミュージック"
     const val PREF_WORK_PREFIX = "last_threejs_work_for_album_"
     const val MAX_RENDER_EDGE_PX = 1600
     const val MIN_RENDER_EDGE_PX = 64
@@ -126,9 +128,9 @@ object ThreeJsPolicy {
         return ThreeJsLoadTransition.FADE_FROM_BLACK
     }
 
-    // Lock tag chips whenever Three.js mode is enabled on an ImageSet.
+    // Lock tag chips whenever a special slot (Three.js or Music) is enabled on an ImageSet.
     fun tagSelectionStateFor(kind: WallpaperSourceKind): TagSelectionState {
-        if (kind == WallpaperSourceKind.THREE_JS) {
+        if (kind != WallpaperSourceKind.IMAGES) {
             return TagSelectionState.LOCKED
         }
         return TagSelectionState.ENABLED
@@ -139,6 +141,25 @@ object ThreeJsPolicy {
             return WallpaperSourceKind.IMAGES
         }
         return WallpaperSourceKind.THREE_JS
+    }
+
+    fun toggledMusicKind(current: WallpaperSourceKind): WallpaperSourceKind {
+        if (current == WallpaperSourceKind.MUSIC) {
+            return WallpaperSourceKind.IMAGES
+        }
+        return WallpaperSourceKind.MUSIC
+    }
+
+    fun suggestMusicSetName(existingNames: Set<String>, currentName: String? = null): String {
+        val base = MUSIC_DEFAULT_SET_BASE_NAME
+        if (currentName == base || base !in existingNames) {
+            return base
+        }
+        var n = 2
+        while ("$base $n" in existingNames && "$base $n" != currentName) {
+            n++
+        }
+        return "$base $n"
     }
 
     // Pick a random Three.js work, avoiding back-to-back repeats when 2+ works exist.

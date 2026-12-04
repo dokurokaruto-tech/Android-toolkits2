@@ -62,8 +62,57 @@ data class MusicTrack(
     val driveFolderId: String?,
     val isFavorite: Boolean = false,
     val addedAtMs: Long = 0L,
-    val lastPlayedAtMs: Long = 0L
-)
+    val lastPlayedAtMs: Long = 0L,
+    val tags: List<String> = emptyList()
+) {
+    /** 歌手名・アルバム名から自動付与される音楽タグ */
+    fun autoTags(): List<String> {
+        val result = ArrayList<String>(2)
+        val cleanArtist = artist.trim()
+        if (isMeaningfulMetaTag(cleanArtist)) {
+            result.add(cleanArtist)
+        }
+        val cleanAlbum = album.trim()
+        if (isMeaningfulMetaTag(cleanAlbum) && result.none { it.equals(cleanAlbum, ignoreCase = true) }) {
+            result.add(cleanAlbum)
+        }
+        return result
+    }
+
+    /** 自動タグ（歌手・アルバム）＋ユーザー編集タグの重複なし一覧 */
+    fun effectiveTags(): List<String> {
+        val merged = LinkedHashMap<String, String>()
+        for (t in tags) {
+            val clean = t.trim()
+            if (clean.isNotEmpty()) {
+                merged.putIfAbsent(clean.lowercase(), clean)
+            }
+        }
+        for (t in autoTags()) {
+            merged.putIfAbsent(t.lowercase(), t)
+        }
+        return merged.values.toList()
+    }
+
+    fun hasTag(tag: String): Boolean {
+        val target = tag.trim()
+        if (target.isEmpty()) {
+            return false
+        }
+        return effectiveTags().any { it.equals(target, ignoreCase = true) }
+    }
+
+    private fun isMeaningfulMetaTag(value: String): Boolean {
+        if (value.isBlank()) {
+            return false
+        }
+        val lower = value.lowercase()
+        return lower != "unknown" &&
+            lower != "unknown artist" &&
+            lower != "unknown album" &&
+            lower != "不明"
+    }
+}
 
 data class MusicPlaylist(
     val id: String,
@@ -81,6 +130,48 @@ data class MusicLibrarySnapshot(
     val driveFolders: List<DriveFolderSource> = emptyList()
 ) {
     fun favoriteTracks(): List<MusicTrack> = tracks.filter { it.isFavorite }
+
+    fun tracksWithTag(tag: String): List<MusicTrack> = tracks.filter { it.hasTag(tag) }
+
+    fun allCustomTags(): List<String> {
+        val set = LinkedHashMap<String, String>()
+        for (track in tracks) {
+            for (tag in track.tags) {
+                val clean = tag.trim()
+                if (clean.isNotEmpty()) {
+                    set.putIfAbsent(clean.lowercase(), clean)
+                }
+            }
+        }
+        return set.values.sortedBy { it.lowercase() }
+    }
+
+    /** 全楽曲の音楽タグ（ユーザー編集タグ優先・曲数降順）を返す */
+    fun allTagsWithCount(): List<Pair<String, Int>> {
+        val customLower = HashSet<String>()
+        val displayNames = LinkedHashMap<String, String>()
+        val counts = HashMap<String, Int>()
+        for (track in tracks) {
+            for (c in track.tags) {
+                val clean = c.trim()
+                if (clean.isNotEmpty()) {
+                    customLower.add(clean.lowercase())
+                }
+            }
+            for (tag in track.effectiveTags()) {
+                val key = tag.lowercase()
+                displayNames.putIfAbsent(key, tag)
+                counts[key] = (counts[key] ?: 0) + 1
+            }
+        }
+        return counts.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Int>> { it.key in customLower }
+                    .thenByDescending { it.value }
+                    .thenBy { it.key }
+            )
+            .map { (key, count) -> (displayNames[key] ?: key) to count }
+    }
 
     fun tracksForPlaylist(playlist: MusicPlaylist): List<MusicTrack> {
         val byId = tracks.associateBy { it.id }

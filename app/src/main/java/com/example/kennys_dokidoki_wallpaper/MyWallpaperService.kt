@@ -93,6 +93,8 @@ class MyWallpaperService : WallpaperService() {
         private var previousEntry: ImageEntry? = null
         private var activeSourceKind: WallpaperSourceKind = WallpaperSourceKind.IMAGES
         private var threeJsDriver: ThreeJsWallpaperDriver? = null
+        private val musicRenderer = MusicWallpaperRenderer()
+        private var musicStateJob: Job? = null
         private var threeFadePhase: ThreeJsFadePhase = ThreeJsFadePhase.WAITING_FIRST_FRAME
         private var threeFadeAlpha: Float = 0f
         private var threeFadeAnimator: ValueAnimator? = null
@@ -333,6 +335,10 @@ class MyWallpaperService : WallpaperService() {
                             val distance = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
                             
                             if (distance <= TOUCH_TOLERANCE && (upTime - downTime) < 300L) {
+                                if (activeSourceKind == WallpaperSourceKind.MUSIC && handleMusicTap(upX, upY)) {
+                                    tapCount = 0
+                                    return
+                                }
                                 lastTapTime = upTime
                                 handleTap()
                             }
@@ -808,6 +814,10 @@ class MyWallpaperService : WallpaperService() {
                 advanceRandomThreeJsWork(activeSet)
                 return
             }
+            if (activeSet != null && activeSet.sourceKind == WallpaperSourceKind.MUSIC) {
+                MusicPlayerController.next(applicationContext)
+                return
+            }
 
             if (isAnimating || isLoading) return
             if (!loadActiveAlbumAndIndex() || imageEntries.isEmpty()) return
@@ -852,10 +862,10 @@ class MyWallpaperService : WallpaperService() {
             if (visible) {
                 cancelBackgroundPurge()
                 homeTouchState = HomeTouchState.ACTIVE
-                val missingFrame = if (activeSourceKind == WallpaperSourceKind.THREE_JS) {
-                    threeJsDriver?.currentFrame() == null
-                } else {
-                    currentBitmap == null
+                val missingFrame = when (activeSourceKind) {
+                    WallpaperSourceKind.THREE_JS -> threeJsDriver?.currentFrame() == null
+                    WallpaperSourceKind.MUSIC -> musicStateJob?.isActive != true
+                    WallpaperSourceKind.IMAGES -> currentBitmap == null
                 }
                 if (needsReload || missingFrame) {
                     reloadCurrent()
@@ -880,6 +890,8 @@ class MyWallpaperService : WallpaperService() {
             cancelHomeIdleTimer()
             clearToolFinder()
             threeJsDriver?.pause()
+            stopMusicObserver()
+            musicRenderer.release()
             applyBackgroundPower()
             tapHandler.removeCallbacksAndMessages(null)
             textHandler.removeCallbacksAndMessages(null)
@@ -906,9 +918,15 @@ class MyWallpaperService : WallpaperService() {
             }
             val activeSet = resolveActiveSet()
             if (activeSet != null && activeSet.sourceKind == WallpaperSourceKind.THREE_JS) {
+                stopMusicObserver()
                 activateThreeJsSet(activeSet)
                 return
             }
+            if (activeSet != null && activeSet.sourceKind == WallpaperSourceKind.MUSIC) {
+                activateMusicSet()
+                return
+            }
+            stopMusicObserver()
             teardownThreeJsDriver()
             activeSourceKind = WallpaperSourceKind.IMAGES
             if (loadActiveAlbumAndIndex() && imageEntries.isNotEmpty()) {
@@ -926,6 +944,16 @@ class MyWallpaperService : WallpaperService() {
                 activeSourceKind = WallpaperSourceKind.THREE_JS
                 if (engineVisible) {
                     activateThreeJsSet(activeSet)
+                    showSetNameText()
+                } else {
+                    needsReload = true
+                }
+                return
+            }
+            if (activeSet != null && activeSet.sourceKind == WallpaperSourceKind.MUSIC) {
+                activeSourceKind = WallpaperSourceKind.MUSIC
+                if (engineVisible) {
+                    activateMusicSet()
                     showSetNameText()
                 } else {
                     needsReload = true
@@ -955,6 +983,8 @@ class MyWallpaperService : WallpaperService() {
                 canvas.drawColor(Color.BLACK)
                 if (activeSourceKind == WallpaperSourceKind.THREE_JS) {
                     drawThreeJsFrame(canvas)
+                } else if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                    musicRenderer.draw(canvas, MusicPlayerController.state.value, MusicLibraryStore.snapshot.value)
                 } else if (isAnimating && previousBitmap != null && currentBitmap != null) {
                     val progress = animationProgress.coerceIn(0f, 1f)
                     val prevBitmap = previousBitmap!!; val currBitmap = currentBitmap!!
@@ -981,21 +1011,11 @@ class MyWallpaperService : WallpaperService() {
                         val setIndex = activeSets.indexOfFirst { it.name == activeSetName } + 1
                         val currentSet = activeSets.find { it.name == activeSetName }
                         val totalItemsInSet = if (currentSet != null) {
-                            val activeImageCount = if (currentSet.sourceKind == WallpaperSourceKind.THREE_JS) {
-                                0
-                            } else {
-                                currentSet.filterImages(DataManager.allImages).count { it.isActive }
+                            when (currentSet.sourceKind) {
+                                WallpaperSourceKind.THREE_JS -> ThreeJsWorkStore.workCount(applicationContext)
+                                WallpaperSourceKind.MUSIC -> MusicLibraryStore.snapshot.value.tracks.size
+                                WallpaperSourceKind.IMAGES -> currentSet.filterImages(DataManager.allImages).count { it.isActive }
                             }
-                            val threeWorkCount = if (currentSet.sourceKind == WallpaperSourceKind.THREE_JS) {
-                                ThreeJsWorkStore.workCount(applicationContext)
-                            } else {
-                                0
-                            }
-                            ThreeJsPolicy.setItemCount(
-                                currentSet.sourceKind,
-                                activeImageCount,
-                                threeWorkCount
-                            )
                         } else {
                             0
                         }
@@ -1126,10 +1146,16 @@ class MyWallpaperService : WallpaperService() {
         private fun syncActiveWallpaper(transition: SyncTransition) {
             val activeSet = resolveActiveSet()
             if (activeSet != null && activeSet.sourceKind == WallpaperSourceKind.THREE_JS) {
+                stopMusicObserver()
                 activateThreeJsSet(activeSet)
                 return
             }
+            if (activeSet != null && activeSet.sourceKind == WallpaperSourceKind.MUSIC) {
+                activateMusicSet()
+                return
+            }
 
+            stopMusicObserver()
             val outgoingThreeFrame = if (activeSourceKind == WallpaperSourceKind.THREE_JS) {
                 snapshotFrameForCrossfade(threeJsDriver?.currentFrame())
             } else {
@@ -1195,7 +1221,21 @@ class MyWallpaperService : WallpaperService() {
                     setPackage(applicationContext.packageName)
                 }
                 applicationContext.sendBroadcast(intent)
+                stopMusicObserver()
                 activateThreeJsSet(targetSet)
+                showSetNameText()
+                return
+            }
+
+            if (targetSet.sourceKind == WallpaperSourceKind.MUSIC) {
+                settingsPrefs.edit()
+                    .putString(keyToSave, targetSet.name)
+                    .apply()
+                val intent = Intent("com.example.kennys_dokidoki_wallpaper.ACTION_WALLPAPER_CHANGED").apply {
+                    setPackage(applicationContext.packageName)
+                }
+                applicationContext.sendBroadcast(intent)
+                activateMusicSet()
                 showSetNameText()
                 return
             }
@@ -1215,6 +1255,7 @@ class MyWallpaperService : WallpaperService() {
             }
 
             prepareCrossfade(nextEntry) { nextBitmap ->
+                stopMusicObserver()
                 teardownThreeJsDriver()
                 activeSourceKind = WallpaperSourceKind.IMAGES
 
@@ -1523,6 +1564,53 @@ class MyWallpaperService : WallpaperService() {
             runCatching {
                 pm.addThermalStatusListener(listener)
                 thermalListener = listener
+            }
+        }
+
+        private fun activateMusicSet() {
+            teardownThreeJsDriver()
+            activeSourceKind = WallpaperSourceKind.MUSIC
+            MusicLibraryStore.ensureLoaded(applicationContext)
+            if (musicStateJob?.isActive != true) {
+                musicStateJob = engineScope.launch {
+                    MusicPlayerController.state.collect {
+                        if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
+                            draw()
+                        }
+                    }
+                }
+            }
+            draw()
+        }
+
+        private fun stopMusicObserver() {
+            musicStateJob?.cancel()
+            musicStateJob = null
+        }
+
+        private fun handleMusicTap(x: Float, y: Float): Boolean {
+            return when (musicRenderer.hitTest(x, y)) {
+                MusicWallpaperAction.PLAY_PAUSE -> {
+                    MusicLibraryStore.ensureLoaded(applicationContext)
+                    if (MusicPlayerController.state.value.currentTrack == null) {
+                        val tracks = MusicLibraryStore.snapshot.value.tracks
+                        if (tracks.isNotEmpty()) {
+                            MusicPlayerController.playQueue(applicationContext, tracks, startIndex = 0)
+                        }
+                    } else {
+                        MusicPlayerController.togglePlayPause(applicationContext)
+                    }
+                    true
+                }
+                MusicWallpaperAction.PREVIOUS -> {
+                    MusicPlayerController.previous(applicationContext)
+                    true
+                }
+                MusicWallpaperAction.NEXT -> {
+                    MusicPlayerController.next(applicationContext)
+                    true
+                }
+                MusicWallpaperAction.NONE -> false
             }
         }
 

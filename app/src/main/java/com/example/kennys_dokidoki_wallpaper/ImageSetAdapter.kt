@@ -75,6 +75,26 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
                 holder.thumbnail.setImageResource(R.drawable.ic_three_js_cube)
             }
             holder.iconCropped.visibility = View.GONE
+        } else if (set.sourceKind == WallpaperSourceKind.MUSIC) {
+            MusicLibraryStore.ensureLoaded(context)
+            val tracks = MusicLibraryStore.snapshot.value.tracks
+            val currentTrack = MusicPlayerController.state.value.currentTrack ?: tracks.firstOrNull()
+            holder.count.text = "${tracks.size}曲 [ミュージック]\n(ホームタップで再生・停止)"
+            val artPath = currentTrack?.thumbPath ?: currentTrack?.artPath
+            val artFile = artPath?.let { java.io.File(it) }
+            if (artFile != null && artFile.isFile) {
+                holder.thumbnail.setBackgroundColor(0xFF14121C.toInt())
+                holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_CROP
+                Glide.with(holder.thumbnail.context)
+                    .load(artFile)
+                    .into(holder.thumbnail)
+            } else {
+                Glide.with(holder.thumbnail.context).clear(holder.thumbnail)
+                holder.thumbnail.setBackgroundColor(0xFF1E162B.toInt())
+                holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                holder.thumbnail.setImageResource(R.drawable.ic_home_music)
+            }
+            holder.iconCropped.visibility = View.GONE
         } else {
             val matchDesc = if (set.matchMode == MatchMode.ALL) "[完全一致]" else "[部分一致]"
             val tagsText = if (set.targetTags.isEmpty()) {
@@ -165,7 +185,7 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
         }
         
         holder.card.setOnClickListener {
-            if (set.sourceKind == WallpaperSourceKind.THREE_JS) {
+            if (set.sourceKind == WallpaperSourceKind.THREE_JS || set.sourceKind == WallpaperSourceKind.MUSIC) {
                 val intent = Intent(it.context, ImageTagEditorActivity::class.java).apply {
                     putExtra("SET_NAME", set.name)
                     putExtra("CREATE_NEW_SET", false)
@@ -181,12 +201,14 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
 
         holder.btnSetWallpaper.setOnClickListener {
             val isThreeJs = set.sourceKind == WallpaperSourceKind.THREE_JS
-            if (!isThreeJs && filteredEntries.isEmpty()) {
+            val isMusic = set.sourceKind == WallpaperSourceKind.MUSIC
+            val isSpecial = isThreeJs || isMusic
+            if (!isSpecial && filteredEntries.isEmpty()) {
                 Toast.makeText(it.context, "条件に合う画像がないよ！タグを見直しなよｗ", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
 
-            val safeIndex = if (isThreeJs) {
+            val safeIndex = if (isSpecial) {
                 0
             } else {
                 val currentLastIndex = prefs.getInt("last_index_for_album_${set.name}", 0)

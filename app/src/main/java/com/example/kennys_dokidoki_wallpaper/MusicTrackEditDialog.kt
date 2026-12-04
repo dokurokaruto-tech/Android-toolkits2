@@ -47,6 +47,8 @@ internal class MusicTrackEditDialog(
     private lateinit var etTitle: EditText
     private lateinit var etArtist: EditText
     private lateinit var etAlbum: EditText
+    private lateinit var etTags: EditText
+    private lateinit var tvAutoTags: TextView
     private lateinit var layoutBusy: View
     private lateinit var tvBusyMsg: TextView
     private lateinit var btnPickArt: MaterialButton
@@ -61,6 +63,8 @@ internal class MusicTrackEditDialog(
         etTitle = view.findViewById(R.id.et_edit_track_title)
         etArtist = view.findViewById(R.id.et_edit_track_artist)
         etAlbum = view.findViewById(R.id.et_edit_track_album)
+        etTags = view.findViewById(R.id.et_edit_track_tags)
+        tvAutoTags = view.findViewById(R.id.tv_edit_auto_tags)
         layoutBusy = view.findViewById(R.id.layout_edit_busy)
         tvBusyMsg = view.findViewById(R.id.tv_edit_busy_msg)
         btnPickArt = view.findViewById(R.id.btn_edit_pick_art)
@@ -71,6 +75,13 @@ internal class MusicTrackEditDialog(
         etTitle.setText(track.title)
         etArtist.setText(track.artist)
         etAlbum.setText(track.album)
+        etTags.setText(track.tags.joinToString(", "))
+        val autoTags = track.autoTags()
+        tvAutoTags.text = if (autoTags.isNotEmpty()) {
+            "自動タグ: " + autoTags.joinToString(" ") { "#$it" }
+        } else {
+            "自動タグ: なし"
+        }
         MusicArtworkBinder.bind(ivArt, ivPlaceholder, track.artPath, track.thumbPath)
 
         val hasDriveId = !track.driveFileId.isNullOrBlank()
@@ -123,6 +134,11 @@ internal class MusicTrackEditDialog(
         val title = etTitle.text?.toString().orEmpty().trim()
         val artist = etArtist.text?.toString().orEmpty().trim()
         val album = etAlbum.text?.toString().orEmpty().trim()
+        val customTags = etTags.text?.toString().orEmpty()
+            .split(',', '、', '\n')
+            .map { it.trim().removePrefix("#").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
         if (title.isEmpty()) {
             Toast.makeText(context, "曲名を入力してください", Toast.LENGTH_SHORT).show()
             return
@@ -139,6 +155,7 @@ internal class MusicTrackEditDialog(
                     newAlbum = album,
                     newCoverRawBytes = pendingCoverBytes
                 )
+                MusicLibraryStore.updateTrackTags(context, result.track.id, customTags)
                 if (action == SaveAction.LOCAL_ONLY) {
                     val msg = if (result.embeddedInAudio) {
                         "音声ファイルとライブラリを保存しました"

@@ -2,12 +2,16 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.app.Dialog
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -22,16 +26,23 @@ import kotlinx.coroutines.launch
  */
 internal class MusicNowPlayingDialog(
     private val context: Context,
-    private val onAddToPlaylist: (MusicTrack) -> Unit
+    private val onAddToPlaylist: (MusicTrack) -> Unit,
+    private val onEditTags: (MusicTrack) -> Unit = {}
 ) {
 
     private companion object {
         const val SEEK_MAX = 1000
     }
 
+    private enum class PillStyle {
+        TAG,
+        ACTION
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var draggingSeekBar = false
     private var lastArtPath: String? = null
+    private var lastTagTrackKey: String? = null
 
     fun show() {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_music_now_playing, null)
@@ -56,6 +67,7 @@ internal class MusicNowPlayingDialog(
         val tvTitle = view.findViewById<TextView>(R.id.tv_now_title)
         val tvArtist = view.findViewById<TextView>(R.id.tv_now_artist)
         val btnFavorite = view.findViewById<ImageButton>(R.id.btn_now_favorite)
+        val llNowTags = view.findViewById<LinearLayout>(R.id.ll_now_tags)
         val seekBar = view.findViewById<SeekBar>(R.id.seek_now_playing)
         val tvElapsed = view.findViewById<TextView>(R.id.tv_now_elapsed)
         val tvDuration = view.findViewById<TextView>(R.id.tv_now_duration)
@@ -123,6 +135,12 @@ internal class MusicNowPlayingDialog(
                     MusicArtworkBinder.bind(ivArt, ivPlaceholder, track.artPath)
                 }
 
+                val tagKey = "${track.id}:${track.effectiveTags().joinToString("|")}"
+                if (lastTagTrackKey != tagKey) {
+                    lastTagTrackKey = tagKey
+                    renderTagPills(llNowTags, track)
+                }
+
                 btnFavorite.setImageResource(
                     if (track.isFavorite) R.drawable.ic_music_heart else R.drawable.ic_music_heart_outline
                 )
@@ -162,5 +180,54 @@ internal class MusicNowPlayingDialog(
         }
 
         dlg.show()
+    }
+
+    private fun renderTagPills(container: LinearLayout, track: MusicTrack) {
+        container.removeAllViews()
+        val dp = context.resources.displayMetrics.density
+        val tags = track.effectiveTags()
+        for (tag in tags) {
+            val pill = buildTagPill("#$tag", dp, PillStyle.TAG) {
+                val matching = MusicLibraryStore.snapshot.value.tracksWithTag(tag)
+                if (matching.isEmpty()) {
+                    return@buildTagPill
+                }
+                val startIdx = matching.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                MusicPlayerController.playQueue(context, matching, startIndex = startIdx)
+                Toast.makeText(context, "#$tag のプレイリストへ切替（${matching.size}曲）", Toast.LENGTH_SHORT).show()
+            }
+            container.addView(pill)
+        }
+        val editPill = buildTagPill("+ タグ編集", dp, PillStyle.ACTION) {
+            onEditTags(track)
+        }
+        container.addView(editPill)
+    }
+
+    private fun buildTagPill(
+        label: String,
+        dp: Float,
+        style: PillStyle,
+        onClick: () -> Unit
+    ): TextView {
+        val isAccent = style == PillStyle.ACTION
+        return TextView(context).apply {
+            text = label
+            textSize = 12f
+            setTextColor(if (isAccent) Color.parseColor("#D0BCFF") else Color.parseColor("#E6E1E5"))
+            setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 14 * dp
+                setColor(if (isAccent) Color.parseColor("#2E2440") else Color.parseColor("#252834"))
+                setStroke((1 * dp).toInt(), Color.parseColor(if (isAccent) "#D0BCFF" else "#3C4052"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = (6 * dp).toInt()
+            }
+            setOnClickListener { onClick() }
+        }
     }
 }

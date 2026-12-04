@@ -119,11 +119,13 @@ object MusicLibraryStore {
                 it.id == track.id || (track.driveFileId != null && it.driveFileId == track.driveFileId)
             }
             val merged = if (existing != null) {
+                val mergedTags = if (track.tags.isNotEmpty()) track.tags else existing.tags
                 track.copy(
                     id = existing.id,
                     isFavorite = existing.isFavorite,
                     addedAtMs = if (existing.addedAtMs > 0L) existing.addedAtMs else track.addedAtMs,
-                    lastPlayedAtMs = existing.lastPlayedAtMs
+                    lastPlayedAtMs = existing.lastPlayedAtMs,
+                    tags = mergedTags
                 )
             } else {
                 track
@@ -143,6 +145,26 @@ object MusicLibraryStore {
                 }
             )
         }
+    }
+
+    /** 楽曲のユーザー編集タグを更新し、JSON保存および Google Drive 自動同期を予約する */
+    fun updateTrackTags(context: Context, trackId: String, customTags: List<String>) {
+        val cleaned = LinkedHashMap<String, String>()
+        for (raw in customTags) {
+            val tag = raw.trim().removePrefix("#").trim()
+            if (tag.isNotEmpty()) {
+                cleaned.putIfAbsent(tag.lowercase(), tag)
+            }
+        }
+        val finalTags = cleaned.values.toList()
+        update(context) { current ->
+            current.copy(
+                tracks = current.tracks.map { track ->
+                    if (track.id == trackId) track.copy(tags = finalTags) else track
+                }
+            )
+        }
+        MusicPlayerController.syncLibrary(_snapshot.value.tracks)
     }
 
     fun markPlayed(context: Context, trackId: String) {
@@ -320,6 +342,7 @@ object MusicLibraryStore {
                     put("isFavorite", t.isFavorite)
                     put("addedAtMs", t.addedAtMs)
                     put("lastPlayedAtMs", t.lastPlayedAtMs)
+                    put("tags", JSONArray(t.tags))
                 })
             }
         })
@@ -357,6 +380,16 @@ object MusicLibraryStore {
             if (tracksArr != null) {
                 for (i in 0 until tracksArr.length()) {
                     val o = tracksArr.optJSONObject(i) ?: continue
+                    val tagsArr = o.optJSONArray("tags")
+                    val parsedTags = mutableListOf<String>()
+                    if (tagsArr != null) {
+                        for (j in 0 until tagsArr.length()) {
+                            val tag = tagsArr.optString(j).trim()
+                            if (tag.isNotEmpty()) {
+                                parsedTags.add(tag)
+                            }
+                        }
+                    }
                     tracks.add(
                         MusicTrack(
                             id = o.optString("id"),
@@ -371,7 +404,8 @@ object MusicLibraryStore {
                             driveFolderId = o.optString("driveFolderId").takeIf { it.isNotEmpty() && it != "null" },
                             isFavorite = o.optBoolean("isFavorite", false),
                             addedAtMs = o.optLong("addedAtMs", 0L),
-                            lastPlayedAtMs = o.optLong("lastPlayedAtMs", 0L)
+                            lastPlayedAtMs = o.optLong("lastPlayedAtMs", 0L),
+                            tags = parsedTags
                         )
                     )
                 }
