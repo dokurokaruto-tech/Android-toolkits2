@@ -201,9 +201,12 @@ internal class MusicTrackEditDialog(
                     val url = etUrl.text?.toString().orEmpty().trim()
                     val token = etToken.text?.toString().orEmpty().trim()
                     MusicLibraryStore.saveDriveSyncConfig(context, url, token)
-                    Toast.makeText(context, "Drive 上書き設定を保存しました", Toast.LENGTH_SHORT).show()
                     if (url.isNotEmpty() && token.isNotEmpty()) {
+                        DriveBackupSync.enableAndSyncAfterConfig(context)
+                        Toast.makeText(context, "Drive 連携を保存し、自動バックアップを有効にしました", Toast.LENGTH_LONG).show()
                         onSaved()
+                    } else {
+                        Toast.makeText(context, "Drive 連携設定を保存しました", Toast.LENGTH_SHORT).show()
                     }
                 }
                 .setNegativeButton("キャンセル", null)

@@ -180,6 +180,7 @@ object PromptCardManager {
             .putString(KEY_COLLAPSED_CATEGORIES, collapsedArray.toString())
             .putString(KEY_RANDOMIZER_INCLUDED_IDS, randomizerIncludedArray.toString())
             .apply()
+        DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 
     fun addCard(context: Context, card: PromptCard) {

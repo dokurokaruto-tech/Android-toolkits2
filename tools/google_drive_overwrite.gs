@@ -1,24 +1,31 @@
 /**
  * LunarTune / Android-toolkits Google Drive 連携用 Google Apps Script (GAS)
  *
+ * 保存先: マイドライブ / android tool kits / user data
+ *   - user_data_latest.json (常に最新)
+ *   - history/user_data_YYYYMMDD_HHmmss.json (最大30世代の自動履歴)
+ *
  * 対応機能:
  * 1. 音楽ファイルの上書き (action: "overwrite_file" または action 未指定)
- * 2. アプリ全データバックアップの保存 (action: "backup_save")
- * 3. アプリ全データバックアップの取得 (action: "backup_load")
+ * 2. アプリ全ユーザーデータの保存 (action: "backup_save")
+ * 3. アプリ全ユーザーデータの取得 (action: "backup_load")
  *
  * デプロイ手順:
- * 1. https://script.google.com/ で新しいプロジェクトを作成し、このコードを貼り付ける
+ * 1. https://script.google.com/ でプロジェクトを作成し、このコードを貼り付ける
  * 2. 下の SECRET_TOKEN を任意のパスワード文字列に変更する
  * 3. 右上「デプロイ」→「新しいデプロイ」→ 種類:「ウェブアプリ」
  *    - 次のユーザーとして実行: 自分
  *    - アクセスできるユーザー: 全員
- * 4. 表示されたウェブアプリ URL と SECRET_TOKEN をアプリの設定へ入力する
+ * 4. 発行されたウェブアプリ URL と SECRET_TOKEN をアプリの設定へ入力する
  */
 
 const SECRET_TOKEN = "CHANGE_ME_TO_YOUR_SECRET_TOKEN";
-const BACKUP_FOLDER_NAME = "Android-toolkits-backups";
-const BACKUP_LATEST_NAME = "backup_latest.json";
-const BACKUP_HISTORY_LIMIT = 15;
+const BACKUP_ROOT_FOLDER = "android tool kits";
+const BACKUP_USER_DATA_FOLDER = "user data";
+const BACKUP_HISTORY_SUBFOLDER = "history";
+const BACKUP_LATEST_NAME = "user_data_latest.json";
+const BACKUP_LEGACY_NAME = "backup_latest.json";
+const BACKUP_HISTORY_LIMIT = 30;
 
 function doPost(e) {
   try {
@@ -101,40 +108,42 @@ function handleBackupSave(body) {
     return jsonResponse({ ok: false, error: "バックアップデータが空です。" });
   }
 
-  const folder = getOrCreateBackupFolder();
-  const existingLatest = folder.getFilesByName(BACKUP_LATEST_NAME);
+  const userDataFolder = getOrCreateUserDataFolder();
+  const existingLatest = userDataFolder.getFilesByName(BACKUP_LATEST_NAME);
   if (existingLatest.hasNext()) {
     existingLatest.next().setContent(backupJson);
   } else {
-    folder.createFile(BACKUP_LATEST_NAME, backupJson, MimeType.PLAIN_TEXT);
+    userDataFolder.createFile(BACKUP_LATEST_NAME, backupJson, MimeType.PLAIN_TEXT);
   }
 
+  const historyFolder = getOrCreateChildFolder(userDataFolder, BACKUP_HISTORY_SUBFOLDER);
   const stamp = Utilities.formatDate(new Date(), "Asia/Tokyo", "yyyyMMdd_HHmmss");
-  const historyName = "backup_" + stamp + ".json";
-  folder.createFile(historyName, backupJson, MimeType.PLAIN_TEXT);
-  pruneOldBackups(folder);
+  const historyName = "user_data_" + stamp + ".json";
+  historyFolder.createFile(historyName, backupJson, MimeType.PLAIN_TEXT);
+  pruneOldBackups(historyFolder);
 
   return jsonResponse({
     ok: true,
-    folder: BACKUP_FOLDER_NAME,
+    folder: BACKUP_ROOT_FOLDER + "/" + BACKUP_USER_DATA_FOLDER,
     fileName: historyName,
     savedAt: stamp
   });
 }
 
 function handleBackupLoad() {
-  const folder = getOrCreateBackupFolder();
-  const latestIter = folder.getFilesByName(BACKUP_LATEST_NAME);
-  let targetFile = latestIter.hasNext() ? latestIter.next() : null;
+  const userDataFolder = getOrCreateUserDataFolder();
+  let targetFile = findFileByName(userDataFolder, BACKUP_LATEST_NAME)
+    || findFileByName(userDataFolder, BACKUP_LEGACY_NAME);
 
   if (!targetFile) {
-    const historyFiles = listHistoryFiles(folder);
+    const historyFolder = getOrCreateChildFolder(userDataFolder, BACKUP_HISTORY_SUBFOLDER);
+    const historyFiles = listHistoryFiles(historyFolder);
     if (historyFiles.length > 0) {
       targetFile = historyFiles[0];
     }
   }
   if (!targetFile) {
-    return jsonResponse({ ok: false, error: "Google Drive にバックアップが見つかりません。" });
+    return jsonResponse({ ok: false, error: "Google Drive の user data フォルダにバックアップが見つかりません。" });
   }
 
   return jsonResponse({
@@ -145,12 +154,23 @@ function handleBackupLoad() {
   });
 }
 
-function getOrCreateBackupFolder() {
-  const iter = DriveApp.getFoldersByName(BACKUP_FOLDER_NAME);
+function getOrCreateUserDataFolder() {
+  const root = DriveApp.getRootFolder();
+  const appFolder = getOrCreateChildFolder(root, BACKUP_ROOT_FOLDER);
+  return getOrCreateChildFolder(appFolder, BACKUP_USER_DATA_FOLDER);
+}
+
+function getOrCreateChildFolder(parent, name) {
+  const iter = parent.getFoldersByName(name);
   if (iter.hasNext()) {
     return iter.next();
   }
-  return DriveApp.createFolder(BACKUP_FOLDER_NAME);
+  return parent.createFolder(name);
+}
+
+function findFileByName(folder, name) {
+  const iter = folder.getFilesByName(name);
+  return iter.hasNext() ? iter.next() : null;
 }
 
 function listHistoryFiles(folder) {
@@ -158,8 +178,7 @@ function listHistoryFiles(folder) {
   const iter = folder.getFiles();
   while (iter.hasNext()) {
     const f = iter.next();
-    const name = f.getName();
-    if (name.indexOf("backup_") === 0 && name !== BACKUP_LATEST_NAME && name.slice(-5) === ".json") {
+    if (f.getName().slice(-5) === ".json") {
       list.push(f);
     }
   }

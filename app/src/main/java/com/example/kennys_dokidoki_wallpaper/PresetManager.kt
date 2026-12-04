@@ -123,6 +123,7 @@ object PresetManager {
             .putString(KEY_CATEGORY_ORDER, catsArray.toString())
             .putString(KEY_COLLAPSED_CATEGORIES, collapsedArray.toString())
             .apply()
+        DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 
     fun addPreset(context: Context, preset: Preset) {

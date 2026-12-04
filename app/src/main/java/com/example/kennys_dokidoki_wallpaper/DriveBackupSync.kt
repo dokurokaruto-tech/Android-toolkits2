@@ -10,14 +10,21 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 
 enum class DriveAutoBackupMode {
     DISABLED,
     ENABLED
 }
 
+enum class BackupTriggerMode {
+    MANUAL_FORCE,
+    AUTO_IF_CHANGED
+}
+
 /**
- * アプリ全体のバックアップ JSON を Google Drive (GAS) へ自動・手動保存および復元するサービス層。
+ * アプリ全ユーザーデータを Google Drive (android tool kits/user data) へ
+ * 内容ハッシュ比較付きで賢く継続自動バックアップ・復元するサービス層。
  */
 internal object DriveBackupSync {
 
@@ -25,7 +32,8 @@ internal object DriveBackupSync {
     private const val PREFS_NAME = "drive_backup_sync_prefs"
     private const val KEY_AUTO_ENABLED = "auto_backup_enabled"
     private const val KEY_LAST_SYNC_MS = "last_sync_at_ms"
-    private const val AUTO_SYNC_MIN_INTERVAL_MS = 60_000L
+    private const val KEY_LAST_HASH = "last_uploaded_sha256"
+    private const val AUTO_SYNC_MIN_INTERVAL_MS = 45_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -47,22 +55,18 @@ internal object DriveBackupSync {
         return prefs.getLong(KEY_LAST_SYNC_MS, 0L)
     }
 
-    suspend fun backupNow(context: Context): String = withContext(Dispatchers.IO) {
+    // GAS 連携を新規設定した直後に自動バックアップを有効化し、初回同期を開始する。
+    fun enableAndSyncAfterConfig(context: Context) {
         val app = context.applicationContext
-        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
-        if (url.isBlank() || token.isBlank()) {
-            throw IOException("Google Drive 連携設定（GAS URL とトークン）を先に登録してください。")
+        setAutoBackupMode(app, DriveAutoBackupMode.ENABLED)
+        scope.launch {
+            runCatching { uploadSnapshot(app, BackupTriggerMode.MANUAL_FORCE) }
+                .onFailure { Log.w(TAG, "Initial Drive backup failed: ${it.message}") }
         }
-
-        val out = ByteArrayOutputStream()
-        if (!BackupManager.exportBackup(app, out)) {
-            throw IOException("バックアップデータの生成に失敗しました。")
-        }
-        val json = out.toString(Charsets.UTF_8.name())
-        val savedName = GoogleDriveClient.uploadBackupJson(url, token, json)
-        markSynced(app)
-        savedName
     }
+
+    suspend fun backupNow(context: Context): String =
+        uploadSnapshot(context.applicationContext, BackupTriggerMode.MANUAL_FORCE)
 
     suspend fun restoreLatest(context: Context): Boolean = withContext(Dispatchers.IO) {
         val app = context.applicationContext
@@ -80,11 +84,12 @@ internal object DriveBackupSync {
             PromptCardManager.loadCards(app)
             PresetManager.loadPresets(app)
             BackupManager.initializeLastKnownCounts(app)
+            markSynced(app, sha256OfPayload(json))
         }
         ok
     }
 
-    // ローカル自動バックアップ発生時にスロットリング付きで Google Drive へも非同期同期する。
+    // データ変更時・起動時に、内容に変化があるときだけバックグラウンドで Google Drive へ送信する。
     fun scheduleAutoBackupIfEnabled(context: Context) {
         val app = context.applicationContext
         if (!isAutoBackupEnabled(app)) {
@@ -101,13 +106,47 @@ internal object DriveBackupSync {
         lastAttemptMs = now
 
         scope.launch {
-            runCatching { backupNow(app) }
+            runCatching { uploadSnapshot(app, BackupTriggerMode.AUTO_IF_CHANGED) }
                 .onFailure { Log.w(TAG, "Auto Drive backup failed: ${it.message}") }
         }
     }
 
-    private fun markSynced(context: Context) {
+    private suspend fun uploadSnapshot(app: Context, mode: BackupTriggerMode): String = withContext(Dispatchers.IO) {
+        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (url.isBlank() || token.isBlank()) {
+            throw IOException("Google Drive 連携設定（GAS URL とトークン）を先に登録してください。")
+        }
+
+        val out = ByteArrayOutputStream()
+        if (!BackupManager.exportBackup(app, out)) {
+            throw IOException("バックアップデータの生成に失敗しました。")
+        }
+        val json = out.toString(Charsets.UTF_8.name())
+        val hash = sha256OfPayload(json)
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastHash = prefs.getString(KEY_LAST_HASH, null)
+
+        if (mode == BackupTriggerMode.AUTO_IF_CHANGED && hash == lastHash) {
+            return@withContext "unchanged"
+        }
+
+        val savedName = GoogleDriveClient.uploadBackupJson(url, token, json)
+        markSynced(app, hash)
+        savedName
+    }
+
+    // timestamp フィールドを除いた実質データの SHA-256 を計算し、内容変化のみを検知する。
+    private fun sha256OfPayload(json: String): String {
+        val stripped = json.replace(Regex(""""timestamp"\s*:\s*\d+\s*,?"""), "")
+        val digest = MessageDigest.getInstance("SHA-256").digest(stripped.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun markSynced(context: Context, hash: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()
+        prefs.edit()
+            .putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis())
+            .putString(KEY_LAST_HASH, hash)
+            .apply()
     }
 }

@@ -258,6 +258,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     private fun showAddImageOptionsDialog() {
         val options = arrayOf(
             "🖼️ ギャラリーから画像を選択 (通常)",
+            "📁 フォルダから一括取り込み（サブフォルダ含む）",
             "🎭 Chub / Tavern キャラカードをインポート (PNG)",
             "🌐 Chub.ai から直接インポート (アプリ内ブラウザ)",
             getString(R.string.concierge_menu_ask)
@@ -270,18 +271,19 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                         val intent = Intent(this, CustomFilePickerActivity::class.java)
                         pickImagesLauncher.launch(intent)
                     }
-                    1 -> {
+                    1 -> pickRecursiveImportFolderLauncher.launch(null)
+                    2 -> {
                         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                             type = "image/*"
                             addCategory(Intent.CATEGORY_OPENABLE)
                         }
                         importTavernCardLauncher.launch(intent)
                     }
-                    2 -> {
+                    3 -> {
                         val intent = Intent(this, ChubBrowserActivity::class.java)
                         startActivity(intent)
                     }
-                    3 -> JevConciergeDialog.show(this, ConciergeEntry.ALL_IMAGES, conciergeHost())
+                    4 -> JevConciergeDialog.show(this, ConciergeEntry.ALL_IMAGES, conciergeHost())
                 }
             }
             .show()
@@ -523,6 +525,21 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             )
         }
         runRelinkFromTree(uri)
+    }
+
+    private val pickRecursiveImportFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) {
+            return@registerForActivityResult
+        }
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        runRecursiveFolderImport(uri)
     }
 
     private val relinkMediaPermissionLauncher = registerForActivityResult(
@@ -3426,16 +3443,46 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         }
     }
 
+    private fun runRecursiveFolderImport(treeUri: Uri) {
+        Toast.makeText(this, "サブフォルダを含めて一括取り込み中...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val report = ImageRelinkManager.importFolderRecursive(this@MainActivity, treeUri)
+            refreshAllUI()
+            val msg = buildString {
+                appendLine("検出したメディア: ${report.scannedFiles} 件")
+                appendLine("新規追加: ${report.addedCount} 件")
+                if (report.relinkedCount > 0) {
+                    appendLine("既存参照切れの修復: ${report.relinkedCount} 件")
+                }
+                appendLine("重複スキップ: ${report.skippedDuplicateCount} 件")
+                if (report.rescuedTags > 0) {
+                    appendLine("迷子タグ救出: ${report.rescuedTags} 個")
+                }
+            }.trim()
+            AlertDialog.Builder(this@MainActivity, R.style.Theme_Kennys_dokidoki_wallpaper)
+                .setTitle("フォルダ一括取り込み結果")
+                .setMessage(msg)
+                .setPositiveButton("OK", null)
+                .show()
+        }
+    }
+
     private fun showRelinkReport(report: ImageRelinkReport) {
         refreshAllUI()
         val msg = buildString {
             appendLine("スキャンしたファイル: ${report.scannedFiles} 件")
-            appendLine("今回再紐づけ成功: ${report.relinked} 件")
-            appendLine("すでに有効: ${report.alreadyValid} 件")
+            appendLine("画像再紐づけ成功: ${report.relinked} 件")
+            appendLine("すでに有効な画像: ${report.alreadyValid} 件")
+            if (report.relinkedCardThumbs > 0) {
+                appendLine("プロンプトカードサムネ復活: ${report.relinkedCardThumbs} 件")
+            }
+            if (report.relinkedPresetThumbs > 0) {
+                appendLine("プリセットサムネ復活: ${report.relinkedPresetThumbs} 件")
+            }
             if (report.croppedCleared > 0) {
                 appendLine("無効クロップ参照を修復: ${report.croppedCleared} 件")
             }
-            appendLine("残り未紐づけ: ${report.stillBroken} 件")
+            appendLine("残り未紐づけ画像: ${report.stillBroken} 件")
             if (report.rescuedTags > 0) {
                 appendLine("迷子タグ救出: ${report.rescuedTags} 個")
             }
@@ -3445,10 +3492,8 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             .setTitle("再紐づけ結果")
             .setMessage(msg)
             .setPositiveButton("閉じる", null)
-        if (report.stillBroken > 0) {
-            builder.setNeutralButton("別のフォルダも選ぶ") { _, _ ->
-                pickRelinkFolderLauncher.launch(null)
-            }
+        builder.setNeutralButton("別のフォルダも選ぶ") { _, _ ->
+            pickRelinkFolderLauncher.launch(null)
         }
         builder.show()
     }

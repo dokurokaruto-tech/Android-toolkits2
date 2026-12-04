@@ -147,6 +147,13 @@ object BackupManager {
             presetData.put("collapsed_categories", JSONArray(PresetManager.collapsedCategories.toList()))
             root.put("preset_manager", presetData)
 
+            // --- Music Library JSON (if present) ---
+            val musicFile = File(File(context.filesDir, "music"), "library.json")
+            val musicRaw = AtomicFiles.readUtf8(musicFile)
+            if (!musicRaw.isNullOrBlank()) {
+                runCatching { root.put("music_library", JSONObject(musicRaw)) }
+            }
+
             outputStream.use { it.write(root.toString(2).toByteArray()) }
             true
         } catch (e: Exception) {

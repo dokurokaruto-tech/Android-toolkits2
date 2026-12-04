@@ -575,14 +575,40 @@ object TagManager {
      */
     @Synchronized
     fun resurrectHiddenTags(context: Context): Int {
-        val existingTags = allTags.toSet()
-        val tagsOnImages = DataManager.allImages.flatMap { it.tags }.toSet()
-        val tagsOnCards = PromptCardManager.promptCards.flatMap { it.appliedTags }.toSet()
-        val tagsOnSets = DataManager.imageSetList.flatMap { it.targetTags }.toSet()
-        val allOrphanTags = (tagsOnImages + tagsOnCards + tagsOnSets) - existingTags
-        
-        if (allOrphanTags.isEmpty()) return 0
-        
+        if (!isLoaded) {
+            loadTags(context)
+        }
+        if (!DataManager.isLoaded) {
+            DataManager.loadData(context)
+        }
+        if (PromptCardManager.promptCards.isEmpty()) {
+            PromptCardManager.loadCards(context)
+        }
+
+        val existingTags = allTags.mapTo(HashSet()) { it.trim() }
+        val discovered = LinkedHashSet<String>()
+
+        fun collect(raw: String) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty() && clean !in existingTags) {
+                discovered.add(clean)
+            }
+        }
+
+        DataManager.allImages.forEach { entry -> entry.tags.forEach(::collect) }
+        PromptCardManager.promptCards.forEach { card -> card.appliedTags.forEach(::collect) }
+        DataManager.imageSetList.forEach { set -> set.targetTags.forEach(::collect) }
+        tagPromptVariants.keys.forEach(::collect)
+        tagRemoteCardIds.keys.forEach(::collect)
+        impliedTagsMap.forEach { (key, impliedSet) ->
+            collect(key)
+            impliedSet.forEach(::collect)
+        }
+
+        if (discovered.isEmpty()) {
+            return 0
+        }
+
         var targetCategory = categories.find { it.name == "復旧されたタグ" }
         if (targetCategory == null) {
             targetCategory = TagCategory("復旧されたタグ")
@@ -593,17 +619,17 @@ object TagManager {
                 categories.add(targetCategory)
             }
         }
-        
+
         var count = 0
-        allOrphanTags.forEach { tag ->
-            val trimmed = tag.trim()
-            if (trimmed.isNotBlank() && !targetCategory.tags.contains(trimmed)) {
-                targetCategory.tags.add(trimmed)
+        for (tag in discovered) {
+            if (!targetCategory.tags.contains(tag)) {
+                targetCategory.tags.add(tag)
                 count++
             }
         }
-        
+
         if (count > 0) {
+            forceSetLoaded()
             saveTags(context)
         }
         return count
