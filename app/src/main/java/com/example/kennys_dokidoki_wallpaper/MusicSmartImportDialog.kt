@@ -23,6 +23,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -51,9 +53,11 @@ internal class MusicSmartImportDialog(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var scanJob: Job? = null
+    private var thumbFetchJob: Job? = null
     private var dialog: Dialog? = null
     private var missingTracks: List<MissingRemoteTrack> = emptyList()
     private var totalRemoteAudioCount: Int = 0
+    private val remoteThumbMap = HashMap<String, String>()
 
     private lateinit var stateScanning: View
     private lateinit var tvScanMsg: TextView
@@ -77,6 +81,7 @@ internal class MusicSmartImportDialog(
         dlg.setContentView(view)
         dlg.setOnDismissListener {
             scanJob?.cancel()
+            thumbFetchJob?.cancel()
             scope.cancel()
         }
         dialog = dlg
@@ -391,7 +396,51 @@ internal class MusicSmartImportDialog(
         val byDriveId = snap.tracks
             .filter { !it.driveFileId.isNullOrBlank() && File(it.localPath).isFile }
             .associateBy { it.driveFileId!! }
-        adapter.submit(found, null, byDriveId)
+
+        remoteThumbMap.clear()
+        for (item in found) {
+            RemoteAudioArtFetcher.cachedThumbPath(context, item.entry.id)?.let { path ->
+                remoteThumbMap[item.entry.id] = path
+            }
+        }
+        adapter.submit(found, null, byDriveId, remoteThumbMap)
+        startRemoteThumbPrefetch(found)
+    }
+
+    private fun startRemoteThumbPrefetch(found: List<MissingRemoteTrack>) {
+        thumbFetchJob?.cancel()
+        val targets = found.filter { !remoteThumbMap.containsKey(it.entry.id) }
+        if (targets.isEmpty()) {
+            return
+        }
+        thumbFetchJob = scope.launch(Dispatchers.IO) {
+            val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(context)
+            val accessToken = if (gasUrl.isNotBlank() && gasToken.isNotBlank()) {
+                runCatching {
+                    GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+                }.getOrNull()
+            } else {
+                null
+            }
+            val semaphore = Semaphore(4)
+            for (item in targets) {
+                launch {
+                    semaphore.withPermit {
+                        val thumbPath = RemoteAudioArtFetcher.fetchThumbnail(
+                            context = context,
+                            fileId = item.entry.id,
+                            driveAccessToken = accessToken
+                        )
+                        if (!thumbPath.isNullOrBlank()) {
+                            withContext(Dispatchers.Main) {
+                                remoteThumbMap[item.entry.id] = thumbPath
+                                adapter.updateRemoteThumb(item.entry.id, thumbPath)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun setUiState(state: SmartUiState) {

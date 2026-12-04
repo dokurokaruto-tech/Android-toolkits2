@@ -39,16 +39,29 @@ internal class MusicSmartImportAdapter(
     private var items: List<MissingRemoteTrack> = emptyList()
     private var activeDownloadId: String? = null
     private var completedTrackMap: Map<String, MusicTrack> = emptyMap()
+    private val remoteThumbMap = HashMap<String, String>()
 
     fun submit(
         list: List<MissingRemoteTrack>,
         downloadingFileId: String?,
-        completedByDriveId: Map<String, MusicTrack>
+        completedByDriveId: Map<String, MusicTrack>,
+        remoteThumbs: Map<String, String> = emptyMap()
     ) {
         items = list
         activeDownloadId = downloadingFileId
         completedTrackMap = completedByDriveId
+        if (remoteThumbs.isNotEmpty()) {
+            remoteThumbMap.putAll(remoteThumbs)
+        }
         notifyDataSetChanged()
+    }
+
+    fun updateRemoteThumb(fileId: String, thumbPath: String) {
+        remoteThumbMap[fileId] = thumbPath
+        val index = items.indexOfFirst { it.entry.id == fileId }
+        if (index >= 0) {
+            notifyItemChanged(index)
+        }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
@@ -156,8 +169,11 @@ internal class MusicSmartImportAdapter(
         holder.tvTitle.text = downloaded?.title?.ifBlank { item.displayTitle() } ?: item.displayTitle()
         holder.tvSub.text = downloaded?.artist?.ifBlank { item.folderName } ?: item.folderName
 
-        // ジャケット表示（DL済みなら実ジャケット、未DLならフォルダカバーまたはプレビュー）
-        val artPath = downloaded?.thumbPath ?: downloaded?.artPath ?: item.folderCoverLocalPath
+        // ジャケット表示（DL済み実ジャケット → クラウド先頭抽出サムネ → フォルダカバー）
+        val artPath = downloaded?.thumbPath
+            ?: downloaded?.artPath
+            ?: remoteThumbMap[item.entry.id]
+            ?: item.folderCoverLocalPath
         val artFile = artPath?.let { File(it) }
         if (artFile != null && artFile.isFile) {
             holder.ivPlaceholder.visibility = View.GONE
