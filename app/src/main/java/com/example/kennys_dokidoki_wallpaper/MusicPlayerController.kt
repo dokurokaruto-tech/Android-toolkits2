@@ -99,6 +99,9 @@ object MusicPlayerController {
                 current.start()
                 _state.value = _state.value.copy(isPlaying = true)
                 startTicker()
+                appContext?.let { ctx ->
+                    MusicAudioVisualizer.start(ctx, current.audioSessionId)
+                }
             }
         }
     }
@@ -224,7 +227,10 @@ object MusicPlayerController {
                 positionMs = 0L,
                 durationMs = duration
             )
-            appContext?.let { MusicLibraryStore.markPlayed(it, track.id) }
+            appContext?.let {
+                MusicLibraryStore.markPlayed(it, track.id)
+                MusicAudioVisualizer.start(it, mp.audioSessionId)
+            }
             startTicker()
         } catch (_: Exception) {
             runCatching { mp.release() }
@@ -261,8 +267,16 @@ object MusicPlayerController {
         }
     }
 
+    fun refreshVisualizer(context: Context) {
+        val mp = player ?: return
+        if (runCatching { mp.isPlaying }.getOrDefault(false)) {
+            MusicAudioVisualizer.start(context, mp.audioSessionId)
+        }
+    }
+
     private fun pauseInternal() {
         stopTicker()
+        MusicAudioVisualizer.pause()
         runCatching {
             if (player?.isPlaying == true) {
                 player?.pause()
@@ -294,6 +308,7 @@ object MusicPlayerController {
     }
 
     private fun releasePlayer() {
+        MusicAudioVisualizer.release()
         val mp = player ?: return
         player = null
         runCatching {

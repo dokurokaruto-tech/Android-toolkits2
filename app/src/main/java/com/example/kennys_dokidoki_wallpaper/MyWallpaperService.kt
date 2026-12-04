@@ -335,7 +335,10 @@ class MyWallpaperService : WallpaperService() {
                             val distance = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
                             
                             if (distance <= TOUCH_TOLERANCE && (upTime - downTime) < 300L) {
-                                if (activeSourceKind == WallpaperSourceKind.MUSIC && handleMusicTap(upX, upY)) {
+                                if (activeSourceKind == WallpaperSourceKind.MUSIC &&
+                                    tapCount == 0 &&
+                                    handleMusicTap(upX, upY)
+                                ) {
                                     tapCount = 0
                                     return
                                 }
@@ -1571,6 +1574,7 @@ class MyWallpaperService : WallpaperService() {
             teardownThreeJsDriver()
             activeSourceKind = WallpaperSourceKind.MUSIC
             MusicLibraryStore.ensureLoaded(applicationContext)
+            MusicWallpaperLayoutStore.ensureLoaded(applicationContext)
             if (musicStateJob?.isActive != true) {
                 musicStateJob = engineScope.launch {
                     launch {
@@ -1583,6 +1587,24 @@ class MyWallpaperService : WallpaperService() {
                     launch {
                         MusicLibraryStore.snapshot.collect {
                             if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                draw()
+                            }
+                        }
+                    }
+                    launch {
+                        MusicWallpaperLayoutStore.activeLayout.collect {
+                            if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                draw()
+                            }
+                        }
+                    }
+                    launch {
+                        MusicAudioVisualizer.bands.collect {
+                            if (engineVisible &&
+                                activeSourceKind == WallpaperSourceKind.MUSIC &&
+                                MusicWallpaperLayoutStore.activeLayout.value.showVisualizer &&
+                                MusicPlayerController.state.value.isPlaying
+                            ) {
                                 draw()
                             }
                         }
@@ -1640,7 +1662,7 @@ class MyWallpaperService : WallpaperService() {
                         ?: MusicLibraryStore.snapshot.value.tracks.firstOrNull()
                     if (track != null) {
                         val intent = MusicBgColorPickerActivity.createIntent(applicationContext, track.id)
-                        launchActivityFromWallpaper(intent, ToolFinderSpec.HOME_ACTIVITY_REQUEST_CODE + 1)
+                        launchActivityFromWallpaper(intent, 140)
                     }
                     true
                 }

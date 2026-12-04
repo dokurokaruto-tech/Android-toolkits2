@@ -8,20 +8,20 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 
 /**
  * 楽曲個別の背景色を手動設定（またはジャケット自動抽出へリセット）する軽量ダイアログActivity。
- * ライブ壁紙上のパレットアイコン・アプリ内再生画面の両方から起動できる。
+ * Theme.TransparentOverlay (AppCompat) 上でクラッシュしないよう AppCompat/標準Widgetのみを使用する。
  */
 class MusicBgColorPickerActivity : AppCompatActivity() {
 
@@ -29,18 +29,18 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
         const val EXTRA_TRACK_ID = "music_bg_color_track_id"
 
         private val PRESET_SWATCHES = intArrayOf(
-            0xFF570E24.toInt(), // Deep Burgundy
-            0xFF1A1423.toInt(), // Midnight Plum
-            0xFF0E1B33.toInt(), // Deep Navy
-            0xFF102A24.toInt(), // Forest Emerald
-            0xFF2B1B12.toInt(), // Espresso Terracotta
-            0xFF1C1C21.toInt(), // Charcoal Black
-            0xFF3A183D.toInt(), // Royal Violet
-            0xFF122B3A.toInt(), // Ocean Slate
-            0xFF3D280F.toInt(), // Warm Amber Dark
-            0xFF2D161E.toInt(), // Wine Noir
-            0xFF263238.toInt(), // Blue Grey
-            0xFFF2ECE4.toInt()  // Warm Ivory
+            0xFF570E24.toInt(),
+            0xFF1A1423.toInt(),
+            0xFF0E1B33.toInt(),
+            0xFF102A24.toInt(),
+            0xFF2B1B12.toInt(),
+            0xFF1C1C21.toInt(),
+            0xFF3A183D.toInt(),
+            0xFF122B3A.toInt(),
+            0xFF3D280F.toInt(),
+            0xFF2D161E.toInt(),
+            0xFF263238.toInt(),
+            0xFFF2ECE4.toInt()
         )
 
         fun createIntent(context: Context, trackId: String): Intent {
@@ -133,7 +133,6 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
             }
         }
 
-        // おすすめ単色スウォッチ (2行 x 6列)
         val tvSwatchLabel = TextView(this).apply {
             text = "プリセット単色"
             textSize = 12f
@@ -142,8 +141,7 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
         }
         root.addView(tvSwatchLabel)
 
-        val rows = PRESET_SWATCHES.toList().chunked(6)
-        for (rowColors in rows) {
+        for (rowColors in PRESET_SWATCHES.toList().chunked(6)) {
             val rowLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -179,7 +177,6 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
             root.addView(rowLayout)
         }
 
-        // HSV微調整スライダー
         seekH = addSlider(root, "色相 (Hue)", 360, hsv[0].toInt().coerceIn(0, 360)) { p ->
             hsv[0] = p.toFloat()
             selectedColor = Color.HSVToColor(hsv)
@@ -198,8 +195,15 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
 
         updatePreview(syncHex = true)
 
-        val btnAuto = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        val btnAuto = Button(this).apply {
             text = "ジャケットから自動抽出に戻す"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#D0BCFF"))
+            background = GradientDrawable().apply {
+                cornerRadius = 10 * dp
+                setColor(0xFF2B2731.toInt())
+                setStroke((1 * dp).toInt(), 0xFF6750A4.toInt())
+            }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -209,7 +213,7 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
         }
         root.addView(btnAuto)
 
-        val dlg = MaterialAlertDialogBuilder(this)
+        val dlg = AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
             .setTitle("背景色を設定")
             .setView(scroll)
             .setPositiveButton("この曲に保存") { _, _ ->

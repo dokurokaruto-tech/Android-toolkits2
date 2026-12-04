@@ -570,12 +570,14 @@ class MusicActivity : AppCompatActivity() {
 
     private fun showAddMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "新しいプレイリストを作成")
-        popup.menu.add(0, 2, 1, "Google Drive フォルダを取り込む")
-        popup.menu.add(0, 3, 2, "端末の音声ファイルを追加")
-        popup.menu.add(0, 4, 3, "Google Drive 上書き設定 (GAS)")
+        popup.menu.add(0, 5, 0, "🎨 壁紙プレイヤーをデザイン")
+        popup.menu.add(0, 1, 1, "新しいプレイリストを作成")
+        popup.menu.add(0, 2, 2, "Google Drive フォルダを取り込む")
+        popup.menu.add(0, 3, 3, "端末の音声ファイルを追加")
+        popup.menu.add(0, 4, 4, "Google Drive 上書き設定 (GAS)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
                 1 -> showCreatePlaylistDialog()
                 2 -> openDriveDialog(null)
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))

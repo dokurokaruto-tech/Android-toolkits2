@@ -3,7 +3,6 @@ package com.example.kennys_dokidoki_wallpaper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -12,9 +11,7 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.sin
 
 sealed class MusicWallpaperHit {
     data object None : MusicWallpaperHit()
@@ -28,19 +25,15 @@ sealed class MusicWallpaperHit {
 }
 
 /**
- * 単色背景（ジャケット自動抽出／曲別手動設定）＋中央正方形ジャケット＋上下UI配置の
- * ミニマルなライブ壁紙ミュージックプレイヤーレンダラー。
- *
- *   [上部UI]   アーティスト・タグ   🎨(背景色)
- *   [中央]     イコライザーバー ＋ 正方形ジャケット（ホームアイコン領域のためタップ非占有）
- *   [下部UI]   曲名 / シークバー / ↺ << ▶ >> 🔀
+ * 単色背景（ジャケット自動抽出／曲別手動設定）＋自由配置可能なジャケット・操作パネル・
+ * 実音声FFT連動ビジュアライザーを描画するライブ壁紙レンダラー。
  */
 internal class MusicWallpaperRenderer {
 
     companion object {
         private const val MAX_ART_DECODE_PX = 960
-        private const val HIT_SLOP_RATIO = 0.45f
-        private const val EQUALIZER_BAR_COUNT = 56
+        private const val HIT_SLOP_RATIO = 0.25f
+        private const val MIN_VISUALIZER_BAR_RATIO = 0.003f
     }
 
     private var cachedArtPath: String? = null
@@ -84,7 +77,13 @@ internal class MusicWallpaperRenderer {
     private val nextRect = RectF()
     private val shuffleRect = RectF()
 
-    fun draw(canvas: Canvas, state: MusicPlaybackState, library: MusicLibrarySnapshot) {
+    fun draw(
+        canvas: Canvas,
+        state: MusicPlaybackState,
+        library: MusicLibrarySnapshot,
+        layout: MusicWallpaperLayout = MusicWallpaperLayoutStore.activeLayout.value,
+        visualizerBands: FloatArray = MusicAudioVisualizer.bands.value
+    ) {
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
         if (w <= 0f || h <= 0f) {
@@ -98,22 +97,30 @@ internal class MusicWallpaperRenderer {
         canvas.drawColor(theme.backgroundArgb)
 
         val unit = min(w, h)
-        val artMargin = w * 0.14f
-        val artSize = w - artMargin * 2f
-        val centerY = h * 0.37f
-        val artTop = centerY - artSize / 2f
-        val artBottom = centerY + artSize / 2f
-        artRect.set(artMargin, artTop, w - artMargin, artBottom)
+        val artSize = (w * layout.artScale.coerceIn(0.40f, 0.96f))
+        val artLeft = (w - artSize) / 2f
+        val artCenterY = h * layout.artCenterY.coerceIn(0.18f, 0.75f)
+        val artTop = artCenterY - artSize / 2f
+        artRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
 
-        // 2. 上部UI（背景色パレットアイコンのみを中央寄りに配置）
-        drawTopZone(canvas, w, h, unit, theme)
+        // 2. 背景色パレットアイコン
+        if (layout.showPaletteIcon) {
+            drawPaletteButton(canvas, w, h, unit, layout, theme)
+        } else {
+            paletteRect.setEmpty()
+        }
 
-        // 3. 正方形ジャケット＋上辺の繊細なイコライザーバー
-        drawEqualizerEdge(canvas, artRect, state, theme.accentArgb, unit)
-        drawAlbumArt(canvas, art, artRect, unit * 0.016f, theme)
+        // 3. 実音声FFT連動ビジュアライザー（ONのときのみ描画）
+        if (layout.showVisualizer) {
+            drawAudioVisualizer(canvas, artRect, visualizerBands, layout.visualizerHeight, theme.accentArgb, unit)
+        }
 
-        // 4. 下部UI（画面下側・左右端から離して配置）
-        drawBottomZone(canvas, w, h, unit, track, state, theme)
+        // 4. 正方形ジャケット
+        val cornerPx = (layout.cornerRadiusDp * (unit / 360f)).coerceAtLeast(0f)
+        drawAlbumArt(canvas, art, artRect, cornerPx, theme)
+
+        // 5. 操作パネル（曲名 / シークバー / 操作ボタン列）
+        drawBottomZone(canvas, w, h, unit, layout, track, state, theme)
     }
 
     fun hitTest(x: Float, y: Float): MusicWallpaperHit {
@@ -153,54 +160,45 @@ internal class MusicWallpaperRenderer {
         cachedArtPath = null
     }
 
-    private fun drawTopZone(
+    private fun drawPaletteButton(
         canvas: Canvas,
         w: Float,
         h: Float,
         unit: Float,
+        layout: MusicWallpaperLayout,
         theme: MusicThemeColors
     ) {
-        val topCenterY = ((h * 0.075f + artRect.top) * 0.5f).coerceIn(h * 0.085f, artRect.top - unit * 0.09f)
-        val paletteSize = unit * 0.092f
-        val paletteCenterX = w * 0.5f
-        paletteRect.set(
-            paletteCenterX - paletteSize / 2f,
-            topCenterY - paletteSize / 2f,
-            paletteCenterX + paletteSize / 2f,
-            topCenterY + paletteSize / 2f
-        )
+        val size = unit * 0.092f
+        val cx = w * layout.paletteX.coerceIn(0.10f, 0.90f)
+        val cy = h * layout.paletteY.coerceIn(0.05f, 0.94f)
+        paletteRect.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
 
-        // 上部中央に背景色設定ボタン（左右のランチャー誤爆を防止）
-        pillBgPaint.color = withAlpha(theme.foregroundArgb, 34)
-        canvas.drawCircle(paletteRect.centerX(), paletteRect.centerY(), paletteSize / 2f, pillBgPaint)
-        drawPaletteIcon(canvas, paletteRect.centerX(), paletteRect.centerY(), paletteSize * 0.28f, theme.foregroundArgb)
+        pillBgPaint.color = withAlpha(theme.foregroundArgb, 38)
+        canvas.drawCircle(cx, cy, size / 2f, pillBgPaint)
+        drawPaletteIcon(canvas, cx, cy, size * 0.28f, theme.foregroundArgb)
     }
 
-    private fun drawEqualizerEdge(
+    private fun drawAudioVisualizer(
         canvas: Canvas,
         artRect: RectF,
-        state: MusicPlaybackState,
+        bands: FloatArray,
+        heightScale: Float,
         accentArgb: Int,
         unit: Float
     ) {
-        eqPaint.color = withAlpha(accentArgb, 185)
-        val barAreaW = artRect.width()
-        val slotW = barAreaW / EQUALIZER_BAR_COUNT
-        val barW = (slotW * 0.52f).coerceAtLeast(2f)
-        val maxBarH = unit * 0.028f
-        val minBarH = unit * 0.005f
-        val phase = if (state.isPlaying) (state.positionMs / 220.0) else 0.0
+        val count = bands.size
+        if (count <= 0) {
+            return
+        }
+        eqPaint.color = withAlpha(accentArgb, 215)
+        val slotW = artRect.width() / count
+        val barW = (slotW * 0.56f).coerceAtLeast(2f)
+        val maxBarH = unit * 0.055f * heightScale.coerceIn(0.4f, 2.2f)
+        val minBarH = unit * MIN_VISUALIZER_BAR_RATIO
 
-        for (i in 0 until EQUALIZER_BAR_COUNT) {
-            val wave = if (state.isPlaying) {
-                val a = abs(sin(phase + i * 0.47))
-                val b = abs(sin(phase * 0.63 + i * 1.13))
-                ((a * 0.6 + b * 0.4).toFloat()).coerceIn(0.12f, 1.0f)
-            } else {
-                val staticWave = abs(sin(i * 0.72)).toFloat()
-                (0.12f + staticWave * 0.22f)
-            }
-            val bh = minBarH + (maxBarH - minBarH) * wave
+        for (i in 0 until count) {
+            val level = bands[i].coerceIn(0f, 1f)
+            val bh = minBarH + maxBarH * level
             val left = artRect.left + i * slotW + (slotW - barW) / 2f
             val top = artRect.top - bh
             canvas.drawRoundRect(left, top, left + barW, artRect.top + 1f, barW / 2f, barW / 2f, eqPaint)
@@ -248,12 +246,13 @@ internal class MusicWallpaperRenderer {
         w: Float,
         h: Float,
         unit: Float,
+        layout: MusicWallpaperLayout,
         track: MusicTrack?,
         state: MusicPlaybackState,
         theme: MusicThemeColors
     ) {
-        val safeMargin = w * 0.15f
-        val controlsY = h * 0.875f
+        val safeMargin = w * layout.controlsMarginX.coerceIn(0.04f, 0.30f)
+        val controlsY = h * layout.controlsY.coerceIn(0.20f, 0.95f)
         val seekY = controlsY - unit * 0.095f
         val titleY = seekY - unit * 0.064f
 
@@ -263,12 +262,11 @@ internal class MusicWallpaperRenderer {
         val ellipsizedTitle = TextUtils.ellipsize(
             titleText,
             titlePaint,
-            w - safeMargin * 2f,
+            (w - safeMargin * 2f).coerceAtLeast(unit * 0.3f),
             TextUtils.TruncateAt.END
         ).toString()
         canvas.drawText(ellipsizedTitle, w / 2f, titleY, titlePaint)
 
-        // シークバー（左右端から十分内側に寄せて配置）
         timePaint.color = theme.mutedForegroundArgb
         timePaint.textSize = unit * 0.027f
 
@@ -278,7 +276,7 @@ internal class MusicWallpaperRenderer {
 
         val timeBlockW = unit * 0.105f
         val barLeft = safeMargin + timeBlockW
-        val barRight = w - safeMargin - timeBlockW
+        val barRight = (w - safeMargin - timeBlockW).coerceAtLeast(barLeft + unit * 0.12f)
         val barHeight = (unit * 0.011f).coerceAtLeast(4f)
         val barRadius = barHeight / 2f
         seekBarRect.set(barLeft, seekY - barHeight / 2f, barRight, seekY + barHeight / 2f)
@@ -300,10 +298,9 @@ internal class MusicWallpaperRenderer {
         }
         canvas.drawCircle(thumbX, seekY, barHeight * 1.15f, barFilledPaint)
 
-        // 操作ボタン列（画面下部・中央寄り: ↺  <<  ▶/❚❚  >>  🔀）
         val btnSize = unit * 0.090f
         val half = btnSize / 2f
-        val span = (w - safeMargin * 2.35f) / 4f
+        val span = ((w - safeMargin * 2.35f) / 4f).coerceAtLeast(btnSize * 0.9f)
         val startX = w / 2f - span * 2f
 
         repeatRect.set(startX - half, controlsY - half, startX + half, controlsY + half)
@@ -315,7 +312,6 @@ internal class MusicWallpaperRenderer {
         val fg = theme.foregroundArgb
         val strokeW = (unit * 0.0065f).coerceAtLeast(3f)
 
-        // Repeat
         if (state.repeatMode != RepeatMode.OFF) {
             pillBgPaint.color = withAlpha(fg, 46)
             canvas.drawCircle(repeatRect.centerX(), repeatRect.centerY(), half * 0.78f, pillBgPaint)
@@ -330,20 +326,16 @@ internal class MusicWallpaperRenderer {
             state.repeatMode == RepeatMode.ONE
         )
 
-        // Prev (<<)
         drawDoubleChevron(canvas, prevRect.centerX(), prevRect.centerY(), half * 0.48f, fg, strokeW, isNext = false)
 
-        // Play / Pause
         if (state.isPlaying) {
             drawPauseBars(canvas, playPauseRect.centerX(), playPauseRect.centerY(), half * 0.56f, fg)
         } else {
             drawPlayTriangle(canvas, playPauseRect.centerX(), playPauseRect.centerY(), half * 0.58f, fg)
         }
 
-        // Next (>>)
         drawDoubleChevron(canvas, nextRect.centerX(), nextRect.centerY(), half * 0.48f, fg, strokeW, isNext = true)
 
-        // Shuffle
         if (state.shuffleEnabled) {
             pillBgPaint.color = fg
             canvas.drawCircle(shuffleRect.centerX(), shuffleRect.centerY(), half * 0.72f, pillBgPaint)
