@@ -38,6 +38,14 @@ internal class MusicWallpaperRenderer {
 
     private var cachedArtPath: String? = null
     private var cachedArtBitmap: Bitmap? = null
+    private var staticCacheKey: String? = null
+    private var staticCacheBitmap: Bitmap? = null
+    private var staticCacheTheme: MusicThemeColors? = null
+    private val reusablePath = Path()
+    private val reusableOval = RectF()
+    private val reusableShadowRect = RectF()
+    private val reusableSrcRect = Rect()
+    private val emptyBands = FloatArray(0)
 
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x55000000
@@ -82,46 +90,129 @@ internal class MusicWallpaperRenderer {
         state: MusicPlaybackState,
         library: MusicLibrarySnapshot,
         layout: MusicWallpaperLayout = MusicWallpaperLayoutStore.activeLayout.value,
-        visualizerBands: FloatArray = MusicAudioVisualizer.bands.value
+        visualizerBands: FloatArray = emptyBands
     ) {
-        val w = canvas.width.toFloat()
-        val h = canvas.height.toFloat()
-        if (w <= 0f || h <= 0f) {
+        val cw = canvas.width
+        val ch = canvas.height
+        if (cw <= 0 || ch <= 0) {
             return
         }
-        val track = state.currentTrack ?: library.tracks.firstOrNull()
-        val art = resolveArtBitmap(track?.artPath ?: track?.thumbPath)
-        val theme = MusicColorExtractor.resolve(track, art)
-
-        // 1. 単色背景
-        canvas.drawColor(theme.backgroundArgb)
-
+        val w = cw.toFloat()
+        val h = ch.toFloat()
         val unit = min(w, h)
-        val artSize = (w * layout.artScale.coerceIn(0.40f, 0.96f))
+        val track = state.currentTrack ?: library.tracks.firstOrNull()
+
+        // 1. 静的レイヤーキャッシュ（背景・パレットアイコン・丸角ジャケット・曲名）
+        // 曲やレイアウトが変わった時だけ1回描画し、60fps時は1回のBitmapブリットで完了させる
+        val theme = drawOrReuseStaticLayer(canvas, cw, ch, unit, track, layout)
+
+        // 2. 実音声FFT連動ビジュアライザー（ONかつ残存バーがある間のみ描画）
+        if (layout.showVisualizer && hasVisibleVisualizer(visualizerBands)) {
+            drawAudioVisualizer(canvas, artRect, visualizerBands, layout.visualizerHeight, theme.accentArgb, unit)
+        }
+
+        // 3. 動的コントロール部（シークバー・再生時間・5ボタン）
+        drawDynamicControls(canvas, w, h, unit, layout, track, state, theme)
+    }
+
+    private fun drawOrReuseStaticLayer(
+        canvas: Canvas,
+        cw: Int,
+        ch: Int,
+        unit: Float,
+        track: MusicTrack?,
+        layout: MusicWallpaperLayout
+    ): MusicThemeColors {
+        val w = cw.toFloat()
+        val h = ch.toFloat()
+        val artSize = w * layout.artScale.coerceIn(0.40f, 0.96f)
         val artCenterX = w * layout.artCenterX.coerceIn(0.15f, 0.85f)
         val artLeft = (artCenterX - artSize / 2f).coerceIn(0f, (w - artSize).coerceAtLeast(0f))
         val artCenterY = h * layout.artCenterY.coerceIn(0.18f, 0.75f)
         val artTop = artCenterY - artSize / 2f
         artRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
 
-        // 2. 背景色パレットアイコン
+        val key = "$cw:$ch:${track?.id}:${track?.artPath}:${track?.thumbPath}:${track?.title}:${track?.bgColorArgb}:$layout"
+        val existingBmp = staticCacheBitmap
+        val existingTheme = staticCacheTheme
+        if (key == staticCacheKey && existingBmp != null && !existingBmp.isRecycled && existingTheme != null) {
+            canvas.drawBitmap(existingBmp, 0f, 0f, null)
+            return existingTheme
+        }
+
+        val art = resolveArtBitmap(track?.artPath ?: track?.thumbPath)
+        val theme = MusicColorExtractor.resolve(track, art)
+
+        val targetBmp = if (existingBmp != null && !existingBmp.isRecycled && existingBmp.width == cw && existingBmp.height == ch) {
+            existingBmp
+        } else {
+            existingBmp?.recycle()
+            runCatching { Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888) }.getOrNull()
+        }
+
+        if (targetBmp == null) {
+            renderStaticElements(canvas, w, h, unit, track, art, layout, theme)
+            return theme
+        }
+
+        val cacheCanvas = Canvas(targetBmp)
+        renderStaticElements(cacheCanvas, w, h, unit, track, art, layout, theme)
+        staticCacheBitmap = targetBmp
+        staticCacheKey = key
+        staticCacheTheme = theme
+
+        canvas.drawBitmap(targetBmp, 0f, 0f, null)
+        return theme
+    }
+
+    private fun renderStaticElements(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        unit: Float,
+        track: MusicTrack?,
+        art: Bitmap?,
+        layout: MusicWallpaperLayout,
+        theme: MusicThemeColors
+    ) {
+        canvas.drawColor(theme.backgroundArgb)
         if (layout.showPaletteIcon) {
             drawPaletteButton(canvas, w, h, unit, layout, theme)
         } else {
             paletteRect.setEmpty()
         }
-
-        // 3. 実音声FFT連動ビジュアライザー（ONかつバーが残っている間のみ描画。停止後は減衰しきってから非表示）
-        if (layout.showVisualizer && hasVisibleVisualizer(visualizerBands)) {
-            drawAudioVisualizer(canvas, artRect, visualizerBands, layout.visualizerHeight, theme.accentArgb, unit)
-        }
-
-        // 4. 正方形ジャケット
         val cornerPx = (layout.cornerRadiusDp * (unit / 360f)).coerceAtLeast(0f)
         drawAlbumArt(canvas, art, artRect, cornerPx, theme)
+        drawStaticTitle(canvas, w, h, unit, layout, track, theme)
+    }
 
-        // 5. 操作パネル（曲名 / シークバー / 操作ボタン列）
-        drawBottomZone(canvas, w, h, unit, layout, track, state, theme)
+    private fun drawStaticTitle(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        unit: Float,
+        layout: MusicWallpaperLayout,
+        track: MusicTrack?,
+        theme: MusicThemeColors
+    ) {
+        val safeMargin = w * layout.controlsMarginX.coerceIn(0.04f, 0.30f)
+        val panelWidth = (w - safeMargin * 2f).coerceAtLeast(unit * 0.38f)
+        val panelCenterX = (w * layout.controlsCenterX.coerceIn(0.20f, 0.80f))
+            .coerceIn(panelWidth / 2f, (w - panelWidth / 2f).coerceAtLeast(panelWidth / 2f))
+        val controlsY = h * layout.controlsY.coerceIn(0.20f, 0.95f)
+        val seekY = controlsY - unit * 0.095f
+        val titleY = seekY - unit * 0.064f
+
+        titlePaint.color = theme.foregroundArgb
+        titlePaint.textSize = unit * 0.042f
+        val titleText = track?.title?.ifBlank { "No Title" } ?: "No Songs"
+        val ellipsizedTitle = TextUtils.ellipsize(
+            titleText,
+            titlePaint,
+            panelWidth,
+            TextUtils.TruncateAt.END
+        ).toString()
+        canvas.drawText(ellipsizedTitle, panelCenterX, titleY, titlePaint)
     }
 
     fun hitTest(x: Float, y: Float): MusicWallpaperHit {
@@ -159,6 +250,10 @@ internal class MusicWallpaperRenderer {
         cachedArtBitmap?.recycle()
         cachedArtBitmap = null
         cachedArtPath = null
+        staticCacheBitmap?.recycle()
+        staticCacheBitmap = null
+        staticCacheKey = null
+        staticCacheTheme = null
     }
 
     private fun drawPaletteButton(
@@ -254,7 +349,7 @@ internal class MusicWallpaperRenderer {
         canvas.restoreToCount(save)
     }
 
-    private fun drawBottomZone(
+    private fun drawDynamicControls(
         canvas: Canvas,
         w: Float,
         h: Float,
@@ -273,18 +368,6 @@ internal class MusicWallpaperRenderer {
 
         val controlsY = h * layout.controlsY.coerceIn(0.20f, 0.95f)
         val seekY = controlsY - unit * 0.095f
-        val titleY = seekY - unit * 0.064f
-
-        titlePaint.color = theme.foregroundArgb
-        titlePaint.textSize = unit * 0.042f
-        val titleText = track?.title?.ifBlank { "No Title" } ?: "No Songs"
-        val ellipsizedTitle = TextUtils.ellipsize(
-            titleText,
-            titlePaint,
-            panelWidth,
-            TextUtils.TruncateAt.END
-        ).toString()
-        canvas.drawText(ellipsizedTitle, panelCenterX, titleY, titlePaint)
 
         timePaint.color = theme.mutedForegroundArgb
         timePaint.textSize = unit * 0.027f
@@ -379,13 +462,12 @@ internal class MusicWallpaperRenderer {
 
     private fun drawPlayTriangle(canvas: Canvas, cx: Float, cy: Float, s: Float, color: Int) {
         iconFillPaint.color = color
-        val path = Path().apply {
-            moveTo(cx - s * 0.55f, cy - s * 0.85f)
-            lineTo(cx + s * 0.90f, cy)
-            lineTo(cx - s * 0.55f, cy + s * 0.85f)
-            close()
-        }
-        canvas.drawPath(path, iconFillPaint)
+        reusablePath.reset()
+        reusablePath.moveTo(cx - s * 0.55f, cy - s * 0.85f)
+        reusablePath.lineTo(cx + s * 0.90f, cy)
+        reusablePath.lineTo(cx - s * 0.55f, cy + s * 0.85f)
+        reusablePath.close()
+        canvas.drawPath(reusablePath, iconFillPaint)
     }
 
     private fun drawPauseBars(canvas: Canvas, cx: Float, cy: Float, s: Float, color: Int) {
@@ -410,12 +492,11 @@ internal class MusicWallpaperRenderer {
         val dir = if (isNext) 1f else -1f
         val offsets = floatArrayOf(-s * 0.36f, s * 0.26f)
         for (ox in offsets) {
-            val path = Path().apply {
-                moveTo(cx + ox - dir * s * 0.32f, cy - s * 0.65f)
-                lineTo(cx + ox + dir * s * 0.32f, cy)
-                lineTo(cx + ox - dir * s * 0.32f, cy + s * 0.65f)
-            }
-            canvas.drawPath(path, iconStrokePaint)
+            reusablePath.reset()
+            reusablePath.moveTo(cx + ox - dir * s * 0.32f, cy - s * 0.65f)
+            reusablePath.lineTo(cx + ox + dir * s * 0.32f, cy)
+            reusablePath.lineTo(cx + ox - dir * s * 0.32f, cy + s * 0.65f)
+            canvas.drawPath(reusablePath, iconStrokePaint)
         }
     }
 
@@ -430,16 +511,15 @@ internal class MusicWallpaperRenderer {
     ) {
         iconStrokePaint.color = color
         iconStrokePaint.strokeWidth = strokeW * 0.9f
-        val oval = RectF(cx - r, cy - r, cx + r, cy + r)
-        canvas.drawArc(oval, -55f, 300f, false, iconStrokePaint)
+        reusableOval.set(cx - r, cy - r, cx + r, cy + r)
+        canvas.drawArc(reusableOval, -55f, 300f, false, iconStrokePaint)
         val ax = cx + r * 0.56f
         val ay = cy - r * 0.82f
-        val arrow = Path().apply {
-            moveTo(ax - r * 0.32f, ay + r * 0.08f)
-            lineTo(ax + r * 0.14f, ay + r * 0.06f)
-            lineTo(ax + r * 0.04f, ay - r * 0.36f)
-        }
-        canvas.drawPath(arrow, iconStrokePaint)
+        reusablePath.reset()
+        reusablePath.moveTo(ax - r * 0.32f, ay + r * 0.08f)
+        reusablePath.lineTo(ax + r * 0.14f, ay + r * 0.06f)
+        reusablePath.lineTo(ax + r * 0.04f, ay - r * 0.36f)
+        canvas.drawPath(reusablePath, iconStrokePaint)
         if (isOne) {
             timePaint.color = color
             timePaint.textAlign = Paint.Align.CENTER
@@ -458,20 +538,18 @@ internal class MusicWallpaperRenderer {
     ) {
         iconStrokePaint.color = color
         iconStrokePaint.strokeWidth = strokeW * 0.9f
-        val p1 = Path().apply {
-            moveTo(cx - s, cy - s * 0.55f)
-            lineTo(cx - s * 0.2f, cy - s * 0.55f)
-            lineTo(cx + s * 0.35f, cy + s * 0.55f)
-            lineTo(cx + s, cy + s * 0.55f)
-        }
-        val p2 = Path().apply {
-            moveTo(cx - s, cy + s * 0.55f)
-            lineTo(cx - s * 0.2f, cy + s * 0.55f)
-            lineTo(cx + s * 0.35f, cy - s * 0.55f)
-            lineTo(cx + s, cy - s * 0.55f)
-        }
-        canvas.drawPath(p1, iconStrokePaint)
-        canvas.drawPath(p2, iconStrokePaint)
+        reusablePath.reset()
+        reusablePath.moveTo(cx - s, cy - s * 0.55f)
+        reusablePath.lineTo(cx - s * 0.2f, cy - s * 0.55f)
+        reusablePath.lineTo(cx + s * 0.35f, cy + s * 0.55f)
+        reusablePath.lineTo(cx + s, cy + s * 0.55f)
+        canvas.drawPath(reusablePath, iconStrokePaint)
+        reusablePath.reset()
+        reusablePath.moveTo(cx - s, cy + s * 0.55f)
+        reusablePath.lineTo(cx - s * 0.2f, cy + s * 0.55f)
+        reusablePath.lineTo(cx + s * 0.35f, cy - s * 0.55f)
+        reusablePath.lineTo(cx + s, cy - s * 0.55f)
+        canvas.drawPath(reusablePath, iconStrokePaint)
     }
 
     private fun drawQueueIcon(
@@ -491,13 +569,12 @@ internal class MusicWallpaperRenderer {
         canvas.drawLine(left, cy + s * 0.62f, cx + s * 0.15f, cy + s * 0.62f, iconStrokePaint)
 
         iconFillPaint.color = color
-        val tri = Path().apply {
-            moveTo(cx + s * 0.42f, cy + s * 0.30f)
-            lineTo(cx + s * 0.96f, cy + s * 0.62f)
-            lineTo(cx + s * 0.42f, cy + s * 0.94f)
-            close()
-        }
-        canvas.drawPath(tri, iconFillPaint)
+        reusablePath.reset()
+        reusablePath.moveTo(cx + s * 0.42f, cy + s * 0.30f)
+        reusablePath.lineTo(cx + s * 0.96f, cy + s * 0.62f)
+        reusablePath.lineTo(cx + s * 0.42f, cy + s * 0.94f)
+        reusablePath.close()
+        canvas.drawPath(reusablePath, iconFillPaint)
     }
 
     private fun drawPaletteIcon(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {

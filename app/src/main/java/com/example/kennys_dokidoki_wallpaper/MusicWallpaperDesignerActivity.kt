@@ -295,7 +295,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             launch { MusicPlayerController.state.collect { previewView.invalidate() } }
             launch { MusicLibraryStore.snapshot.collect { previewView.invalidate() } }
             launch { MusicWallpaperLayoutStore.activeLayout.collect { previewView.invalidate() } }
-            launch { MusicAudioVisualizer.bands.collect { previewView.invalidate() } }
+            launch { MusicAudioVisualizer.active.collect { previewView.invalidate() } }
         }
     }
 
@@ -447,6 +447,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
 
     private inner class LivePreviewView(context: Context) : View(context) {
         private val renderer = MusicWallpaperRenderer()
+        private val previewBands = FloatArray(MusicAudioVisualizer.BAND_COUNT)
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val h = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(300)
@@ -458,13 +459,21 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            val keepGoing = if (draft.showVisualizer) {
+                MusicAudioVisualizer.sampleInto(previewBands)
+            } else {
+                false
+            }
             renderer.draw(
                 canvas = canvas,
                 state = MusicPlayerController.state.value,
                 library = MusicLibraryStore.snapshot.value,
                 layout = draft,
-                visualizerBands = MusicAudioVisualizer.bands.value
+                visualizerBands = previewBands
             )
+            if (keepGoing) {
+                postInvalidateOnAnimation()
+            }
         }
 
         fun releaseRenderer() {

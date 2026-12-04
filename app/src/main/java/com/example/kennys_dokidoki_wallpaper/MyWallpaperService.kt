@@ -95,6 +95,22 @@ class MyWallpaperService : WallpaperService() {
         private var threeJsDriver: ThreeJsWallpaperDriver? = null
         private val musicRenderer = MusicWallpaperRenderer()
         private var musicStateJob: Job? = null
+        private val musicVizBands = FloatArray(MusicAudioVisualizer.BAND_COUNT)
+        private var musicVizScheduled = false
+        private val musicVizFrameCallback = android.view.Choreographer.FrameCallback {
+            musicVizScheduled = false
+            if (!engineVisible ||
+                activeSourceKind != WallpaperSourceKind.MUSIC ||
+                !MusicWallpaperLayoutStore.activeLayout.value.showVisualizer
+            ) {
+                return@FrameCallback
+            }
+            val keepGoing = MusicAudioVisualizer.sampleInto(musicVizBands)
+            draw()
+            if (keepGoing) {
+                scheduleMusicVizFrame()
+            }
+        }
         private var threeFadePhase: ThreeJsFadePhase = ThreeJsFadePhase.WAITING_FIRST_FRAME
         private var threeFadeAlpha: Float = 0f
         private var threeFadeAnimator: ValueAnimator? = null
@@ -987,7 +1003,12 @@ class MyWallpaperService : WallpaperService() {
                 if (activeSourceKind == WallpaperSourceKind.THREE_JS) {
                     drawThreeJsFrame(canvas)
                 } else if (activeSourceKind == WallpaperSourceKind.MUSIC) {
-                    musicRenderer.draw(canvas, MusicPlayerController.state.value, MusicLibraryStore.snapshot.value)
+                    musicRenderer.draw(
+                        canvas,
+                        MusicPlayerController.state.value,
+                        MusicLibraryStore.snapshot.value,
+                        visualizerBands = musicVizBands
+                    )
                 } else if (isAnimating && previousBitmap != null && currentBitmap != null) {
                     val progress = animationProgress.coerceIn(0f, 1f)
                     val prevBitmap = previousBitmap!!; val currBitmap = currentBitmap!!
@@ -1599,23 +1620,39 @@ class MyWallpaperService : WallpaperService() {
                         }
                     }
                     launch {
-                        MusicAudioVisualizer.bands.collect {
-                            if (engineVisible &&
+                        MusicAudioVisualizer.active.collect { isActive ->
+                            if (isActive &&
+                                engineVisible &&
                                 activeSourceKind == WallpaperSourceKind.MUSIC &&
                                 MusicWallpaperLayoutStore.activeLayout.value.showVisualizer
                             ) {
-                                draw()
+                                scheduleMusicVizFrame()
                             }
                         }
                     }
                 }
             }
+            if (MusicAudioVisualizer.isAnimating() && MusicWallpaperLayoutStore.activeLayout.value.showVisualizer) {
+                scheduleMusicVizFrame()
+            }
             draw()
+        }
+
+        private fun scheduleMusicVizFrame() {
+            if (musicVizScheduled) {
+                return
+            }
+            musicVizScheduled = true
+            android.view.Choreographer.getInstance().postFrameCallback(musicVizFrameCallback)
         }
 
         private fun stopMusicObserver() {
             musicStateJob?.cancel()
             musicStateJob = null
+            if (musicVizScheduled) {
+                musicVizScheduled = false
+                android.view.Choreographer.getInstance().removeFrameCallback(musicVizFrameCallback)
+            }
         }
 
         private fun handleMusicTap(x: Float, y: Float): Boolean {
