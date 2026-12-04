@@ -44,6 +44,7 @@ object MusicPlayerController {
     val state: StateFlow<MusicPlaybackState> = _state.asStateFlow()
 
     private val playHistory = ArrayDeque<Int>()
+    private var originalQueue: List<MusicTrack> = emptyList()
     private var player: MediaPlayer? = null
     private var tickerJob: Job? = null
     private var appContext: Context? = null
@@ -73,6 +74,8 @@ object MusicPlayerController {
         }
         appContext = context.applicationContext
         val clamped = startIndex.coerceIn(0, tracks.lastIndex)
+        originalQueue = tracks.toList()
+        val mode = if (startShuffled) PlaybackMode.SHUFFLE else PlaybackMode.REPEAT_ALL
         val queue = if (startShuffled) {
             val head = tracks[clamped]
             val rest = tracks.filterIndexed { i, _ -> i != clamped }.shuffled()
@@ -85,7 +88,9 @@ object MusicPlayerController {
         _state.value = _state.value.copy(
             queue = queue,
             queueIndex = index,
-            shuffleEnabled = startShuffled
+            playbackMode = mode,
+            shuffleEnabled = startShuffled,
+            repeatMode = RepeatMode.ALL
         )
         startTrackAt(index, HistoryMode.SKIP)
     }
@@ -153,17 +158,97 @@ object MusicPlayerController {
         startTrackAt(prevIndex, HistoryMode.SKIP)
     }
 
-    fun toggleShuffle() {
-        _state.value = _state.value.copy(shuffleEnabled = !_state.value.shuffleEnabled)
+    /**
+     * 左側ボタンの統合再生モード切替:
+     *   REPEAT_ALL (リスト繰り返し) → REPEAT_ONE (1曲無限リピート) → SHUFFLE (リスト内ランダム) → REPEAT_ALL
+     */
+    fun cyclePlayMode() {
+        val current = _state.value
+        val nextMode = when (current.playbackMode) {
+            PlaybackMode.REPEAT_ALL -> PlaybackMode.REPEAT_ONE
+            PlaybackMode.REPEAT_ONE -> PlaybackMode.SHUFFLE
+            PlaybackMode.SHUFFLE -> PlaybackMode.REPEAT_ALL
+        }
+        applyPlaybackMode(nextMode)
     }
 
-    fun cycleRepeat() {
-        val nextMode = when (_state.value.repeatMode) {
-            RepeatMode.OFF -> RepeatMode.ALL
-            RepeatMode.ALL -> RepeatMode.ONE
-            RepeatMode.ONE -> RepeatMode.OFF
+    fun playAtQueueIndex(context: Context, index: Int) {
+        appContext = context.applicationContext
+        if (index !in _state.value.queue.indices) {
+            return
         }
-        _state.value = _state.value.copy(repeatMode = nextMode)
+        startTrackAt(index, HistoryMode.RECORD)
+    }
+
+    /** 再生リストのドラッグ並び替えをキューと再生中インデックスへ反映する */
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val current = _state.value
+        val list = current.queue.toMutableList()
+        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) {
+            return
+        }
+        val moved = list.removeAt(fromIndex)
+        list.add(toIndex, moved)
+
+        val oldCur = current.queueIndex
+        val newCur = when {
+            oldCur == fromIndex -> toIndex
+            fromIndex < oldCur && toIndex >= oldCur -> oldCur - 1
+            fromIndex > oldCur && toIndex <= oldCur -> oldCur + 1
+            else -> oldCur
+        }
+        if (current.playbackMode != PlaybackMode.SHUFFLE) {
+            originalQueue = list.toList()
+        }
+        playHistory.clear()
+        _state.value = current.copy(
+            queue = list,
+            queueIndex = newCur
+        )
+    }
+
+    private fun applyPlaybackMode(nextMode: PlaybackMode) {
+        val current = _state.value
+        val activeTrack = current.currentTrack
+        val currentQueue = current.queue
+
+        val (nextQueue, nextIndex) = when (nextMode) {
+            PlaybackMode.SHUFFLE -> {
+                if (currentQueue.size <= 1) {
+                    currentQueue to current.queueIndex
+                } else {
+                    if (originalQueue.isEmpty()) {
+                        originalQueue = currentQueue.toList()
+                    }
+                    val head = activeTrack ?: currentQueue.getOrNull(current.queueIndex) ?: currentQueue.first()
+                    val rest = currentQueue.filter { it.id != head.id }.shuffled()
+                    (listOf(head) + rest) to 0
+                }
+            }
+            PlaybackMode.REPEAT_ALL -> {
+                if (current.playbackMode == PlaybackMode.SHUFFLE && originalQueue.isNotEmpty()) {
+                    val existingIds = currentQueue.map { it.id }.toHashSet()
+                    val restored = originalQueue.filter { it.id in existingIds }
+                    val finalQueue = if (restored.isNotEmpty()) restored else currentQueue
+                    val idx = activeTrack?.let { t -> finalQueue.indexOfFirst { it.id == t.id } } ?: current.queueIndex
+                    finalQueue to idx.coerceAtLeast(0).coerceAtMost((finalQueue.size - 1).coerceAtLeast(0))
+                } else {
+                    currentQueue to current.queueIndex
+                }
+            }
+            PlaybackMode.REPEAT_ONE -> currentQueue to current.queueIndex
+        }
+
+        if (nextMode == PlaybackMode.SHUFFLE || current.playbackMode == PlaybackMode.SHUFFLE) {
+            playHistory.clear()
+        }
+        _state.value = current.copy(
+            queue = nextQueue,
+            queueIndex = if (nextQueue.isEmpty()) -1 else nextIndex,
+            playbackMode = nextMode,
+            shuffleEnabled = nextMode == PlaybackMode.SHUFFLE,
+            repeatMode = if (nextMode == PlaybackMode.REPEAT_ONE) RepeatMode.ONE else RepeatMode.ALL
+        )
     }
 
     /** ライブラリの更新（お気に入り切替・削除など）を再生中状態へ反映する */
@@ -171,6 +256,7 @@ object MusicPlayerController {
         val byId = tracks.associateBy { it.id }
         val current = _state.value
         val updatedQueue = current.queue.mapNotNull { byId[it.id] }
+        originalQueue = originalQueue.mapNotNull { byId[it.id] }
         val updatedTrack = current.currentTrack?.let { byId[it.id] }
         if (updatedTrack == null && current.currentTrack != null) {
             stop()
@@ -193,7 +279,9 @@ object MusicPlayerController {
         releasePlayer()
         abandonAudioFocus()
         playHistory.clear()
+        originalQueue = emptyList()
         _state.value = MusicPlaybackState(
+            playbackMode = _state.value.playbackMode,
             shuffleEnabled = _state.value.shuffleEnabled,
             repeatMode = _state.value.repeatMode
         )
@@ -271,26 +359,17 @@ object MusicPlayerController {
         if (queue.isEmpty()) {
             return
         }
-        if (fromCompletion && currentState.repeatMode == RepeatMode.ONE) {
+        if (fromCompletion && currentState.playbackMode == PlaybackMode.REPEAT_ONE) {
             startTrackAt(currentState.queueIndex, HistoryMode.SKIP)
             return
         }
-        val nextIndex = when {
-            currentState.shuffleEnabled && queue.size > 1 -> {
-                val candidates = queue.indices.filter { it != currentState.queueIndex }
-                candidates[Random.nextInt(candidates.size)]
-            }
-            currentState.queueIndex + 1 < queue.size -> currentState.queueIndex + 1
-            currentState.repeatMode == RepeatMode.ALL -> 0
-            else -> -1
-        }
-        if (nextIndex >= 0) {
-            startTrackAt(nextIndex, HistoryMode.RECORD)
+        // SHUFFLE 時はキュー自体がシャッフル済みのため、表示順どおり次へ進み末尾でループする
+        val nextIndex = if (currentState.queueIndex + 1 < queue.size) {
+            currentState.queueIndex + 1
         } else {
-            pauseInternal()
-            _state.value = _state.value.copy(positionMs = 0L)
-            runCatching { player?.seekTo(0) }
+            0
         }
+        startTrackAt(nextIndex, HistoryMode.RECORD)
     }
 
     fun refreshVisualizer(context: Context) {

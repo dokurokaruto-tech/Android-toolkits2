@@ -73,22 +73,22 @@ internal class MusicNowPlayingDialog(
         val seekBar = view.findViewById<SeekBar>(R.id.seek_now_playing)
         val tvElapsed = view.findViewById<TextView>(R.id.tv_now_elapsed)
         val tvDuration = view.findViewById<TextView>(R.id.tv_now_duration)
-        val btnShuffle = view.findViewById<ImageButton>(R.id.btn_now_shuffle)
+        val btnMode = view.findViewById<ImageButton>(R.id.btn_now_mode)
         val btnPrev = view.findViewById<ImageButton>(R.id.btn_now_prev)
         val btnPlayPause = view.findViewById<View>(R.id.btn_now_play_pause)
         val ivPlayPause = view.findViewById<ImageView>(R.id.iv_now_play_pause)
         val btnNext = view.findViewById<ImageButton>(R.id.btn_now_next)
-        val btnRepeat = view.findViewById<ImageButton>(R.id.btn_now_repeat)
+        val btnQueue = view.findViewById<ImageButton>(R.id.btn_now_queue)
 
         btnDismiss.setOnClickListener { dlg.dismiss() }
         btnAddPlaylist.setOnClickListener {
             MusicPlayerController.state.value.currentTrack?.let(onAddToPlaylist)
         }
-        btnShuffle.setOnClickListener { MusicPlayerController.toggleShuffle() }
+        btnMode.setOnClickListener { MusicPlayerController.cyclePlayMode() }
         btnPrev.setOnClickListener { MusicPlayerController.previous(context) }
         btnPlayPause.setOnClickListener { MusicPlayerController.togglePlayPause(context) }
         btnNext.setOnClickListener { MusicPlayerController.next(context) }
-        btnRepeat.setOnClickListener { MusicPlayerController.cycleRepeat() }
+        btnQueue.setOnClickListener { MusicQueueSheet.show(context) }
 
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -145,6 +145,7 @@ internal class MusicNowPlayingDialog(
                     btnAddPlaylist.setColorFilter(theme.foregroundArgb)
                     btnPrev.setColorFilter(theme.foregroundArgb)
                     btnNext.setColorFilter(theme.foregroundArgb)
+                    btnQueue.setColorFilter(theme.foregroundArgb)
                     seekBar.progressTintList = ColorStateList.valueOf(theme.accentArgb)
                     seekBar.thumbTintList = ColorStateList.valueOf(theme.accentArgb)
                 }
@@ -160,20 +161,18 @@ internal class MusicNowPlayingDialog(
                 )
 
                 val accent = ContextCompat.getColor(context, R.color.music_accent)
-                val muted = ContextCompat.getColor(context, R.color.music_text_secondary)
-                btnShuffle.setColorFilter(if (st.shuffleEnabled) accent else muted)
-                when (st.repeatMode) {
-                    RepeatMode.OFF -> {
-                        btnRepeat.setImageResource(R.drawable.ic_music_repeat)
-                        btnRepeat.setColorFilter(muted)
+                when (st.playbackMode) {
+                    PlaybackMode.REPEAT_ALL -> {
+                        btnMode.setImageResource(R.drawable.ic_music_repeat)
+                        btnMode.setColorFilter(accent)
                     }
-                    RepeatMode.ALL -> {
-                        btnRepeat.setImageResource(R.drawable.ic_music_repeat)
-                        btnRepeat.setColorFilter(accent)
+                    PlaybackMode.REPEAT_ONE -> {
+                        btnMode.setImageResource(R.drawable.ic_music_repeat_one)
+                        btnMode.setColorFilter(accent)
                     }
-                    RepeatMode.ONE -> {
-                        btnRepeat.setImageResource(R.drawable.ic_music_repeat_one)
-                        btnRepeat.setColorFilter(accent)
+                    PlaybackMode.SHUFFLE -> {
+                        btnMode.setImageResource(R.drawable.ic_music_shuffle)
+                        btnMode.setColorFilter(accent)
                     }
                 }
 

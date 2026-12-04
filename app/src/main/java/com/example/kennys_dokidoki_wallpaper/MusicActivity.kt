@@ -435,7 +435,9 @@ class MusicActivity : AppCompatActivity() {
                 } else {
                     "${tracks.size} songs"
                 }
-                btnDetailAction.visibility = View.GONE
+                btnDetailAction.visibility = View.VISIBLE
+                btnDetailAction.text = "+ Add"
+                btnDetailAction.setOnClickListener { MusicSongPickerSheet.show(this, playlist) }
                 btnDetailKebab.visibility = View.VISIBLE
                 btnDetailKebab.setOnClickListener { anchor -> showPlaylistMenu(playlist, anchor) }
                 detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
@@ -736,26 +738,7 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun showPickTracksDialog(playlist: MusicPlaylist) {
-        val allTracks = MusicLibraryStore.snapshot.value.tracks
-        if (allTracks.isEmpty()) {
-            Toast.makeText(this, "No songs available", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val labels = allTracks.map { "${it.title} - ${it.artist}" }.toTypedArray()
-        val checked = BooleanArray(allTracks.size) { allTracks[it].id in playlist.trackIds }
-        AlertDialog.Builder(this)
-            .setTitle("Select Songs")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                checked[which] = isChecked
-            }
-            .setPositiveButton("Save") { _, _ ->
-                val selectedIds = allTracks.filterIndexed { i, _ -> checked[i] }.map { it.id }
-                val removedIds = playlist.trackIds.filterNot { it in selectedIds }
-                removedIds.forEach { MusicLibraryStore.removeTrackFromPlaylist(this, playlist.id, it) }
-                MusicLibraryStore.addTracksToPlaylist(this, playlist.id, selectedIds)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        MusicSongPickerSheet.show(this, playlist)
     }
 
     private fun confirmDeleteTrack(track: MusicTrack) {

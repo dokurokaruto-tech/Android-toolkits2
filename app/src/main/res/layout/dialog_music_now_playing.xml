@@ -24,7 +24,7 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="閉じる"
+            android:contentDescription="Close"
             android:src="@drawable/ic_md3_expand_more"
             app:tint="@color/music_text_primary"
             tools:ignore="HardcodedText" />
@@ -39,7 +39,7 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="プレイリストに追加"
+            android:contentDescription="Add to playlist"
             android:src="@drawable/ic_md3_playlist_add"
             app:tint="@color/music_accent"
             tools:ignore="HardcodedText" />
@@ -193,13 +193,13 @@
         android:orientation="horizontal">
 
         <ImageButton
-            android:id="@+id/btn_now_shuffle"
+            android:id="@+id/btn_now_mode"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="シャッフル"
-            android:src="@drawable/ic_music_shuffle"
-            app:tint="@color/music_text_secondary"
+            android:contentDescription="Playback mode"
+            android:src="@drawable/ic_music_repeat"
+            app:tint="@color/music_accent"
             tools:ignore="HardcodedText" />
 
         <ImageButton
@@ -208,7 +208,7 @@
             android:layout_height="56dp"
             android:layout_marginStart="12dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="前の曲"
+            android:contentDescription="Previous"
             android:padding="10dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_music_prev"
@@ -222,7 +222,7 @@
             android:layout_marginStart="16dp"
             android:layout_marginEnd="16dp"
             android:clickable="true"
-            android:contentDescription="再生・一時停止"
+            android:contentDescription="Play or Pause"
             android:focusable="true"
             app:cardBackgroundColor="@color/music_text_primary"
             app:cardCornerRadius="34dp"
@@ -246,7 +246,7 @@
             android:layout_height="56dp"
             android:layout_marginEnd="12dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="次の曲"
+            android:contentDescription="Next"
             android:padding="10dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_music_next"
@@ -254,13 +254,13 @@
             tools:ignore="HardcodedText" />
 
         <ImageButton
-            android:id="@+id/btn_now_repeat"
+            android:id="@+id/btn_now_queue"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="リピート"
-            android:src="@drawable/ic_music_repeat"
-            app:tint="@color/music_text_secondary"
+            android:contentDescription="Playing Next"
+            android:src="@drawable/ic_music_playlist"
+            app:tint="@color/music_text_primary"
             tools:ignore="HardcodedText" />
     </LinearLayout>
 

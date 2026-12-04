@@ -20,6 +20,12 @@ enum class RepeatMode {
     ONE
 }
 
+enum class PlaybackMode {
+    REPEAT_ALL,
+    REPEAT_ONE,
+    SHUFFLE
+}
+
 data class DriveRemoteEntry(
     val id: String,
     val name: String,
@@ -66,26 +72,29 @@ data class MusicTrack(
     val tags: List<String> = emptyList(),
     val bgColorArgb: Int? = null
 ) {
-    /** 歌手名・アルバム名から自動付与される音楽タグ */
+    /** 歌手名・アルバム名から自動付与される音楽タグ（曲名と同一のものは除外） */
     fun autoTags(): List<String> {
         val result = ArrayList<String>(2)
         val cleanArtist = artist.trim()
-        if (isMeaningfulMetaTag(cleanArtist)) {
+        if (isMeaningfulMetaTag(cleanArtist) && !matchesTrackTitle(cleanArtist)) {
             result.add(cleanArtist)
         }
         val cleanAlbum = album.trim()
-        if (isMeaningfulMetaTag(cleanAlbum) && result.none { it.equals(cleanAlbum, ignoreCase = true) }) {
+        if (isMeaningfulMetaTag(cleanAlbum) &&
+            !matchesTrackTitle(cleanAlbum) &&
+            result.none { it.equals(cleanAlbum, ignoreCase = true) }
+        ) {
             result.add(cleanAlbum)
         }
         return result
     }
 
-    /** 自動タグ（歌手・アルバム）＋ユーザー編集タグの重複なし一覧 */
+    /** 自動タグ（歌手・アルバム）＋ユーザー編集タグの重複なし一覧（曲名そのものは除外） */
     fun effectiveTags(): List<String> {
         val merged = LinkedHashMap<String, String>()
         for (t in tags) {
             val clean = t.trim()
-            if (clean.isNotEmpty()) {
+            if (clean.isNotEmpty() && !matchesTrackTitle(clean)) {
                 merged.putIfAbsent(clean.lowercase(), clean)
             }
         }
@@ -101,6 +110,14 @@ data class MusicTrack(
             return false
         }
         return effectiveTags().any { it.equals(target, ignoreCase = true) }
+    }
+
+    private fun matchesTrackTitle(value: String): Boolean {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            return false
+        }
+        return value.trim().equals(cleanTitle, ignoreCase = true)
     }
 
     private fun isMeaningfulMetaTag(value: String): Boolean {
@@ -194,6 +211,7 @@ data class MusicPlaybackState(
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val playbackMode: PlaybackMode = PlaybackMode.REPEAT_ALL,
     val shuffleEnabled: Boolean = false,
-    val repeatMode: RepeatMode = RepeatMode.OFF
+    val repeatMode: RepeatMode = RepeatMode.ALL
 )

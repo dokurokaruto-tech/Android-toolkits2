@@ -18,8 +18,8 @@ sealed class MusicWallpaperHit {
     data object PlayPause : MusicWallpaperHit()
     data object Previous : MusicWallpaperHit()
     data object Next : MusicWallpaperHit()
-    data object Repeat : MusicWallpaperHit()
-    data object Shuffle : MusicWallpaperHit()
+    data object CyclePlayMode : MusicWallpaperHit()
+    data object OpenQueue : MusicWallpaperHit()
     data object OpenColorPicker : MusicWallpaperHit()
     data class Seek(val fraction: Float) : MusicWallpaperHit()
 }
@@ -71,11 +71,11 @@ internal class MusicWallpaperRenderer {
     private val artRect = RectF()
     private val paletteRect = RectF()
     private val seekBarRect = RectF()
-    private val repeatRect = RectF()
+    private val modeRect = RectF()
     private val prevRect = RectF()
     private val playPauseRect = RectF()
     private val nextRect = RectF()
-    private val shuffleRect = RectF()
+    private val queueRect = RectF()
 
     fun draw(
         canvas: Canvas,
@@ -137,11 +137,11 @@ internal class MusicWallpaperRenderer {
         if (containsWithSlop(nextRect, x, y)) {
             return MusicWallpaperHit.Next
         }
-        if (containsWithSlop(repeatRect, x, y)) {
-            return MusicWallpaperHit.Repeat
+        if (containsWithSlop(modeRect, x, y)) {
+            return MusicWallpaperHit.CyclePlayMode
         }
-        if (containsWithSlop(shuffleRect, x, y)) {
-            return MusicWallpaperHit.Shuffle
+        if (containsWithSlop(queueRect, x, y)) {
+            return MusicWallpaperHit.OpenQueue
         }
         if (!seekBarRect.isEmpty &&
             x >= seekBarRect.left &&
@@ -312,28 +312,46 @@ internal class MusicWallpaperRenderer {
         val span = ((panelWidth - btnSize * 0.4f) / 4f).coerceAtLeast(btnSize * 0.85f)
         val startX = panelCenterX - span * 2f
 
-        repeatRect.set(startX - half, controlsY - half, startX + half, controlsY + half)
+        modeRect.set(startX - half, controlsY - half, startX + half, controlsY + half)
         prevRect.set(startX + span - half, controlsY - half, startX + span + half, controlsY + half)
         playPauseRect.set(panelCenterX - half * 1.15f, controlsY - half * 1.15f, panelCenterX + half * 1.15f, controlsY + half * 1.15f)
         nextRect.set(startX + span * 3f - half, controlsY - half, startX + span * 3f + half, controlsY + half)
-        shuffleRect.set(startX + span * 4f - half, controlsY - half, startX + span * 4f + half, controlsY + half)
+        queueRect.set(startX + span * 4f - half, controlsY - half, startX + span * 4f + half, controlsY + half)
 
         val fg = theme.foregroundArgb
         val strokeW = (unit * 0.0065f).coerceAtLeast(3f)
 
-        if (state.repeatMode != RepeatMode.OFF) {
-            pillBgPaint.color = withAlpha(fg, 46)
-            canvas.drawCircle(repeatRect.centerX(), repeatRect.centerY(), half * 0.78f, pillBgPaint)
+        // 左ボタン: 統合再生モード (リスト繰り返し / 1曲無限リピート / シャッフル)
+        pillBgPaint.color = withAlpha(fg, 46)
+        canvas.drawCircle(modeRect.centerX(), modeRect.centerY(), half * 0.78f, pillBgPaint)
+        when (state.playbackMode) {
+            PlaybackMode.REPEAT_ALL -> drawRepeatIcon(
+                canvas,
+                modeRect.centerX(),
+                modeRect.centerY(),
+                half * 0.44f,
+                fg,
+                strokeW,
+                isOne = false
+            )
+            PlaybackMode.REPEAT_ONE -> drawRepeatIcon(
+                canvas,
+                modeRect.centerX(),
+                modeRect.centerY(),
+                half * 0.44f,
+                fg,
+                strokeW,
+                isOne = true
+            )
+            PlaybackMode.SHUFFLE -> drawShuffleIcon(
+                canvas,
+                modeRect.centerX(),
+                modeRect.centerY(),
+                half * 0.42f,
+                fg,
+                strokeW
+            )
         }
-        drawRepeatIcon(
-            canvas,
-            repeatRect.centerX(),
-            repeatRect.centerY(),
-            half * 0.44f,
-            if (state.repeatMode == RepeatMode.OFF) theme.mutedForegroundArgb else fg,
-            strokeW,
-            state.repeatMode == RepeatMode.ONE
-        )
 
         drawDoubleChevron(canvas, prevRect.centerX(), prevRect.centerY(), half * 0.48f, fg, strokeW, isNext = false)
 
@@ -345,13 +363,8 @@ internal class MusicWallpaperRenderer {
 
         drawDoubleChevron(canvas, nextRect.centerX(), nextRect.centerY(), half * 0.48f, fg, strokeW, isNext = true)
 
-        if (state.shuffleEnabled) {
-            pillBgPaint.color = fg
-            canvas.drawCircle(shuffleRect.centerX(), shuffleRect.centerY(), half * 0.72f, pillBgPaint)
-            drawShuffleIcon(canvas, shuffleRect.centerX(), shuffleRect.centerY(), half * 0.40f, theme.backgroundArgb, strokeW)
-        } else {
-            drawShuffleIcon(canvas, shuffleRect.centerX(), shuffleRect.centerY(), half * 0.40f, theme.mutedForegroundArgb, strokeW)
-        }
+        // 右ボタン: 再生リスト (Queue) アイコン
+        drawQueueIcon(canvas, queueRect.centerX(), queueRect.centerY(), half * 0.44f, fg, strokeW)
     }
 
     private fun drawPlayTriangle(canvas: Canvas, cx: Float, cy: Float, s: Float, color: Int) {
@@ -449,6 +462,32 @@ internal class MusicWallpaperRenderer {
         }
         canvas.drawPath(p1, iconStrokePaint)
         canvas.drawPath(p2, iconStrokePaint)
+    }
+
+    private fun drawQueueIcon(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        s: Float,
+        color: Int,
+        strokeW: Float
+    ) {
+        iconStrokePaint.color = color
+        iconStrokePaint.strokeWidth = strokeW * 0.9f
+        val left = cx - s * 0.9f
+        val right = cx + s * 0.9f
+        canvas.drawLine(left, cy - s * 0.62f, right, cy - s * 0.62f, iconStrokePaint)
+        canvas.drawLine(left, cy, right, cy, iconStrokePaint)
+        canvas.drawLine(left, cy + s * 0.62f, cx + s * 0.15f, cy + s * 0.62f, iconStrokePaint)
+
+        iconFillPaint.color = color
+        val tri = Path().apply {
+            moveTo(cx + s * 0.42f, cy + s * 0.30f)
+            lineTo(cx + s * 0.96f, cy + s * 0.62f)
+            lineTo(cx + s * 0.42f, cy + s * 0.94f)
+            close()
+        }
+        canvas.drawPath(tri, iconFillPaint)
     }
 
     private fun drawPaletteIcon(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {

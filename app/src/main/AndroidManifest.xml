@@ -150,6 +150,12 @@
             android:exported="false" />
 
         <activity
+            android:name=".MusicQueueSheetActivity"
+            android:theme="@style/Theme.TransparentOverlay"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
+        <activity
             android:name=".MusicWallpaperDesignerActivity"
             android:theme="@style/Theme.Kennys_dokidoki_wallpaper"
             android:exported="false" />

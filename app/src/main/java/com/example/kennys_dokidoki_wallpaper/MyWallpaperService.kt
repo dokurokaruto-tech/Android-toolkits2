@@ -1641,12 +1641,14 @@ class MyWallpaperService : WallpaperService() {
                     MusicPlayerController.next(applicationContext)
                     true
                 }
-                MusicWallpaperHit.Repeat -> {
-                    MusicPlayerController.cycleRepeat()
+                MusicWallpaperHit.CyclePlayMode -> {
+                    MusicPlayerController.cyclePlayMode()
                     true
                 }
-                MusicWallpaperHit.Shuffle -> {
-                    MusicPlayerController.toggleShuffle()
+                MusicWallpaperHit.OpenQueue -> {
+                    runCatching {
+                        startActivity(MusicQueueSheetActivity.createIntent(applicationContext))
+                    }
                     true
                 }
                 is MusicWallpaperHit.Seek -> {
