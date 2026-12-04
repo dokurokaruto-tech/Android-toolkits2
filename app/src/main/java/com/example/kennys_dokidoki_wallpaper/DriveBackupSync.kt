@@ -53,7 +53,9 @@ data class VaultStatusSummary(
     val syncedThumbs: Int,
     val totalDiaryEntries: Int,
     val totalDiaryPhotos: Int,
-    val syncedDiaryPhotos: Int
+    val syncedDiaryPhotos: Int,
+    val missingImages: Int = 0,
+    val missingThumbs: Int = 0
 )
 
 data class VaultFullBackupReport(
@@ -193,22 +195,35 @@ internal object DriveBackupSync {
         val diaryDates = DiaryStore.savedDates(app)
         val diaryPhotoNames = collectDiaryPhotoNames(app, diaryDates)
 
-        val syncedImages = imageUris.count { manifest.containsKey(it) }
-        val syncedThumbs = thumbUris.count { manifest.containsKey(it) }
-        val syncedDiaryPhotos = diaryPhotoNames.count { manifest.containsKey("$DIARY_IMG_PREFIX$it") }
+        val imageCounts = VaultPendingPolicy.classifyMediaUris(
+            uris = imageUris,
+            syncedKeys = manifest.keys,
+            isReadableLocal = { canOpenUri(app, Uri.parse(it)) }
+        )
+        val thumbCounts = VaultPendingPolicy.classifyMediaUris(
+            uris = thumbUris,
+            syncedKeys = manifest.keys,
+            isReadableLocal = { canOpenUri(app, Uri.parse(it)) }
+        )
+        val existingDiaryPhotos = diaryPhotoNames.filter {
+            manifest.containsKey("$DIARY_IMG_PREFIX$it") || DiaryStore.hasImage(app, it)
+        }
+        val syncedDiaryPhotos = existingDiaryPhotos.count { manifest.containsKey("$DIARY_IMG_PREFIX$it") }
 
         return VaultStatusSummary(
             configured = url.isNotBlank() && token.isNotBlank(),
             autoEnabled = isAutoBackupEnabled(app),
             backgroundSyncRunning = mediaWorkerJob?.isActive == true,
             lastSyncedAtMs = lastSyncedAtMs(app),
-            totalImages = imageUris.size,
-            syncedImages = syncedImages,
-            totalThumbs = thumbUris.size,
-            syncedThumbs = syncedThumbs,
+            totalImages = imageCounts.uploadableTotal,
+            syncedImages = imageCounts.syncedCount,
+            totalThumbs = thumbCounts.uploadableTotal,
+            syncedThumbs = thumbCounts.syncedCount,
             totalDiaryEntries = diaryDates.size,
-            totalDiaryPhotos = diaryPhotoNames.size,
-            syncedDiaryPhotos = syncedDiaryPhotos
+            totalDiaryPhotos = existingDiaryPhotos.size,
+            syncedDiaryPhotos = syncedDiaryPhotos,
+            missingImages = imageCounts.missingOrUnreadableCount,
+            missingThumbs = thumbCounts.missingOrUnreadableCount
         )
     }
 
@@ -301,10 +316,11 @@ internal object DriveBackupSync {
             val remoteImages = ConcurrentHashMap(listRemoteMedia(url, token, directSession, VaultMediaCategory.IMAGES))
 
             val pendingDiary = collectDiaryPhotoNames(app, DiaryStore.savedDates(app))
-                .filterNot { manifest.containsKey("$DIARY_IMG_PREFIX$it") }
-            val pendingThumbs = collectThumbUris().filterNot { manifest.containsKey(it) }
+                .filter { !manifest.containsKey("$DIARY_IMG_PREFIX$it") && DiaryStore.hasImage(app, it) }
+            val pendingThumbs = collectThumbUris()
+                .filter { !manifest.containsKey(it) && canOpenUri(app, Uri.parse(it)) }
             val pendingImages = DataManager.allImages.map { it.uri.toString() }.distinct()
-                .filterNot { manifest.containsKey(it) }
+                .filter { !manifest.containsKey(it) && canOpenUri(app, Uri.parse(it)) }
 
             val alreadyInManifest = (
                 collectDiaryPhotoNames(app, DiaryStore.savedDates(app)).size - pendingDiary.size +

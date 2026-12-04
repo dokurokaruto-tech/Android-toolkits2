@@ -117,10 +117,12 @@ internal class DriveVaultDialog(
             "未実行"
         }
         val bgText = if (summary.backgroundSyncRunning) "（バックグラウンド画像同期中...）" else ""
+        val missingImgNote = if (summary.missingImages > 0) "（端末に実体なし: ${summary.missingImages} 枚）" else ""
+        val missingThumbNote = if (summary.missingThumbs > 0) "（実体なし: ${summary.missingThumbs} 枚）" else ""
         tvStats.text = buildString {
             appendLine("最終バックアップ: $lastText $bgText".trim())
-            appendLine("クラウド退避済みイラスト: ${summary.syncedImages} / ${summary.totalImages} 枚")
-            appendLine("クラウド退避済みサムネ: ${summary.syncedThumbs} / ${summary.totalThumbs} 枚")
+            appendLine("クラウド退避済みイラスト: ${summary.syncedImages} / ${summary.totalImages} 枚$missingImgNote")
+            appendLine("クラウド退避済みサムネ: ${summary.syncedThumbs} / ${summary.totalThumbs} 枚$missingThumbNote")
             append("日記: ${summary.totalDiaryEntries} 日分（写真退避: ${summary.syncedDiaryPhotos} / ${summary.totalDiaryPhotos} 枚）")
         }
         cbAutoSync.isChecked = summary.autoEnabled
@@ -241,50 +243,58 @@ internal class DriveVaultDialog(
             if (!DriveBackupSync.consumeStartupPromptTicket()) {
                 return
             }
-            val summary = DriveBackupSync.getStatusSummary(context)
-            if (!summary.configured || summary.backgroundSyncRunning) {
-                return
-            }
-            val pendingTotal = DriveBackupSync.pendingUploadCount(summary)
-            if (pendingTotal <= 0) {
-                return
-            }
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                val summary = DriveBackupSync.getStatusSummary(context)
+                if (!summary.configured || summary.backgroundSyncRunning) {
+                    return@launch
+                }
+                val pendingTotal = DriveBackupSync.pendingUploadCount(summary)
+                if (pendingTotal <= 0) {
+                    return@launch
+                }
 
-            val pendingImages = (summary.totalImages - summary.syncedImages).coerceAtLeast(0)
-            val pendingThumbs = (summary.totalThumbs - summary.syncedThumbs).coerceAtLeast(0)
-            val pendingDiary = (summary.totalDiaryPhotos - summary.syncedDiaryPhotos).coerceAtLeast(0)
+                val pendingImages = (summary.totalImages - summary.syncedImages).coerceAtLeast(0)
+                val pendingThumbs = (summary.totalThumbs - summary.syncedThumbs).coerceAtLeast(0)
+                val pendingDiary = (summary.totalDiaryPhotos - summary.syncedDiaryPhotos).coerceAtLeast(0)
 
-            val msg = buildString {
-                appendLine("Google Drive (My digital record/user data) にまだアップロードされていないデータがあります。")
-                appendLine()
-                if (pendingImages > 0) {
-                    appendLine("・未アップロードのイラスト: $pendingImages 枚")
+                val msg = buildString {
+                    appendLine("Google Drive (My digital record/user data) にまだアップロードされていないデータがあります。")
+                    appendLine()
+                    if (pendingImages > 0) {
+                        appendLine("・未アップロードのイラスト: $pendingImages 枚")
+                    }
+                    if (pendingThumbs > 0) {
+                        appendLine("・未アップロードのサムネイル: $pendingThumbs 枚")
+                    }
+                    if (pendingDiary > 0) {
+                        appendLine("・未アップロードの日記写真: $pendingDiary 枚")
+                    }
+                    append("\nアップロードを開始しますか？")
                 }
-                if (pendingThumbs > 0) {
-                    appendLine("・未アップロードのサムネイル: $pendingThumbs 枚")
+
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    val activity = context as? android.app.Activity
+                    if (activity != null && (activity.isFinishing || activity.isDestroyed)) {
+                        return@withContext
+                    }
+                    MaterialAlertDialogBuilder(context)
+                        .setTitle("☁️ Google Drive 未同期データがあります")
+                        .setMessage(msg)
+                        .setPositiveButton("画面を見て開始") { _, _ ->
+                            DriveVaultDialog(context, VaultLaunchMode.AUTO_START_BACKUP, onRestored).show()
+                        }
+                        .setNeutralButton("裏で開始") { _, _ ->
+                            DriveBackupSync.startBackgroundMediaSyncNow(context)
+                            Toast.makeText(
+                                context,
+                                "バックグラウンドで Google Drive へアップロードを開始しました",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        .setNegativeButton("あとで", null)
+                        .show()
                 }
-                if (pendingDiary > 0) {
-                    appendLine("・未アップロードの日記写真: $pendingDiary 枚")
-                }
-                append("\nアップロードを開始しますか？")
             }
-
-            MaterialAlertDialogBuilder(context)
-                .setTitle("☁️ Google Drive 未同期データがあります")
-                .setMessage(msg)
-                .setPositiveButton("画面を見て開始") { _, _ ->
-                    DriveVaultDialog(context, VaultLaunchMode.AUTO_START_BACKUP, onRestored).show()
-                }
-                .setNeutralButton("裏で開始") { _, _ ->
-                    DriveBackupSync.startBackgroundMediaSyncNow(context)
-                    Toast.makeText(
-                        context,
-                        "バックグラウンドで Google Drive へアップロードを開始しました",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                .setNegativeButton("あとで", null)
-                .show()
         }
     }
 }
