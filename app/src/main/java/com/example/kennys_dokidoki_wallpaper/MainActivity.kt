@@ -510,6 +510,21 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         }
     }
 
+    private val pickRelinkFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) {
+            return@registerForActivityResult
+        }
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        runRelinkFromTree(uri)
+    }
+
     private val pickDbJsonLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
@@ -3301,6 +3316,14 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             })
 
             // バックアップ関連 of 項目
+            addView(createSettingsRow("🔗 画像の再紐づけ（サムネイル修復）", "Download や SDカードのフォルダを選択して、参照切れ画像を一括で再紐づけ＋迷子タグ復旧します。") {
+                showImageRelinkDialog()
+            })
+
+            addView(createSettingsRow("☁️ Google Drive バックアップ（保存・復元・自動同期）", "GAS 経由で全データを Google Drive へ保存・復元し、再インストール時の消失を防ぎます。") {
+                showDriveBackupMenuDialog()
+            })
+
             val autoBackups = BackupManager.getAutoBackupList(this@MainActivity)
             addView(createSettingsRow("🔄 自動バックアップから復元 (タイムトラベル)", "自動保存された履歴 (${autoBackups.size}件) から過去のデータを復元します。") {
                 showAutoRestoreDialog()
@@ -3341,6 +3364,142 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         }
         findViewById<android.widget.FrameLayout>(R.id.nav_host_content).addView(settingsLayout)
         settingsLayout.visibility = View.GONE
+    }
+
+    private fun showImageRelinkDialog() {
+        val options = arrayOf(
+            "フォルダを選んで再紐づけ（Download / SDカード等）",
+            "端末メディア（MediaStore）から自動再紐づけ"
+        )
+        AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
+            .setTitle("画像の再紐づけ（サムネイル修復）")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    pickRelinkFolderLauncher.launch(null)
+                } else {
+                    runRelinkFromMediaStore()
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun runRelinkFromTree(treeUri: Uri) {
+        Toast.makeText(this, "フォルダ内をスキャンして再紐づけ中...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val report = ImageRelinkManager.relinkFromTree(this@MainActivity, treeUri)
+            showRelinkReport(report)
+        }
+    }
+
+    private fun runRelinkFromMediaStore() {
+        Toast.makeText(this, "端末メディアから再紐づけ中...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val report = ImageRelinkManager.relinkFromMediaStore(this@MainActivity)
+            showRelinkReport(report)
+        }
+    }
+
+    private fun showRelinkReport(report: ImageRelinkReport) {
+        refreshAllUI()
+        val msg = buildString {
+            appendLine("スキャンしたファイル: ${report.scannedFiles} 件")
+            appendLine("今回再紐づけ成功: ${report.relinked} 件")
+            appendLine("すでに有効: ${report.alreadyValid} 件")
+            if (report.croppedCleared > 0) {
+                appendLine("無効クロップ参照を修復: ${report.croppedCleared} 件")
+            }
+            appendLine("残り未紐づけ: ${report.stillBroken} 件")
+            if (report.rescuedTags > 0) {
+                appendLine("迷子タグ救出: ${report.rescuedTags} 個")
+            }
+        }.trim()
+
+        val builder = AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
+            .setTitle("再紐づけ結果")
+            .setMessage(msg)
+            .setPositiveButton("閉じる", null)
+        if (report.stillBroken > 0) {
+            builder.setNeutralButton("別のフォルダも選ぶ") { _, _ ->
+                pickRelinkFolderLauncher.launch(null)
+            }
+        }
+        builder.show()
+    }
+
+    private fun showDriveBackupMenuDialog() {
+        val autoOn = DriveBackupSync.isAutoBackupEnabled(this)
+        val lastMs = DriveBackupSync.lastSyncedAtMs(this)
+        val lastText = if (lastMs > 0L) {
+            java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(lastMs))
+        } else {
+            "未実行"
+        }
+        val options = arrayOf(
+            "今すぐ Google Drive にバックアップ（最終: $lastText）",
+            "Google Drive から最新バックアップを復元",
+            "自動 Google Drive バックアップ: ${if (autoOn) "ON → OFFにする" else "OFF → ONにする"}",
+            "Google Drive 連携設定 (GAS URL / トークン)"
+        )
+        AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
+            .setTitle("Google Drive バックアップ")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> runDriveBackupNow()
+                    1 -> confirmDriveRestore()
+                    2 -> toggleDriveAutoBackup()
+                    3 -> MusicTrackEditDialog.showDriveConfigDialog(this)
+                }
+            }
+            .setNegativeButton("閉じる", null)
+            .show()
+    }
+
+    private fun runDriveBackupNow() {
+        Toast.makeText(this, "Google Drive へバックアップ中...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            try {
+                val savedName = DriveBackupSync.backupNow(this@MainActivity)
+                Toast.makeText(this@MainActivity, "Drive に保存しました: $savedName", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, e.message ?: "Drive バックアップに失敗しました", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun confirmDriveRestore() {
+        AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
+            .setTitle("Google Drive から復元")
+            .setMessage("Google Drive の最新バックアップで現在のタグ・画像・プロンプト・プリセットを上書き復元しますか？")
+            .setPositiveButton("復元する") { _, _ ->
+                Toast.makeText(this, "Google Drive から復元中...", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    try {
+                        val ok = DriveBackupSync.restoreLatest(this@MainActivity)
+                        if (ok) {
+                            refreshAllUI()
+                            Toast.makeText(this@MainActivity, "Google Drive から復元しました", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "復元に失敗しました", Toast.LENGTH_LONG).show()
+                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(this@MainActivity, e.message ?: "復元に失敗しました", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun toggleDriveAutoBackup() {
+        val next = if (DriveBackupSync.isAutoBackupEnabled(this)) {
+            DriveAutoBackupMode.DISABLED
+        } else {
+            DriveAutoBackupMode.ENABLED
+        }
+        DriveBackupSync.setAutoBackupMode(this, next)
+        val label = if (next == DriveAutoBackupMode.ENABLED) "ON" else "OFF"
+        Toast.makeText(this, "自動 Google Drive バックアップを $label にしました", Toast.LENGTH_SHORT).show()
     }
 
     private fun showAutoRestoreDialog() {

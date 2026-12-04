@@ -480,6 +480,7 @@ object BackupManager {
                             files[i].delete()
                         }
                     }
+                    DriveBackupSync.scheduleAutoBackupIfEnabled(context)
                     file
                 } else {
                     file.delete()

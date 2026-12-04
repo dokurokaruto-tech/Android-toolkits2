@@ -158,6 +158,56 @@ object GoogleDriveClient {
         json.optString("name").ifBlank { fileName }
     }
 
+    suspend fun uploadBackupJson(
+        webAppUrl: String,
+        token: String,
+        backupJson: String
+    ): String = withContext(Dispatchers.IO) {
+        val urlStr = webAppUrl.trim()
+        if (!urlStr.startsWith("https://")) {
+            throw IOException("GAS Web App の URL は https:// で始まる必要があります。")
+        }
+        val payload = JSONObject().apply {
+            put("action", "backup_save")
+            put("token", token.trim())
+            put("backupJson", backupJson)
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val responseText = postGasJson(urlStr, payload)
+        val json = runCatching { JSONObject(responseText) }.getOrNull()
+            ?: throw IOException("GAS からの応答が不正です。")
+        if (!json.optBoolean("ok", false)) {
+            throw IOException(json.optString("error").ifBlank { "Google Drive バックアップに失敗しました。" })
+        }
+        json.optString("fileName").ifBlank { "backup_latest.json" }
+    }
+
+    suspend fun downloadBackupJson(
+        webAppUrl: String,
+        token: String
+    ): String = withContext(Dispatchers.IO) {
+        val urlStr = webAppUrl.trim()
+        if (!urlStr.startsWith("https://")) {
+            throw IOException("GAS Web App の URL は https:// で始まる必要があります。")
+        }
+        val payload = JSONObject().apply {
+            put("action", "backup_load")
+            put("token", token.trim())
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val responseText = postGasJson(urlStr, payload)
+        val json = runCatching { JSONObject(responseText) }.getOrNull()
+            ?: throw IOException("GAS からの応答が不正です。")
+        if (!json.optBoolean("ok", false)) {
+            throw IOException(json.optString("error").ifBlank { "Google Drive からの取得に失敗しました。" })
+        }
+        val backupJson = json.optString("backupJson")
+        if (backupJson.isBlank()) {
+            throw IOException("取得したバックアップデータが空です。")
+        }
+        backupJson
+    }
+
     // GAS Web App は POST 実行後に 302 で結果 URL を返すため、リダイレクト先を GET で取得する。
     private fun postGasJson(webAppUrl: String, body: ByteArray): String {
         val conn = (URL(webAppUrl).openConnection() as HttpURLConnection).apply {

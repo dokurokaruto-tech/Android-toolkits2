@@ -578,7 +578,8 @@ object TagManager {
         val existingTags = allTags.toSet()
         val tagsOnImages = DataManager.allImages.flatMap { it.tags }.toSet()
         val tagsOnCards = PromptCardManager.promptCards.flatMap { it.appliedTags }.toSet()
-        val allOrphanTags = (tagsOnImages + tagsOnCards) - existingTags
+        val tagsOnSets = DataManager.imageSetList.flatMap { it.targetTags }.toSet()
+        val allOrphanTags = (tagsOnImages + tagsOnCards + tagsOnSets) - existingTags
         
         if (allOrphanTags.isEmpty()) return 0
         
