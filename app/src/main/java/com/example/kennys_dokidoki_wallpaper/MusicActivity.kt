@@ -367,10 +367,8 @@ class MusicActivity : AppCompatActivity() {
                 cardDetailArt.visibility = View.GONE
                 tvDetailTitle.text = getString(R.string.music_local_songs)
                 tvDetailSubtitle.text = "${snap.tracks.size}曲"
-                btnDetailAction.visibility = View.VISIBLE
+                btnDetailAction.visibility = View.GONE
                 btnDetailKebab.visibility = View.GONE
-                btnDetailAction.text = "+ Import"
-                btnDetailAction.setOnClickListener { openDriveDialog(null) }
                 detailPlayButtons.visibility = if (snap.tracks.isEmpty()) View.GONE else View.VISIBLE
                 showTrackDetailList(snap.tracks, currentId, "Google Drive または端末から曲を取り込んでください。")
             }

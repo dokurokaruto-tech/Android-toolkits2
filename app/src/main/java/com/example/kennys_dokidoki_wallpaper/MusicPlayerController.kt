@@ -32,11 +32,18 @@ object MusicPlayerController {
 
     private const val PROGRESS_POLL_MS = 400L
     private const val RESTART_THRESHOLD_MS = 3_000L
+    private const val MAX_HISTORY_SIZE = 200
+
+    private enum class HistoryMode {
+        RECORD,
+        SKIP
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(MusicPlaybackState())
     val state: StateFlow<MusicPlaybackState> = _state.asStateFlow()
 
+    private val playHistory = ArrayDeque<Int>()
     private var player: MediaPlayer? = null
     private var tickerJob: Job? = null
     private var appContext: Context? = null
@@ -74,12 +81,13 @@ object MusicPlayerController {
             tracks.toList()
         }
         val index = if (startShuffled) 0 else clamped
+        playHistory.clear()
         _state.value = _state.value.copy(
             queue = queue,
             queueIndex = index,
             shuffleEnabled = startShuffled
         )
-        startTrackAt(index)
+        startTrackAt(index, HistoryMode.SKIP)
     }
 
     fun togglePlayPause(context: Context) {
@@ -88,7 +96,7 @@ object MusicPlayerController {
         if (current == null) {
             val idx = _state.value.queueIndex
             if (idx in _state.value.queue.indices) {
-                startTrackAt(idx)
+                startTrackAt(idx, HistoryMode.SKIP)
             }
             return
         }
@@ -128,6 +136,13 @@ object MusicPlayerController {
             seekTo(0L)
             return
         }
+        while (playHistory.isNotEmpty()) {
+            val historyIndex = playHistory.removeLast()
+            if (historyIndex in currentState.queue.indices && historyIndex != currentState.queueIndex) {
+                startTrackAt(historyIndex, HistoryMode.SKIP)
+                return
+            }
+        }
         val prevIndex = if (currentState.queueIndex > 0) {
             currentState.queueIndex - 1
         } else if (currentState.repeatMode == RepeatMode.ALL) {
@@ -135,7 +150,7 @@ object MusicPlayerController {
         } else {
             0
         }
-        startTrackAt(prevIndex)
+        startTrackAt(prevIndex, HistoryMode.SKIP)
     }
 
     fun toggleShuffle() {
@@ -177,16 +192,27 @@ object MusicPlayerController {
         stopTicker()
         releasePlayer()
         abandonAudioFocus()
+        playHistory.clear()
         _state.value = MusicPlaybackState(
             shuffleEnabled = _state.value.shuffleEnabled,
             repeatMode = _state.value.repeatMode
         )
     }
 
-    private fun startTrackAt(index: Int) {
+    private fun startTrackAt(index: Int, historyMode: HistoryMode) {
         val queue = _state.value.queue
         if (index !in queue.indices) {
             return
+        }
+        val previousIndex = _state.value.queueIndex
+        if (historyMode == HistoryMode.RECORD &&
+            previousIndex in queue.indices &&
+            previousIndex != index
+        ) {
+            playHistory.addLast(previousIndex)
+            if (playHistory.size > MAX_HISTORY_SIZE) {
+                playHistory.removeFirst()
+            }
         }
         val track = queue[index]
         val file = File(track.localPath)
@@ -246,7 +272,7 @@ object MusicPlayerController {
             return
         }
         if (fromCompletion && currentState.repeatMode == RepeatMode.ONE) {
-            startTrackAt(currentState.queueIndex)
+            startTrackAt(currentState.queueIndex, HistoryMode.SKIP)
             return
         }
         val nextIndex = when {
@@ -259,7 +285,7 @@ object MusicPlayerController {
             else -> -1
         }
         if (nextIndex >= 0) {
-            startTrackAt(nextIndex)
+            startTrackAt(nextIndex, HistoryMode.RECORD)
         } else {
             pauseInternal()
             _state.value = _state.value.copy(positionMs = 0L)

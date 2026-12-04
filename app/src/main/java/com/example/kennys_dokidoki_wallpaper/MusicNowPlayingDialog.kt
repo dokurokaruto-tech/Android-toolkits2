@@ -64,9 +64,6 @@ internal class MusicNowPlayingDialog(
         }
 
         val btnDismiss = view.findViewById<ImageButton>(R.id.btn_now_dismiss)
-        val tvQueuePos = view.findViewById<TextView>(R.id.tv_now_queue_pos)
-        val btnDesigner = view.findViewById<ImageButton>(R.id.btn_now_designer)
-        val btnBgColor = view.findViewById<ImageButton>(R.id.btn_now_bg_color)
         val btnAddPlaylist = view.findViewById<ImageButton>(R.id.btn_now_add_playlist)
         val ivPlaceholder = view.findViewById<ImageView>(R.id.iv_now_placeholder)
         val ivArt = view.findViewById<ImageView>(R.id.iv_now_art)
@@ -84,13 +81,6 @@ internal class MusicNowPlayingDialog(
         val btnRepeat = view.findViewById<ImageButton>(R.id.btn_now_repeat)
 
         btnDismiss.setOnClickListener { dlg.dismiss() }
-        btnDesigner.setOnClickListener {
-            context.startActivity(MusicWallpaperDesignerActivity.createIntent(context))
-        }
-        btnBgColor.setOnClickListener {
-            val currentTrack = MusicPlayerController.state.value.currentTrack ?: return@setOnClickListener
-            context.startActivity(MusicBgColorPickerActivity.createIntent(context, currentTrack.id))
-        }
         btnAddPlaylist.setOnClickListener {
             MusicPlayerController.state.value.currentTrack?.let(onAddToPlaylist)
         }
@@ -131,11 +121,6 @@ internal class MusicNowPlayingDialog(
                 }
                 tvTitle.text = track.title
                 tvArtist.text = track.artist
-                tvQueuePos.text = if (st.queue.isNotEmpty() && st.queueIndex >= 0) {
-                    "${st.queueIndex + 1} / ${st.queue.size}"
-                } else {
-                    ""
-                }
 
                 if (lastArtPath != track.artPath) {
                     lastArtPath = track.artPath
@@ -154,12 +139,9 @@ internal class MusicNowPlayingDialog(
                     root.setBackgroundColor(theme.backgroundArgb)
                     tvTitle.setTextColor(theme.foregroundArgb)
                     tvArtist.setTextColor(theme.mutedForegroundArgb)
-                    tvQueuePos.setTextColor(theme.mutedForegroundArgb)
                     tvElapsed.setTextColor(theme.mutedForegroundArgb)
                     tvDuration.setTextColor(theme.mutedForegroundArgb)
                     btnDismiss.setColorFilter(theme.foregroundArgb)
-                    btnDesigner.setColorFilter(theme.foregroundArgb)
-                    btnBgColor.setColorFilter(theme.foregroundArgb)
                     btnAddPlaylist.setColorFilter(theme.foregroundArgb)
                     btnPrev.setColorFilter(theme.foregroundArgb)
                     btnNext.setColorFilter(theme.foregroundArgb)

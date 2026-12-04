@@ -29,34 +29,10 @@
             app:tint="@color/music_text_primary"
             tools:ignore="HardcodedText" />
 
-        <TextView
-            android:id="@+id/tv_now_queue_pos"
+        <View
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:textColor="@color/music_text_secondary"
-            android:textSize="13sp" />
-
-        <ImageButton
-            android:id="@+id/btn_now_designer"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="壁紙プレイヤーをデザイン"
-            android:src="@android:drawable/ic_menu_preferences"
-            app:tint="@color/music_text_primary"
-            tools:ignore="HardcodedText" />
-
-        <ImageButton
-            android:id="@+id/btn_now_bg_color"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="背景色を設定"
-            android:src="@android:drawable/ic_menu_edit"
-            app:tint="@color/music_text_primary"
-            tools:ignore="HardcodedText" />
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
         <ImageButton
             android:id="@+id/btn_now_add_playlist"
