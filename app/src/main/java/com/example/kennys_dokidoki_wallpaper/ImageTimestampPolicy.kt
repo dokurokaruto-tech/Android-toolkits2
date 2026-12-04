@@ -60,15 +60,40 @@ object ImageTimestampPolicy {
         return null
     }
 
+    fun queryDisplayName(context: Context, uri: Uri): String? {
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme == "file") {
+            return uri.path?.let(::File)?.name
+        }
+        if (scheme != "content") {
+            return null
+        }
+        return runCatching {
+            val cols = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME)
+            context.contentResolver.query(uri, cols, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    return@use null
+                }
+                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf(String::isNotEmpty) else null
+            }
+        }.getOrNull() ?: runCatching { DocumentFile.fromSingleUri(context, uri)?.name }.getOrNull()
+    }
+
     /**
-     * ファイル名または埋め込み/MediaStore の撮影日時 (DATE_TAKEN) から信頼できる作成日時のみを取得する。
-     * 作成日時が存在しない場合は null を返す（現在時刻や単なるコピー日時は使わない）。
+     * ファイル名（MediaStore DISPLAY_NAME 含む）または撮影日時 (DATE_TAKEN) から
+     * 信頼できる作成日時のみを取得する。作成日時が存在しない場合は null を返す。
      */
     fun findReliableCreatedAtMs(context: Context, uri: Uri, cachedMs: Long = 0L): Long? {
         if (cachedMs > 0L) {
             return cachedMs
         }
         extractTimestampMs(uri.toString())?.let { return it }
+
+        val displayName = queryDisplayName(context, uri)
+        if (!displayName.isNullOrBlank()) {
+            extractTimestampMs(displayName)?.let { return it }
+        }
 
         val scheme = uri.scheme?.lowercase().orEmpty()
         if (scheme == "content") {

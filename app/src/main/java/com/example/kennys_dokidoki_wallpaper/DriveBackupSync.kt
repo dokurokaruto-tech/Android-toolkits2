@@ -699,7 +699,10 @@ internal object DriveBackupSync {
         }
 
         val hashPrefix = sha256Bytes(bytes).take(16)
-        val origName = extractSafeName(uri)
+        val origName = ImageTimestampPolicy.queryDisplayName(app, uri)
+            ?.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
+            ?.takeLast(96)
+            ?: extractSafeName(uri)
         val reliableMs = ImageTimestampPolicy.findReliableCreatedAtMs(app, uri)
         val cloudName = ImageTimestampPolicy.toCleanTimestampName(origName, reliableMs) ?: origName
         val legacyHashName = "${hashPrefix}_$origName"

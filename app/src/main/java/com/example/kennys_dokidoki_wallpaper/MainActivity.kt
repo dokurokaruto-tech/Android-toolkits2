@@ -552,6 +552,16 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         }
     }
 
+    private val mediaRenameWriteRequestLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            runTimestampRename(RenamePromptMode.SKIP_PROMPT)
+        } else {
+            Toast.makeText(this, "リネームの変更許可がキャンセルされました。", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private val pickDbJsonLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
@@ -3458,18 +3468,40 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         }.show()
     }
 
-    private fun runTimestampRename() {
+    private enum class RenamePromptMode {
+        PROMPT_IF_NEEDED,
+        SKIP_PROMPT
+    }
+
+    private fun runTimestampRename(mode: RenamePromptMode = RenamePromptMode.PROMPT_IF_NEEDED) {
         Toast.makeText(this, "作成日時の取得とファイル名整理を実行中...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val report = ImageRelinkManager.renameDeviceImagesByTimestamp(this@MainActivity)
             refreshAllUI()
+
+            if (mode == RenamePromptMode.PROMPT_IF_NEEDED &&
+                report.needsWritePermissionUris.isNotEmpty() &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            ) {
+                val batch = report.needsWritePermissionUris.take(300)
+                val pi = android.provider.MediaStore.createWriteRequest(contentResolver, batch)
+                mediaRenameWriteRequestLauncher.launch(
+                    androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build()
+                )
+                return@launch
+            }
+
             val msg = buildString {
                 appendLine("対象画像: ${report.totalChecked} 枚")
                 appendLine("作成日時先頭へリネーム: ${report.renamedFiles} 枚")
                 appendLine("すでに日時先頭: ${report.alreadyPrefixed} 枚")
                 appendLine("作成日時を新規記録: ${report.timestampsIndexed} 枚")
-                if (report.skippedProtected > 0) {
-                    append("OS保護等でリネーム不可（日時のみ記録）: ${report.skippedProtected} 枚")
+                if (report.skippedNoTimestamp > 0) {
+                    appendLine("作成時期不明のためスキップ: ${report.skippedNoTimestamp} 枚")
+                }
+                if (report.skippedProtected > 0 || report.needsWritePermissionUris.isNotEmpty()) {
+                    val remain = report.skippedProtected + report.needsWritePermissionUris.size
+                    append("権限待ち/リネーム不可: $remain 枚")
                 }
             }.trim()
             AlertDialog.Builder(this@MainActivity, R.style.Theme_Kennys_dokidoki_wallpaper)

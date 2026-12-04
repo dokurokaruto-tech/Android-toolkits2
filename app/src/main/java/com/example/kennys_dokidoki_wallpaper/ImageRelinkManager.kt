@@ -33,7 +33,9 @@ data class TimestampRenameReport(
     val renamedFiles: Int,
     val alreadyPrefixed: Int,
     val timestampsIndexed: Int,
-    val skippedProtected: Int
+    val skippedNoTimestamp: Int,
+    val skippedProtected: Int,
+    val needsWritePermissionUris: List<Uri> = emptyList()
 )
 
 /**
@@ -141,21 +143,24 @@ internal object ImageRelinkManager {
     }
 
     /**
-     * スマホ内の登録済み画像について、名前または画像データ自体に作成日時があるファイルのみ
-     * 「YYYYMMDD_HHmmss...」形式へ統一する。作成時期が不明なファイルはすべてスキップする。
+     * スマホ内の登録済み画像について、名前（MediaStore DISPLAY_NAME 含む）または画像データ自体に
+     * 作成日時があるファイルのみ「YYYYMMDD_HHmmss...」形式へ統一する。
+     * 作成時期が不明なファイルはすべてスキップする。
      */
     suspend fun renameDeviceImagesByTimestamp(context: Context): TimestampRenameReport = withContext(Dispatchers.IO) {
         val entries = DataManager.allImages.toList()
         var renamed = 0
         var alreadyPrefixed = 0
         var timestampsIndexed = 0
+        var skippedNoTimestamp = 0
         var skippedProtected = 0
         var modified = false
+        val needsWritePermission = mutableListOf<Uri>()
 
         for (entry in entries) {
             val reliableMs = ImageTimestampPolicy.findReliableCreatedAtMs(context, entry.uri, entry.createdAtMs)
             if (reliableMs == null) {
-                skippedProtected++
+                skippedNoTimestamp++
                 continue
             }
             if (entry.createdAtMs <= 0L) {
@@ -179,7 +184,7 @@ internal object ImageRelinkManager {
                 }
                 val newName = ImageTimestampPolicy.toCleanTimestampName(file.name, reliableMs)
                 if (newName == null) {
-                    skippedProtected++
+                    skippedNoTimestamp++
                     continue
                 }
                 if (newName == file.name) {
@@ -198,19 +203,45 @@ internal object ImageRelinkManager {
             }
 
             if (scheme == "content") {
-                val doc = runCatching { DocumentFile.fromSingleUri(context, entry.uri) }.getOrNull()
-                val curName = doc?.name.orEmpty().trim()
-                if (doc == null || curName.isEmpty()) {
+                val isMediaStore = entry.uri.authority == MediaStore.AUTHORITY
+                val curName = ImageTimestampPolicy.queryDisplayName(context, entry.uri).orEmpty().trim()
+                if (curName.isEmpty()) {
                     skippedProtected++
                     continue
                 }
                 val newName = ImageTimestampPolicy.toCleanTimestampName(curName, reliableMs)
                 if (newName == null) {
-                    skippedProtected++
+                    skippedNoTimestamp++
                     continue
                 }
                 if (newName == curName) {
                     alreadyPrefixed++
+                    continue
+                }
+
+                if (isMediaStore) {
+                    try {
+                        val values = android.content.ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+                        }
+                        val updated = context.contentResolver.update(entry.uri, values, null, null)
+                        if (updated > 0) {
+                            renamed++
+                            modified = true
+                        } else {
+                            skippedProtected++
+                        }
+                    } catch (_: SecurityException) {
+                        needsWritePermission.add(entry.uri)
+                    } catch (_: Exception) {
+                        skippedProtected++
+                    }
+                    continue
+                }
+
+                val doc = runCatching { DocumentFile.fromSingleUri(context, entry.uri) }.getOrNull()
+                if (doc == null) {
+                    skippedProtected++
                     continue
                 }
                 val ok = runCatching { doc.renameTo(newName) }.getOrDefault(false)
@@ -232,7 +263,9 @@ internal object ImageRelinkManager {
             renamedFiles = renamed,
             alreadyPrefixed = alreadyPrefixed,
             timestampsIndexed = timestampsIndexed,
-            skippedProtected = skippedProtected
+            skippedNoTimestamp = skippedNoTimestamp,
+            skippedProtected = skippedProtected,
+            needsWritePermissionUris = needsWritePermission
         )
     }
 
