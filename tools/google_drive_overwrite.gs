@@ -49,6 +49,9 @@ function doPost(e) {
     if (action === "vault_download_media") {
       return handleDownloadMedia(body);
     }
+    if (action === "vault_upload_session") {
+      return handleUploadSession();
+    }
     return handleOverwriteFile(body);
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err && err.message ? err.message : err) });
@@ -258,6 +261,22 @@ function handleDownloadMedia(body) {
     fileName: target.getName(),
     mimeType: blob.getContentType(),
     contentBase64: Utilities.base64Encode(blob.getBytes())
+  });
+}
+
+function handleUploadSession() {
+  const imagesDir = getOrCreateMediaFolder("images");
+  const thumbsDir = getOrCreateMediaFolder("thumbnails");
+  const diaryDir = getOrCreateMediaFolder("diary");
+  return jsonResponse({
+    ok: true,
+    accessToken: ScriptApp.getOAuthToken(),
+    expiresInSec: 3000,
+    folders: {
+      images: imagesDir.getId(),
+      thumbnails: thumbsDir.getId(),
+      diary: diaryDir.getId()
+    }
   });
 }
 

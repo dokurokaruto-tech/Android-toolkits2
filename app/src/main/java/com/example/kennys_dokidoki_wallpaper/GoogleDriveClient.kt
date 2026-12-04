@@ -17,6 +17,14 @@ enum class VaultMediaCategory(val wireName: String) {
     DIARY("diary")
 }
 
+data class DriveDirectSession(
+    val accessToken: String,
+    val folderIds: Map<VaultMediaCategory, String>,
+    val expiresAtMs: Long
+) {
+    fun isExpired(): Boolean = System.currentTimeMillis() >= expiresAtMs
+}
+
 /**
  * Google Drive 公開リンクのフォルダ一覧取得とファイルダウンロードを担うドライバ層。
  */
@@ -287,6 +295,150 @@ object GoogleDriveClient {
             throw IOException("取得したメディアデータが空です。")
         }
         Base64.getDecoder().decode(b64)
+    }
+
+    /**
+     * GAS から Drive API v3 用の短命 OAuth トークンと各カテゴリフォルダ ID を取得する。
+     * これにより大量画像を GAS 経由せず Google Drive API へ直接・生バイナリ並列アップロードできる。
+     */
+    suspend fun requestDirectUploadSession(
+        webAppUrl: String,
+        token: String
+    ): DriveDirectSession = withContext(Dispatchers.IO) {
+        val urlStr = requireHttpsUrl(webAppUrl)
+        val payload = JSONObject().apply {
+            put("action", "vault_upload_session")
+            put("token", token.trim())
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val responseText = postGasJson(urlStr, payload)
+        val json = parseGasOk(responseText, "ダイレクトアップロードセッションの取得に失敗しました。")
+        val accessToken = json.optString("accessToken")
+        if (accessToken.isBlank()) {
+            throw IOException("OAuth アクセストークンが返されませんでした。")
+        }
+        val foldersObj = json.optJSONObject("folders") ?: JSONObject()
+        val folderMap = HashMap<VaultMediaCategory, String>()
+        for (cat in VaultMediaCategory.entries) {
+            val id = foldersObj.optString(cat.wireName)
+            if (id.isNotBlank()) {
+                folderMap[cat] = id
+            }
+        }
+        val expiresInSec = json.optLong("expiresInSec", 3000L).coerceAtLeast(300L)
+        DriveDirectSession(
+            accessToken = accessToken,
+            folderIds = folderMap,
+            expiresAtMs = System.currentTimeMillis() + (expiresInSec - 120L) * 1000L
+        )
+    }
+
+    /** Google Drive API v3 で指定フォルダ内の既存ファイル名 -> fileId を高速ページング取得する */
+    suspend fun listFolderFilesDirect(
+        accessToken: String,
+        folderId: String
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val result = HashMap<String, String>()
+        var pageToken = ""
+        val q = java.net.URLEncoder.encode("'$folderId' in parents and trashed = false", "UTF-8")
+        val fields = java.net.URLEncoder.encode("nextPageToken,files(id,name)", "UTF-8")
+
+        while (true) {
+            val tokenParam = if (pageToken.isNotEmpty()) {
+                "&pageToken=${java.net.URLEncoder.encode(pageToken, "UTF-8")}"
+            } else {
+                ""
+            }
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&pageSize=1000&fields=$fields$tokenParam"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Accept", "application/json")
+            }
+            val text = try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    throw IOException("Drive API 一覧取得エラー (HTTP $code): ${body.take(160)}")
+                }
+                body
+            } finally {
+                conn.disconnect()
+            }
+            val json = JSONObject(text)
+            val arr = json.optJSONArray("files")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val name = item.optString("name")
+                    val id = item.optString("id")
+                    if (name.isNotBlank() && id.isNotBlank()) {
+                        result[name] = id
+                    }
+                }
+            }
+            pageToken = json.optString("nextPageToken", "")
+            if (pageToken.isEmpty()) {
+                break
+            }
+        }
+        result
+    }
+
+    /** Google Drive API v3 へ生バイナリ multipart で直接アップロードする（Base64 膨張・GAS 経由なし） */
+    suspend fun uploadFileDirect(
+        accessToken: String,
+        folderId: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): String = withContext(Dispatchers.IO) {
+        val boundary = "ltvault_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+        val metaJson = JSONObject().apply {
+            put("name", fileName)
+            put("parents", org.json.JSONArray().put(folderId))
+        }.toString()
+
+        val headerBytes = (
+            "--$boundary\r\n" +
+                "Content-Type: application/json; charset=UTF-8\r\n\r\n" +
+                "$metaJson\r\n" +
+                "--$boundary\r\n" +
+                "Content-Type: $mimeType\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val footerBytes = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
+        val totalLen = headerBytes.size + bytes.size + footerBytes.size
+
+        val url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS * 2
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+            setFixedLengthStreamingMode(totalLen)
+        }
+        try {
+            conn.outputStream.use { out ->
+                out.write(headerBytes)
+                out.write(bytes)
+                out.write(footerBytes)
+                out.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("Drive API 直接アップロードエラー (HTTP $code): ${text.take(160)}")
+            }
+            JSONObject(text).optString("id")
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun requireHttpsUrl(webAppUrl: String): String {
