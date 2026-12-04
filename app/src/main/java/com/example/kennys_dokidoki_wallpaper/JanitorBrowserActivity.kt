@@ -68,7 +68,7 @@ class JanitorBrowserActivity : AppCompatActivity() {
         TagManager.loadTags(this)
         BackupManager.initializeLastKnownCounts(this)
 
-        // 1. Create Layout programmatically (cute theme to match Noah-chan!)
+        // 1. Create Layout programmatically
         val mainLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(

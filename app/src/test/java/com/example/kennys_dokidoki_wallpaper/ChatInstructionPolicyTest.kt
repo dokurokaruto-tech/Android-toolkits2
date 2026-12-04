@@ -132,4 +132,21 @@ class ChatInstructionPolicyTest {
         assertTrue(customSent.contains("50文字以内"))
         assertFalse(customSent.contains("最重要：システム指令"))
     }
+
+    @Test
+    fun defaultAndMigratedSuggestContainNoLegacyNoahPersona() {
+        val defaultText = ChatInstructionPolicy.DEFAULT_GENERATION_SUGGEST
+        assertFalse(defaultText.contains("ノア"))
+        assertFalse(defaultText.lowercase().contains("noah"))
+        assertFalse(defaultText.contains("ケニーちゃん"))
+
+        val legacyStored = """
+            ⚠️【最重要：システム指令】⚠️
+            ユーザー（ケニーちゃん）の今回のメッセージに対して、あなたのキャラクター設定（ノアなど）を完璧に維持した魅力的な返答を生成してください。
+            そして、必ずその「返信文の末尾」に、ケニーちゃんが次回タップして返信できるように、ケニーちゃんになりきった3つの返信候補（サジェスト）を正確に付記してください。
+        """.trimIndent()
+        val sanitized = ChatInstructionPolicy.suggestText(legacyStored)
+        assertFalse(sanitized.contains("ノア"))
+        assertFalse(sanitized.contains("ケニーちゃん"))
+    }
 }

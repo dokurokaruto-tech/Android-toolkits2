@@ -1684,6 +1684,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
                     history = history,
                     request = request
                 )
+                updateCounter()
                 if (token != firstUserLineGenerationToken) {
                     return@launch
                 }
@@ -4029,6 +4030,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
 
         coroutineScope.launch {
             val raw = ChatSuggestionRetry.generate(this@ChatOverlayActivity, systemPrompt, history, rules)
+            updateCounter()
             val parsed = ChatSuggestionRetry.parse(raw)
             if (parsed != null) {
                 node.suggestionA = parsed.suggestionA

@@ -77,7 +77,16 @@ object ChatInstructionPolicy {
 
     fun suggestText(stored: String?): String {
         if (isUneditedStoredSuggest(stored)) return DEFAULT_GENERATION_SUGGEST
-        return stored!!.trim()
+        return sanitizeLegacySuggest(stored!!.trim())
+    }
+
+    private fun sanitizeLegacySuggest(text: String): String {
+        return text
+            .replace("（ノアなど）", "")
+            .replace("(ノアなど)", "")
+            .replace("ユーザー（ケニーちゃん）", "ユーザー")
+            .replace("ユーザー(ケニーちゃん)", "ユーザー")
+            .replace("ケニーちゃん", "ユーザー")
     }
 
     fun extraBlock(extra: String): String {
@@ -110,8 +119,8 @@ object ChatInstructionPolicy {
 
     val DEFAULT_GENERATION_SUGGEST = """
         ⚠️【最重要：システム指令】⚠️
-        ユーザー（ケニーちゃん）の今回のメッセージに対して、あなたのキャラクター設定（ノアなど）を完璧に維持した魅力的な返答を生成してください。
-        そして、必ずその「返信文の末尾」に、ケニーちゃんが次回タップして返信できるように、ケニーちゃんになりきった3つの返信候補（サジェスト）を正確に付記してください。
+        ユーザーの今回のメッセージに対して、指定されたキャラクター設定を完璧に維持した魅力的な返答を生成してください。
+        そして、必ずその「返信文の末尾」に、ユーザーが次回タップして返信できるように、ユーザーの立場になりきった3つの返信候補（サジェスト）を正確に付記してください。
         ■ サジェスト作成ルール・絶対厳守：
         - サジェスト機能は常時ONです。今回の返信がどのような短いセリフや特別な内容であっても、必ず最後の最後に <<<SUGGESTIONS>>> タグで囲んで3つの選択肢を出力してください。
         - サジェストの文字数はそれぞれ15文字以内で、短くタップしやすいものにしてください。

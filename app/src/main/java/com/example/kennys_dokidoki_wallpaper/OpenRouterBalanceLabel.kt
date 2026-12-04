@@ -19,6 +19,7 @@ internal class OpenRouterBalanceLabel(
 ) {
     private companion object {
         const val REFRESH_DELAY_MS = 150L
+        const val CREDIT_SETTLE_DELAY_MS = 1_800L
     }
 
     private var job: Job? = null
@@ -54,7 +55,16 @@ internal class OpenRouterBalanceLabel(
             try {
                 // 設定の連続保存で残高APIへのリクエストが重複するのを避ける。
                 delay(REFRESH_DELAY_MS)
-                showText(OpenRouterBalance.load(context, model))
+                val first = OpenRouterBalance.load(context, model)
+                showText(first)
+                if (!OpenRouterManager.isModelFree(context, model)) {
+                    // 有料モデルの利用直後は残高反映が1〜2秒遅れることがあるため追従再取得する。
+                    delay(CREDIT_SETTLE_DELAY_MS)
+                    val settled = OpenRouterBalance.load(context, model)
+                    if (settled != first) {
+                        showText(settled)
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
