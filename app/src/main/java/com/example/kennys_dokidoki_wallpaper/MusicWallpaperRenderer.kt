@@ -58,14 +58,6 @@ internal class MusicWallpaperRenderer {
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
-    private val topMetaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-        textAlign = Paint.Align.LEFT
-    }
-    private val topTagPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-        textAlign = Paint.Align.LEFT
-    }
     private val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
@@ -106,22 +98,22 @@ internal class MusicWallpaperRenderer {
         canvas.drawColor(theme.backgroundArgb)
 
         val unit = min(w, h)
-        val horizontalMargin = w * 0.08f
-        val artSize = w - horizontalMargin * 2f
-        val centerY = h * 0.485f
+        val artMargin = w * 0.14f
+        val artSize = w - artMargin * 2f
+        val centerY = h * 0.37f
         val artTop = centerY - artSize / 2f
         val artBottom = centerY + artSize / 2f
-        artRect.set(horizontalMargin, artTop, w - horizontalMargin, artBottom)
+        artRect.set(artMargin, artTop, w - artMargin, artBottom)
 
-        // 2. 上部UI（アーティスト・タグ＋右上に背景色パレットアイコン）
-        drawTopZone(canvas, w, h, unit, horizontalMargin, track, theme)
+        // 2. 上部UI（背景色パレットアイコンのみを中央寄りに配置）
+        drawTopZone(canvas, w, h, unit, theme)
 
-        // 3. 中央正方形ジャケット＋上辺の繊細なイコライザーバー
+        // 3. 正方形ジャケット＋上辺の繊細なイコライザーバー
         drawEqualizerEdge(canvas, artRect, state, theme.accentArgb, unit)
         drawAlbumArt(canvas, art, artRect, unit * 0.016f, theme)
 
-        // 4. 下部UI（曲名 / シークバー / ミニマル操作ボタン列）
-        drawBottomZone(canvas, w, h, unit, horizontalMargin, artBottom, track, state, theme)
+        // 4. 下部UI（画面下側・左右端から離して配置）
+        drawBottomZone(canvas, w, h, unit, track, state, theme)
     }
 
     fun hitTest(x: Float, y: Float): MusicWallpaperHit {
@@ -166,38 +158,22 @@ internal class MusicWallpaperRenderer {
         w: Float,
         h: Float,
         unit: Float,
-        margin: Float,
-        track: MusicTrack?,
         theme: MusicThemeColors
     ) {
-        val topCenterY = (h * 0.095f).coerceAtMost(artRect.top - unit * 0.10f)
+        val topCenterY = ((h * 0.075f + artRect.top) * 0.5f).coerceIn(h * 0.085f, artRect.top - unit * 0.09f)
         val paletteSize = unit * 0.092f
+        val paletteCenterX = w * 0.5f
         paletteRect.set(
-            w - margin - paletteSize,
+            paletteCenterX - paletteSize / 2f,
             topCenterY - paletteSize / 2f,
-            w - margin,
+            paletteCenterX + paletteSize / 2f,
             topCenterY + paletteSize / 2f
         )
 
-        // 右上の背景色設定ボタン（半透明丸＋パレットアイコン）
+        // 上部中央に背景色設定ボタン（左右のランチャー誤爆を防止）
         pillBgPaint.color = withAlpha(theme.foregroundArgb, 34)
         canvas.drawCircle(paletteRect.centerX(), paletteRect.centerY(), paletteSize / 2f, pillBgPaint)
         drawPaletteIcon(canvas, paletteRect.centerX(), paletteRect.centerY(), paletteSize * 0.28f, theme.foregroundArgb)
-
-        val textMaxW = (paletteRect.left - margin - unit * 0.04f).coerceAtLeast(unit * 0.3f)
-        topMetaPaint.color = theme.foregroundArgb
-        topMetaPaint.textSize = unit * 0.036f
-        val artistLine = track?.artist?.ifBlank { "Music" } ?: "Music"
-        val clippedArtist = TextUtils.ellipsize(artistLine, topMetaPaint, textMaxW, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(clippedArtist, margin, topCenterY - unit * 0.004f, topMetaPaint)
-
-        val tagsText = track?.effectiveTags()?.take(4)?.joinToString("  ") { "#$it" }.orEmpty()
-        if (tagsText.isNotEmpty()) {
-            topTagPaint.color = theme.mutedForegroundArgb
-            topTagPaint.textSize = unit * 0.027f
-            val clippedTags = TextUtils.ellipsize(tagsText, topTagPaint, textMaxW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(clippedTags, margin, topCenterY + unit * 0.036f, topTagPaint)
-        }
     }
 
     private fun drawEqualizerEdge(
@@ -272,47 +248,46 @@ internal class MusicWallpaperRenderer {
         w: Float,
         h: Float,
         unit: Float,
-        margin: Float,
-        artBottom: Float,
         track: MusicTrack?,
         state: MusicPlaybackState,
         theme: MusicThemeColors
     ) {
-        val bottomSpace = (h - artBottom).coerceAtLeast(unit * 0.28f)
-        val titleY = artBottom + (bottomSpace * 0.19f).coerceIn(unit * 0.065f, unit * 0.11f)
+        val safeMargin = w * 0.15f
+        val controlsY = h * 0.875f
+        val seekY = controlsY - unit * 0.095f
+        val titleY = seekY - unit * 0.064f
 
         titlePaint.color = theme.foregroundArgb
-        titlePaint.textSize = unit * 0.044f
+        titlePaint.textSize = unit * 0.042f
         val titleText = track?.title?.ifBlank { "No Title" } ?: "再生する曲がありません"
         val ellipsizedTitle = TextUtils.ellipsize(
             titleText,
             titlePaint,
-            w - margin * 2f,
+            w - safeMargin * 2f,
             TextUtils.TruncateAt.END
         ).toString()
         canvas.drawText(ellipsizedTitle, w / 2f, titleY, titlePaint)
 
-        // シークバー（左に経過時間・右に総時間）
-        val seekY = titleY + unit * 0.064f
+        // シークバー（左右端から十分内側に寄せて配置）
         timePaint.color = theme.mutedForegroundArgb
-        timePaint.textSize = unit * 0.029f
+        timePaint.textSize = unit * 0.027f
 
         val elapsedStr = MusicDrivePolicy.formatDuration(state.positionMs)
         val durMs = if (state.durationMs > 0L) state.durationMs else (track?.durationMs ?: 0L)
         val durStr = MusicDrivePolicy.formatDuration(durMs)
 
-        val timeBlockW = unit * 0.115f
-        val barLeft = margin + timeBlockW
-        val barRight = w - margin - timeBlockW
+        val timeBlockW = unit * 0.105f
+        val barLeft = safeMargin + timeBlockW
+        val barRight = w - safeMargin - timeBlockW
         val barHeight = (unit * 0.011f).coerceAtLeast(4f)
         val barRadius = barHeight / 2f
         seekBarRect.set(barLeft, seekY - barHeight / 2f, barRight, seekY + barHeight / 2f)
 
         val timeBaseline = seekY + timePaint.textSize * 0.34f
         timePaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(elapsedStr, margin, timeBaseline, timePaint)
+        canvas.drawText(elapsedStr, safeMargin, timeBaseline, timePaint)
         timePaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(durStr, w - margin, timeBaseline, timePaint)
+        canvas.drawText(durStr, w - safeMargin, timeBaseline, timePaint)
 
         barUnfilledPaint.color = withAlpha(theme.foregroundArgb, 220)
         canvas.drawRoundRect(seekBarRect, barRadius, barRadius, barUnfilledPaint)
@@ -325,11 +300,10 @@ internal class MusicWallpaperRenderer {
         }
         canvas.drawCircle(thumbX, seekY, barHeight * 1.15f, barFilledPaint)
 
-        // 操作ボタン列（画面下部に余裕をもって配置: ↺  <<  ▶/❚❚  >>  🔀）
-        val controlsY = seekY + unit * 0.105f
-        val btnSize = unit * 0.095f
+        // 操作ボタン列（画面下部・中央寄り: ↺  <<  ▶/❚❚  >>  🔀）
+        val btnSize = unit * 0.090f
         val half = btnSize / 2f
-        val span = (w - margin * 2.4f) / 4f
+        val span = (w - safeMargin * 2.35f) / 4f
         val startX = w / 2f - span * 2f
 
         repeatRect.set(startX - half, controlsY - half, startX + half, controlsY + half)
