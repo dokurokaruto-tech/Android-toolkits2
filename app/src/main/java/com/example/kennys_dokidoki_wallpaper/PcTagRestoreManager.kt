@@ -10,33 +10,46 @@ enum class PcTagRescueScope {
     INCLUDE_ALL_PC_TAGS
 }
 
+enum class PcResolveStrategy {
+    BULK_ENDPOINT,
+    LEGACY_DATE_SCAN
+}
+
 data class PcTagRestoreReport(
     val checkedImages: Int,
     val matchedImages: Int,
     val tagsRestoredToImages: Int,
-    val rescuedMasterTags: Int
+    val rescuedMasterTags: Int,
+    val strategy: PcResolveStrategy
 )
 
 /**
  * SD 稼働 PC の generation-agent に残るメタデータ・生成履歴と端末内画像を照合し、
  * 失われた画像タグおよび迷子タグを一括復元するサービス層。
+ *
+ * 新エンドポイント (/api/v1/library/resolve-metadata) を優先し、
+ * PC 側が未更新で 404 を返した場合は既存の日付一覧 API へ自動フォールバックする。
  */
 internal object PcTagRestoreManager {
 
-    private const val CHUNK_SIZE = 500
+    private const val CHUNK_SIZE = 4000
     private val DATE_NAME_REGEX = Regex("""(\d{4}-\d{2}-\d{2})/([^/]+)$""")
 
     suspend fun restoreAllFromPc(
         context: Context,
-        scope: PcTagRescueScope = PcTagRescueScope.INCLUDE_ALL_PC_TAGS
+        scope: PcTagRescueScope = PcTagRescueScope.INCLUDE_ALL_PC_TAGS,
+        onProgress: (String) -> Unit = {}
     ): PcTagRestoreReport = withContext(Dispatchers.IO) {
         val entries = DataManager.allImages.toList()
-        val (matchedCount, addedTagCount, pcAllTags) = applyPcTagsToEntries(context, entries)
+        val (matchedCount, addedTagCount, pcAllTags, strategy) =
+            applyPcTagsToEntries(context, entries, onProgress)
 
         if (addedTagCount > 0) {
+            onProgress("復元したタグを保存中...")
             DataManager.saveData(context, createBackup = true)
         }
 
+        onProgress("迷子タグを救出中...")
         var rescued = TagManager.resurrectHiddenTags(context)
         if (scope == PcTagRescueScope.INCLUDE_ALL_PC_TAGS && pcAllTags.isNotEmpty()) {
             rescued += rescueExtraTags(context, pcAllTags)
@@ -46,7 +59,8 @@ internal object PcTagRestoreManager {
             checkedImages = entries.size,
             matchedImages = matchedCount,
             tagsRestoredToImages = addedTagCount,
-            rescuedMasterTags = rescued
+            rescuedMasterTags = rescued,
+            strategy = strategy
         )
     }
 
@@ -55,34 +69,26 @@ internal object PcTagRestoreManager {
         if (entries.isEmpty()) {
             return@withContext 0
         }
-        val (_, addedTags, _) = applyPcTagsToEntries(context, entries)
+        val (_, addedTags, _, _) = applyPcTagsToEntries(context, entries) {}
         addedTags
     }
 
+    private data class ApplyResult(
+        val matchedImages: Int,
+        val addedTags: Int,
+        val allPcTags: Set<String>,
+        val strategy: PcResolveStrategy
+    )
+
     private suspend fun applyPcTagsToEntries(
         context: Context,
-        entries: List<ImageEntry>
-    ): Triple<Int, Int, Set<String>> {
-        if (entries.isEmpty()) {
-            val resp = GenerationAgentClient.resolveMetadataByNames(context, emptyList())
-            return Triple(0, 0, resp.allKnownTags.toSet())
-        }
-
+        entries: List<ImageEntry>,
+        onProgress: (String) -> Unit
+    ): ApplyResult {
         val entryKeys = entries.map { it to lookupKeyFor(it.uri) }
         val uniqueKeys = entryKeys.mapNotNull { it.second }.distinct()
-        if (uniqueKeys.isEmpty()) {
-            val resp = GenerationAgentClient.resolveMetadataByNames(context, emptyList())
-            return Triple(0, 0, resp.allKnownTags.toSet())
-        }
 
-        val resolvedMap = HashMap<String, GenerationAgentClient.PcResolvedMetadata>()
-        val allPcTags = LinkedHashSet<String>()
-
-        for (chunk in uniqueKeys.chunked(CHUNK_SIZE)) {
-            val resp = GenerationAgentClient.resolveMetadataByNames(context, chunk)
-            resolvedMap.putAll(resp.matched)
-            allPcTags.addAll(resp.allKnownTags)
-        }
+        val (resolvedMap, allPcTags, strategy) = fetchResolvedMetadata(context, uniqueKeys, onProgress)
 
         var matchedImages = 0
         var addedTagCount = 0
@@ -90,7 +96,7 @@ internal object PcTagRestoreManager {
             if (key == null) {
                 continue
             }
-            val meta = resolvedMap[key] ?: continue
+            val meta = resolvedMap[key] ?: resolvedMap[key.lowercase()] ?: continue
             if (meta.tags.isEmpty()) {
                 continue
             }
@@ -106,7 +112,75 @@ internal object PcTagRestoreManager {
                 DataManager.sortEntryTags(context, entry)
             }
         }
-        return Triple(matchedImages, addedTagCount, allPcTags)
+        return ApplyResult(matchedImages, addedTagCount, allPcTags, strategy)
+    }
+
+    private suspend fun fetchResolvedMetadata(
+        context: Context,
+        uniqueKeys: List<String>,
+        onProgress: (String) -> Unit
+    ): Triple<Map<String, GenerationAgentClient.PcResolvedMetadata>, Set<String>, PcResolveStrategy> {
+        onProgress("PC 履歴を一括照合中 (${uniqueKeys.size} 件)...")
+        try {
+            val resolvedMap = HashMap<String, GenerationAgentClient.PcResolvedMetadata>()
+            val allPcTags = LinkedHashSet<String>()
+            val chunks = if (uniqueKeys.isEmpty()) listOf(emptyList()) else uniqueKeys.chunked(CHUNK_SIZE)
+            for ((idx, chunk) in chunks.withIndex()) {
+                if (chunks.size > 1) {
+                    onProgress("PC 履歴を照合中 (${idx + 1} / ${chunks.size})...")
+                }
+                val resp = GenerationAgentClient.resolveMetadataByNames(context, chunk)
+                resolvedMap.putAll(resp.matched)
+                allPcTags.addAll(resp.allKnownTags)
+            }
+            return Triple(resolvedMap, allPcTags, PcResolveStrategy.BULK_ENDPOINT)
+        } catch (error: Exception) {
+            val msg = error.message.orEmpty()
+            val isNotFound = msg.contains("HTTP 404") || msg.contains("route not found", ignoreCase = true)
+            if (!isNotFound) {
+                throw error
+            }
+            // 旧バージョンの PC エージェントでも動作するよう、既存の日付一覧 API へフォールバックする。
+            return fetchViaLegacyDateFolders(context, uniqueKeys, onProgress)
+        }
+    }
+
+    private suspend fun fetchViaLegacyDateFolders(
+        context: Context,
+        uniqueKeys: List<String>,
+        onProgress: (String) -> Unit
+    ): Triple<Map<String, GenerationAgentClient.PcResolvedMetadata>, Set<String>, PcResolveStrategy> {
+        onProgress("互換モードで PC の日付フォルダ一覧を取得中...")
+        val folders = GenerationAgentClient.fetchFolders(context)
+        val byRel = HashMap<String, GenerationAgentClient.PcResolvedMetadata>()
+        val byName = HashMap<String, GenerationAgentClient.PcResolvedMetadata>()
+        val allPcTags = LinkedHashSet<String>()
+
+        for ((index, folder) in folders.withIndex()) {
+            onProgress("互換モード: ${folder.date} を取得中 (${index + 1} / ${folders.size})...")
+            val images = runCatching { GenerationAgentClient.fetchImages(context, folder.date) }
+                .getOrDefault(emptyList())
+            for (img in images) {
+                allPcTags.addAll(img.tags)
+                if (img.tags.isEmpty()) {
+                    continue
+                }
+                val meta = GenerationAgentClient.PcResolvedMetadata(img.tags, folder.date)
+                byRel.putIfAbsent("${folder.date}/${img.name}".lowercase(), meta)
+                byName.putIfAbsent(img.name.lowercase(), meta)
+            }
+        }
+
+        val matched = HashMap<String, GenerationAgentClient.PcResolvedMetadata>()
+        for (key in uniqueKeys) {
+            val norm = key.replace('\\', '/').trim('/').lowercase()
+            val base = norm.substringAfterLast('/')
+            val hit = byRel[norm] ?: byName[base]
+            if (hit != null) {
+                matched[key] = hit
+            }
+        }
+        return Triple(matched, allPcTags, PcResolveStrategy.LEGACY_DATE_SCAN)
     }
 
     private fun rescueExtraTags(context: Context, pcTags: Set<String>): Int {

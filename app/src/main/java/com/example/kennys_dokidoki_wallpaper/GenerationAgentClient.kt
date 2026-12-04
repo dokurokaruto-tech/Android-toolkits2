@@ -368,7 +368,13 @@ object GenerationAgentClient {
         names: List<String>
     ): PcMetadataResolveResponse = withContext(Dispatchers.IO) {
         val body = JSONObject().put("names", JSONArray(names))
-        val response = requestJson(context, "/api/v1/library/resolve-metadata", "POST", body)
+        val response = requestJson(
+            context = context,
+            path = "/api/v1/library/resolve-metadata",
+            method = "POST",
+            body = body,
+            timeoutMs = 90_000
+        )
         val matchedObj = response.optJSONObject("matched") ?: JSONObject()
         val matched = HashMap<String, PcResolvedMetadata>()
         matchedObj.keys().forEach { key ->
