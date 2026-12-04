@@ -18,6 +18,7 @@ object MusicLibraryStore {
     private const val DIR_MUSIC = "music"
     private const val DIR_AUDIO = "audio"
     private const val DIR_ART = "art"
+    private const val DIR_ART_THUMB = "music_art_thumb"
     private const val FILE_LIBRARY = "library.json"
 
     private val lock = Any()
@@ -56,6 +57,14 @@ object MusicLibraryStore {
 
     fun artFileFor(context: Context, key: String): File {
         val dir = File(musicRoot(context.applicationContext), DIR_ART)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return File(dir, "$key.jpg")
+    }
+
+    fun thumbFileFor(context: Context, key: String): File {
+        val dir = File(context.applicationContext.cacheDir, DIR_ART_THUMB)
         if (!dir.exists()) {
             dir.mkdirs()
         }
@@ -134,6 +143,7 @@ object MusicLibraryStore {
         if (target != null) {
             runCatching { File(target.localPath).delete() }
             target.artPath?.let { path -> runCatching { File(path).delete() } }
+            target.thumbPath?.let { path -> runCatching { File(path).delete() } }
         }
         update(context) { current ->
             current.copy(
@@ -286,6 +296,7 @@ object MusicLibraryStore {
                     put("durationMs", t.durationMs)
                     put("localPath", t.localPath)
                     put("artPath", t.artPath ?: JSONObject.NULL)
+                    put("thumbPath", t.thumbPath ?: JSONObject.NULL)
                     put("driveFolderId", t.driveFolderId ?: JSONObject.NULL)
                     put("isFavorite", t.isFavorite)
                     put("addedAtMs", t.addedAtMs)
@@ -337,6 +348,7 @@ object MusicLibraryStore {
                             durationMs = o.optLong("durationMs", 0L),
                             localPath = o.optString("localPath"),
                             artPath = o.optString("artPath").takeIf { it.isNotEmpty() && it != "null" },
+                            thumbPath = o.optString("thumbPath").takeIf { it.isNotEmpty() && it != "null" },
                             driveFolderId = o.optString("driveFolderId").takeIf { it.isNotEmpty() && it != "null" },
                             isFavorite = o.optBoolean("isFavorite", false),
                             addedAtMs = o.optLong("addedAtMs", 0L),

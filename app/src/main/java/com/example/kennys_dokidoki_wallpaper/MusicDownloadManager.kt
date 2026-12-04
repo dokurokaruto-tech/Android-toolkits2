@@ -164,9 +164,11 @@ object MusicDownloadManager {
 
         val (fallbackTitle, fallbackArtist) = MusicDrivePolicy.parseFileNameMeta(entry.name, folderName)
         val artFile = MusicLibraryStore.artFileFor(app, trackId)
+        val thumbFile = MusicLibraryStore.thumbFileFor(app, trackId)
         val meta = MusicMetadataReader.extract(
             audioFile = audioFile,
             artDestFile = artFile,
+            thumbDestFile = thumbFile,
             fallbackTitle = fallbackTitle,
             fallbackArtist = fallbackArtist,
             fallbackAlbum = folderName
@@ -181,6 +183,7 @@ object MusicDownloadManager {
             durationMs = meta.durationMs,
             localPath = audioFile.absolutePath,
             artPath = meta.artPath,
+            thumbPath = meta.thumbPath,
             driveFolderId = folderId,
             isFavorite = false,
             addedAtMs = System.currentTimeMillis()

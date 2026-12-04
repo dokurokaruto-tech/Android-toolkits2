@@ -17,8 +17,13 @@ import java.io.File
  */
 internal object MusicArtworkBinder {
 
-    fun bind(imageView: ImageView, placeholder: View?, path: String?) {
-        val file = path?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
+    fun bind(
+        imageView: ImageView,
+        placeholder: View?,
+        path: String?,
+        fallbackPath: String? = null
+    ) {
+        val file = resolveExistingFile(path) ?: resolveExistingFile(fallbackPath)
         if (file == null) {
             Glide.with(imageView).clear(imageView)
             imageView.setImageDrawable(null)
@@ -29,6 +34,14 @@ internal object MusicArtworkBinder {
         placeholder?.visibility = View.GONE
         imageView.visibility = View.VISIBLE
         Glide.with(imageView).load(file).centerCrop().into(imageView)
+    }
+
+    private fun resolveExistingFile(path: String?): File? {
+        if (path.isNullOrBlank()) {
+            return null
+        }
+        val file = File(path)
+        return if (file.isFile) file else null
     }
 }
 
@@ -138,7 +151,7 @@ internal class MusicTrackAdapter(
         }
         holder.subtitle.text = "${track.artist}$duration"
 
-        MusicArtworkBinder.bind(holder.art, holder.placeholder, track.artPath)
+        MusicArtworkBinder.bind(holder.art, holder.placeholder, track.thumbPath, track.artPath)
 
         holder.favorite.setImageResource(
             if (track.isFavorite) R.drawable.ic_music_heart else R.drawable.ic_music_heart_outline

@@ -13,7 +13,8 @@ data class ExtractedTrackMeta(
     val artist: String,
     val album: String,
     val durationMs: Long,
-    val artPath: String?
+    val artPath: String?,
+    val thumbPath: String? = null
 )
 
 /**
@@ -23,10 +24,13 @@ object MusicMetadataReader {
 
     private const val ART_MAX_DIMENSION = 512
     private const val ART_JPEG_QUALITY = 86
+    private const val THUMB_MAX_DIMENSION = 150
+    private const val THUMB_JPEG_QUALITY = 80
 
     suspend fun extract(
         audioFile: File,
         artDestFile: File,
+        thumbDestFile: File,
         fallbackTitle: String,
         fallbackArtist: String,
         fallbackAlbum: String
@@ -52,14 +56,19 @@ object MusicMetadataReader {
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()
                 ?: 0L
-            val artPath = saveEmbeddedArt(retriever.embeddedPicture, artDestFile)
+            val (artPath, thumbPath) = saveArtAndThumb(
+                retriever.embeddedPicture,
+                artDestFile,
+                thumbDestFile
+            )
 
             ExtractedTrackMeta(
                 title = title,
                 artist = artist,
                 album = album,
                 durationMs = durationMs,
-                artPath = artPath
+                artPath = artPath,
+                thumbPath = thumbPath
             )
         } catch (_: Exception) {
             ExtractedTrackMeta(
@@ -67,16 +76,21 @@ object MusicMetadataReader {
                 artist = fallbackArtist,
                 album = fallbackAlbum,
                 durationMs = 0L,
-                artPath = null
+                artPath = null,
+                thumbPath = null
             )
         } finally {
             runCatching { retriever.release() }
         }
     }
 
-    private fun saveEmbeddedArt(bytes: ByteArray?, destFile: File): String? {
+    private fun saveArtAndThumb(
+        bytes: ByteArray?,
+        artDestFile: File,
+        thumbDestFile: File
+    ): Pair<String?, String?> {
         if (bytes == null || bytes.isEmpty()) {
-            return null
+            return null to null
         }
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -87,15 +101,54 @@ object MusicMetadataReader {
                 sampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                ?: return null to null
+
+            try {
+                val artPath = writeJpeg(bitmap, artDestFile, ART_JPEG_QUALITY)
+                val thumbPath = saveThumb(bitmap, thumbDestFile)
+                artPath to thumbPath
+            } finally {
+                bitmap.recycle()
+            }
+        } catch (_: Exception) {
+            null to null
+        }
+    }
+
+    // 一覧・ミニプレイヤーの負荷を抑えるため、最大150pxの圧縮サムネイルを事前生成する。
+    private fun saveThumb(source: Bitmap, destFile: File): String? {
+        val width = source.width
+        val height = source.height
+        if (width <= 0 || height <= 0) {
+            return null
+        }
+        val maxSide = maxOf(width, height)
+        if (maxSide <= THUMB_MAX_DIMENSION) {
+            return writeJpeg(source, destFile, THUMB_JPEG_QUALITY)
+        }
+        val scale = THUMB_MAX_DIMENSION.toFloat() / maxSide.toFloat()
+        val dstW = (width * scale).toInt().coerceAtLeast(1)
+        val dstH = (height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(source, dstW, dstH, true)
+        return try {
+            writeJpeg(scaled, destFile, THUMB_JPEG_QUALITY)
+        } finally {
+            if (scaled !== source) {
+                scaled.recycle()
+            }
+        }
+    }
+
+    private fun writeJpeg(bitmap: Bitmap, destFile: File, quality: Int): String? {
+        return try {
             val parent = destFile.parentFile
             if (parent != null && !parent.exists()) {
                 parent.mkdirs()
             }
             FileOutputStream(destFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, ART_JPEG_QUALITY, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
             }
-            bitmap.recycle()
             destFile.absolutePath
         } catch (_: Exception) {
             null

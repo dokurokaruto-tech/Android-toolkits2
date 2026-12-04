@@ -43,9 +43,11 @@ internal object MusicLocalImporter {
 
                 val (fallbackTitle, fallbackArtist) = MusicDrivePolicy.parseFileNameMeta(fileName, "Local")
                 val artFile = MusicLibraryStore.artFileFor(app, trackId)
+                val thumbFile = MusicLibraryStore.thumbFileFor(app, trackId)
                 val meta = MusicMetadataReader.extract(
                     audioFile = destFile,
                     artDestFile = artFile,
+                    thumbDestFile = thumbFile,
                     fallbackTitle = fallbackTitle,
                     fallbackArtist = fallbackArtist,
                     fallbackAlbum = "Local Songs"
@@ -61,6 +63,7 @@ internal object MusicLocalImporter {
                         durationMs = meta.durationMs,
                         localPath = destFile.absolutePath,
                         artPath = meta.artPath,
+                        thumbPath = meta.thumbPath,
                         driveFolderId = null,
                         isFavorite = false,
                         addedAtMs = System.currentTimeMillis()

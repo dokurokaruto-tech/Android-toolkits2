@@ -58,6 +58,7 @@ data class MusicTrack(
     val durationMs: Long,
     val localPath: String,
     val artPath: String?,
+    val thumbPath: String? = null,
     val driveFolderId: String?,
     val isFavorite: Boolean = false,
     val addedAtMs: Long = 0L,

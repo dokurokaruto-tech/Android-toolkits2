@@ -426,9 +426,10 @@ class MusicActivity : AppCompatActivity() {
         btnMiniPlayPause.setImageResource(
             if (st.isPlaying) R.drawable.ic_music_pause else R.drawable.ic_music_play
         )
-        if (lastMiniArtPath != track.artPath) {
-            lastMiniArtPath = track.artPath
-            MusicArtworkBinder.bind(ivMiniArt, null, track.artPath)
+        val miniArtKey = track.thumbPath ?: track.artPath
+        if (lastMiniArtPath != miniArtKey) {
+            lastMiniArtPath = miniArtKey
+            MusicArtworkBinder.bind(ivMiniArt, null, track.thumbPath, track.artPath)
         }
         val progress = if (st.durationMs > 0L) {
             ((st.positionMs * MINI_PROGRESS_MAX) / st.durationMs).toInt().coerceIn(0, MINI_PROGRESS_MAX)
