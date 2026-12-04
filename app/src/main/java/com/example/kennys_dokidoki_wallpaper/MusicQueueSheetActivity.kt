@@ -27,6 +27,10 @@ class MusicQueueSheetActivity : AppCompatActivity() {
                 MusicPlayerController.playQueue(this, tracks, startIndex = 0)
             }
         }
-        MusicQueueSheet.show(this) { finish() }
+        MusicQueueSheet.show(this) {
+            finishAndRemoveTask()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 }

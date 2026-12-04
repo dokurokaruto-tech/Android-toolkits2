@@ -146,12 +146,16 @@
         <activity
             android:name=".MusicBgColorPickerActivity"
             android:theme="@style/Theme.TransparentOverlay"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
             android:excludeFromRecents="true"
             android:exported="false" />
 
         <activity
             android:name=".MusicQueueSheetActivity"
             android:theme="@style/Theme.TransparentOverlay"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
             android:excludeFromRecents="true"
             android:exported="false" />
 

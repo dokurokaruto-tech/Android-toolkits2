@@ -78,22 +78,11 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
         } else if (set.sourceKind == WallpaperSourceKind.MUSIC) {
             MusicLibraryStore.ensureLoaded(context)
             val tracks = MusicLibraryStore.snapshot.value.tracks
-            val currentTrack = MusicPlayerController.state.value.currentTrack ?: tracks.firstOrNull()
             holder.count.text = "${tracks.size}曲 [ミュージック]\n(ホームタップで再生・停止)"
-            val artPath = currentTrack?.thumbPath ?: currentTrack?.artPath
-            val artFile = artPath?.let { java.io.File(it) }
-            if (artFile != null && artFile.isFile) {
-                holder.thumbnail.setBackgroundColor(0xFF14121C.toInt())
-                holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_CROP
-                Glide.with(holder.thumbnail.context)
-                    .load(artFile)
-                    .into(holder.thumbnail)
-            } else {
-                Glide.with(holder.thumbnail.context).clear(holder.thumbnail)
-                holder.thumbnail.setBackgroundColor(0xFF1E162B.toInt())
-                holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                holder.thumbnail.setImageResource(R.drawable.ic_home_music)
-            }
+            Glide.with(holder.thumbnail.context).clear(holder.thumbnail)
+            holder.thumbnail.setBackgroundColor(0x00000000)
+            holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_CROP
+            holder.thumbnail.setImageResource(R.drawable.ic_music_set_thumb)
             holder.iconCropped.visibility = View.GONE
         } else {
             val matchDesc = if (set.matchMode == MatchMode.ALL) "[完全一致]" else "[部分一致]"

@@ -1,0 +1,34 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Apple Music 風の鮮やかグラデーション背景 -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="108"
+                android:endY="108"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#FFFB5C74" android:offset="0.0" />
+                <item android:color="#FFFA233B" android:offset="0.65" />
+                <item android:color="#FFD6183D" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 繊細な上部ハイライトグロウ -->
+    <path
+        android:fillAlpha="0.14"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h108v46c-28,-12 -64,-12 -108,0z" />
+
+    <!-- Apple Music スタイルの連桁8分音符 (White) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M73.5,24.5 L42.0,30.8 C39.9,31.2 38.5,33.0 38.5,35.1 L38.5,67.6 C36.9,66.7 34.8,66.4 32.5,67.0 C27.8,68.2 24.8,72.4 25.8,76.4 C26.8,80.4 31.4,82.6 36.1,81.4 C40.4,80.3 43.3,76.6 43.2,72.8 L43.2,44.4 L71.2,38.8 L71.2,61.6 C69.6,60.7 67.5,60.4 65.2,61.0 C60.5,62.2 57.5,66.4 58.5,70.4 C59.5,74.4 64.1,76.6 68.8,75.4 C73.1,74.3 76.0,70.6 75.9,66.8 L75.9,27.0 C75.9,25.3 74.9,24.2 73.5,24.5 Z" />
+</vector>
