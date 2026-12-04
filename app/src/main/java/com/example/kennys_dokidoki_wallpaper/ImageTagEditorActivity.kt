@@ -61,6 +61,8 @@ class ImageTagEditorActivity : AppCompatActivity() {
     private var isBatchMode = false
     private var isGeneratedDraft = false
     private var currentSourceKind = WallpaperSourceKind.IMAGES
+    private var selectedDateFromMs: Long? = null
+    private var selectedDateToMs: Long? = null
 
     private companion object {
         const val LOCKED_SECTION_ALPHA = 0.36f
@@ -130,11 +132,15 @@ class ImageTagEditorActivity : AppCompatActivity() {
                 return
             }
             currentSourceKind = imageSet!!.sourceKind
+            selectedDateFromMs = imageSet!!.dateFromMs
+            selectedDateToMs = imageSet!!.dateToMs
             selectedTags.addAll(imageSet!!.targetTags)
         } else if (isNewSetMode) {
             isImageMode = false
             imageSet = ImageSet("")
             currentSourceKind = WallpaperSourceKind.IMAGES
+            selectedDateFromMs = null
+            selectedDateToMs = null
         } else {
             finish()
             return
@@ -262,6 +268,7 @@ class ImageTagEditorActivity : AppCompatActivity() {
                 ImageSetUsage.CHAT -> rbChat.isChecked = true
             }
             headerContainer.addView(usageRadioGroup)
+            headerContainer.addView(createDateRangeRow())
 
             radioGroup.setOnCheckedChangeListener { _, _ ->
                 updateAutoName(nameInput, radioGroup)
@@ -415,12 +422,18 @@ class ImageTagEditorActivity : AppCompatActivity() {
                 }
 
                 if (currentSourceKind == WallpaperSourceKind.IMAGES) {
-                    val tempSet = ImageSet(name = newName, matchMode = currentMatchMode, usage = selectedUsage).apply {
+                    val tempSet = ImageSet(
+                        name = newName,
+                        matchMode = currentMatchMode,
+                        usage = selectedUsage,
+                        dateFromMs = selectedDateFromMs,
+                        dateToMs = selectedDateToMs
+                    ).apply {
                         targetTags.addAll(selectedTags)
                     }
                     val matchedImages = tempSet.filterImages(DataManager.allImages)
                     if (matchedImages.isEmpty()) {
-                        Toast.makeText(this, "警告: この条件だと画像が0枚になるわよ！タグを見直してね", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "警告: この条件だと画像が0枚になります。タグや期間を見直してください。", Toast.LENGTH_LONG).show()
                         return@setOnClickListener
                     }
                 }
@@ -440,6 +453,8 @@ class ImageTagEditorActivity : AppCompatActivity() {
                 imageSet!!.isActive = cbActive?.isChecked ?: true
                 imageSet!!.usage = selectedUsage
                 imageSet!!.sourceKind = currentSourceKind
+                imageSet!!.dateFromMs = if (currentSourceKind == WallpaperSourceKind.IMAGES) selectedDateFromMs else null
+                imageSet!!.dateToMs = if (currentSourceKind == WallpaperSourceKind.IMAGES) selectedDateToMs else null
 
                 if (isNewSetMode) {
                     DataManager.imageSetList.add(imageSet!!)
@@ -505,7 +520,92 @@ class ImageTagEditorActivity : AppCompatActivity() {
         }
     }
 
+    private enum class DateBound {
+        START,
+        END
+    }
+
+    private fun createDateRangeRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, 4, 0, 8)
+        }
+        val btnFrom = AppCompatButton(this).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#2B2930"))
+        }
+        val tvWave = TextView(this).apply {
+            text = " 〜 "
+            setTextColor(Color.LTGRAY)
+            textSize = 13f
+        }
+        val btnTo = AppCompatButton(this).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#2B2930"))
+        }
+        val btnClear = AppCompatButton(this).apply {
+            text = "解除"
+            textSize = 11f
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+
+        fun refreshLabels() {
+            btnFrom.text = selectedDateFromMs?.let { "📅 ${ImageTimestampPolicy.formatDisplayDate(it)}" } ?: "📅 開始日"
+            btnTo.text = selectedDateToMs?.let { "📅 ${ImageTimestampPolicy.formatDisplayDate(it)}" } ?: "📅 終了日"
+            btnClear.visibility = if (selectedDateFromMs != null || selectedDateToMs != null) View.VISIBLE else View.GONE
+        }
+
+        fun pickDate(bound: DateBound) {
+            val cal = java.util.Calendar.getInstance()
+            val seed = if (bound == DateBound.START) selectedDateFromMs else selectedDateToMs
+            if (seed != null) {
+                cal.timeInMillis = seed
+            }
+            android.app.DatePickerDialog(
+                this,
+                { _, year, month, day ->
+                    if (bound == DateBound.START) {
+                        selectedDateFromMs = ImageTimestampPolicy.startOfDayMs(year, month, day)
+                    } else {
+                        selectedDateToMs = ImageTimestampPolicy.endOfDayMs(year, month, day)
+                    }
+                    refreshLabels()
+                },
+                cal.get(java.util.Calendar.YEAR),
+                cal.get(java.util.Calendar.MONTH),
+                cal.get(java.util.Calendar.DAY_OF_MONTH)
+            ).show()
+        }
+
+        btnFrom.setOnClickListener { pickDate(DateBound.START) }
+        btnTo.setOnClickListener { pickDate(DateBound.END) }
+        btnClear.setOnClickListener {
+            selectedDateFromMs = null
+            selectedDateToMs = null
+            refreshLabels()
+        }
+        refreshLabels()
+
+        val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        row.addView(btnFrom, lp)
+        row.addView(tvWave)
+        row.addView(btnTo, lp)
+        row.addView(btnClear)
+        return row
+    }
+
     private fun generateAutoName(radioGroup: RadioGroup?): String {
+        if (selectedTags.isEmpty()) {
+            val from = selectedDateFromMs?.let(ImageTimestampPolicy::formatDisplayDate)
+            val to = selectedDateToMs?.let(ImageTimestampPolicy::formatDisplayDate)
+            if (from != null || to != null) {
+                return "${from ?: ""}〜${to ?: ""}"
+            }
+        }
         if (selectedTags.isEmpty()) return ""
         val joiner = if (radioGroup?.checkedRadioButtonId == radioGroup?.getChildAt(1)?.id) "＋" else " または "
         

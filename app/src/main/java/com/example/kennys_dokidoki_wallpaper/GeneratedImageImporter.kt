@@ -17,12 +17,19 @@ object GeneratedImageImporter {
         val safeDate = date.takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) } ?: "downloaded"
         val dateFolder = root.findFile(safeDate)?.takeIf { it.isDirectory } ?: root.createDirectory(safeDate)
             ?: return@withContext null
-        val originalName = remoteUri.lastPathSegment?.substringAfterLast('/')
+        val rawName = remoteUri.lastPathSegment?.substringAfterLast('/')
             ?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) }
-            ?: "GEN_${System.currentTimeMillis()}.png"
+            ?: "${ImageTimestampPolicy.formatPrefix(System.currentTimeMillis())}_GEN.png"
+        val createdMs = ImageTimestampPolicy.extractTimestampMs(rawName)
+            ?: ImageTimestampPolicy.extractTimestampMs(safeDate)
+            ?: System.currentTimeMillis()
+        val originalName = ImageTimestampPolicy.ensureTimestampPrefix(rawName, createdMs)
 
         // Re-importing the same PC image reuses the device file rather than creating "(1)" copies.
         dateFolder.findFile(originalName)?.takeIf { it.isFile }?.let { return@withContext it.uri }
+        if (rawName != originalName) {
+            dateFolder.findFile(rawName)?.takeIf { it.isFile }?.let { return@withContext it.uri }
+        }
         val extension = originalName.substringAfterLast('.', "png").lowercase()
         val mime = when (extension) {
             "jpg", "jpeg" -> "image/jpeg"

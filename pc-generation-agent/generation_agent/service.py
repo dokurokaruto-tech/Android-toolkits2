@@ -70,7 +70,7 @@ class GenerationService:
             # if the PNG was renamed into place before SQLite updated, restart reuses it.
             task["_agent_output_date"] = date
             prefix = "THUMB" if task["_agent_collection"] == "thumbnail" else "GEN"
-            task["_agent_output_base"] = f"{prefix}_{stamp}_{job_id[:8]}_{index + 1:04d}"
+            task["_agent_output_base"] = f"{stamp}_{prefix}_{job_id[:8]}_{index + 1:04d}"
         client_request_id = str(body.get("client_request_id", "")).strip()[:200]
         job, created = self.database.create_job(job_id, client_request_id, tasks)
         if created:
@@ -87,11 +87,13 @@ class GenerationService:
         tasks = [self._validate_task(task) for task in raw]
         fingerprint = hashlib.sha256(json.dumps(tasks, sort_keys=True).encode()).hexdigest()
         stamp = uuid.uuid4().hex
-        date = datetime.now().astimezone().strftime("%Y-%m-%d")
+        now_local = datetime.now().astimezone()
+        date = now_local.strftime("%Y-%m-%d")
+        ts_prefix = now_local.strftime("%Y%m%d_%H%M%S_%f")[:-3]
         for index, task in enumerate(tasks):
             prefix = "THUMB" if task["_agent_collection"] == "thumbnail" else "GEN"
             task["_agent_output_date"] = date
-            task["_agent_output_base"] = f"{prefix}_{stamp}_{index + 1:04d}"
+            task["_agent_output_base"] = f"{ts_prefix}_{prefix}_{stamp[:8]}_{index + 1:04d}"
         job = self.database.insert_next(job_id, request_id, fingerprint, tasks)
         self._wake.set()
         return self.public_job(job)

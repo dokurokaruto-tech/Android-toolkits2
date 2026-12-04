@@ -3348,6 +3348,10 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                 showImageRelinkDialog()
             })
 
+            addView(createSettingsRow("📅 スマホ内画像を作成日時先頭の名前に整理", "登録済み画像の作成日時を記録し、ファイル名を YYYYMMDD_HHmmss_... 形式へ統一します。") {
+                runTimestampRename()
+            })
+
             addView(createSettingsRow("🖥️ PC から画像タグ・迷子タグを一括復元", "SD稼働PCの生成履歴と端末内画像を照合し、失われた画像タグと迷子タグを自動復元します。") {
                 runPcTagRestore()
             })
@@ -3452,6 +3456,28 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         PcTagRestoreDialog(this) {
             refreshAllUI()
         }.show()
+    }
+
+    private fun runTimestampRename() {
+        Toast.makeText(this, "作成日時の取得とファイル名整理を実行中...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val report = ImageRelinkManager.renameDeviceImagesByTimestamp(this@MainActivity)
+            refreshAllUI()
+            val msg = buildString {
+                appendLine("対象画像: ${report.totalChecked} 枚")
+                appendLine("作成日時先頭へリネーム: ${report.renamedFiles} 枚")
+                appendLine("すでに日時先頭: ${report.alreadyPrefixed} 枚")
+                appendLine("作成日時を新規記録: ${report.timestampsIndexed} 枚")
+                if (report.skippedProtected > 0) {
+                    append("OS保護等でリネーム不可（日時のみ記録）: ${report.skippedProtected} 枚")
+                }
+            }.trim()
+            AlertDialog.Builder(this@MainActivity, R.style.Theme_Kennys_dokidoki_wallpaper)
+                .setTitle("作成日時ファイル名整理の結果")
+                .setMessage(msg)
+                .setPositiveButton("OK", null)
+                .show()
+        }
     }
 
     private fun runRecursiveFolderImport(treeUri: Uri) {

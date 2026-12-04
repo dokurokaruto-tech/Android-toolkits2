@@ -28,6 +28,14 @@ data class FolderImportReport(
     val rescuedTags: Int
 )
 
+data class TimestampRenameReport(
+    val totalChecked: Int,
+    val renamedFiles: Int,
+    val alreadyPrefixed: Int,
+    val timestampsIndexed: Int,
+    val skippedProtected: Int
+)
+
 /**
  * 再インストール等で権限切れ・参照切れになった画像・プロンプトカード・プリセットのサムネイル再紐づけ、
  * および親フォルダ指定によるサブフォルダ包括一括取り込みを担うサービス層。
@@ -129,6 +137,90 @@ internal object ImageRelinkManager {
             relinkedCount = relinkedCount,
             skippedDuplicateCount = skippedDuplicateCount,
             rescuedTags = rescuedTags
+        )
+    }
+
+    /**
+     * スマホ内の登録済み画像について作成日時を確定し、リネーム可能なファイル（SAF / file://）を
+     * 「YYYYMMDD_HHmmss_元ファイル名」へ統一する。保護された MediaStore ファイルは日時のみ記録する。
+     */
+    suspend fun renameDeviceImagesByTimestamp(context: Context): TimestampRenameReport = withContext(Dispatchers.IO) {
+        val entries = DataManager.allImages.toList()
+        var renamed = 0
+        var alreadyPrefixed = 0
+        var timestampsIndexed = 0
+        var skippedProtected = 0
+        var modified = false
+
+        for (entry in entries) {
+            val resolvedMs = ImageTimestampPolicy.resolveCreatedAtMs(context, entry.uri, entry.createdAtMs)
+            if (entry.createdAtMs <= 0L && resolvedMs > 0L) {
+                entry.createdAtMs = resolvedMs
+                timestampsIndexed++
+                modified = true
+            }
+
+            val scheme = entry.uri.scheme?.lowercase().orEmpty()
+            if (scheme == "http" || scheme == "https") {
+                skippedProtected++
+                continue
+            }
+
+            if (scheme == "file") {
+                val path = entry.uri.path ?: continue
+                val file = java.io.File(path)
+                if (!file.isFile) {
+                    skippedProtected++
+                    continue
+                }
+                val newName = ImageTimestampPolicy.ensureTimestampPrefix(file.name, resolvedMs)
+                if (newName == file.name) {
+                    alreadyPrefixed++
+                    continue
+                }
+                val dst = java.io.File(file.parentFile, newName)
+                if (!dst.exists() && file.renameTo(dst)) {
+                    entry.uri = Uri.fromFile(dst)
+                    renamed++
+                    modified = true
+                } else {
+                    skippedProtected++
+                }
+                continue
+            }
+
+            if (scheme == "content") {
+                val doc = runCatching { DocumentFile.fromSingleUri(context, entry.uri) }.getOrNull()
+                val curName = doc?.name.orEmpty().trim()
+                if (doc == null || curName.isEmpty()) {
+                    skippedProtected++
+                    continue
+                }
+                val newName = ImageTimestampPolicy.ensureTimestampPrefix(curName, resolvedMs)
+                if (newName == curName) {
+                    alreadyPrefixed++
+                    continue
+                }
+                val ok = runCatching { doc.renameTo(newName) }.getOrDefault(false)
+                if (ok) {
+                    entry.uri = doc.uri
+                    renamed++
+                    modified = true
+                } else {
+                    skippedProtected++
+                }
+            }
+        }
+
+        if (modified) {
+            DataManager.saveData(context, createBackup = true)
+        }
+        TimestampRenameReport(
+            totalChecked = entries.size,
+            renamedFiles = renamed,
+            alreadyPrefixed = alreadyPrefixed,
+            timestampsIndexed = timestampsIndexed,
+            skippedProtected = skippedProtected
         )
     }
 

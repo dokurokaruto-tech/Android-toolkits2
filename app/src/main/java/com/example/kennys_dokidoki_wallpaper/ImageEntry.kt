@@ -12,7 +12,8 @@ data class ImageEntry(
     var cropRect: RectF? = null, // クロップ範囲（0.0〜1.0の比率で保存するわ）
     var description: String? = null,
     // PC閲覧専用。永続DBには保存せず、一覧では圧縮版、全画面では uri の原寸を使う。
-    var thumbnailUri: Uri? = null
+    var thumbnailUri: Uri? = null,
+    var createdAtMs: Long = 0L
 ) {
     val displayUri: Uri
         get() = croppedUri ?: uri

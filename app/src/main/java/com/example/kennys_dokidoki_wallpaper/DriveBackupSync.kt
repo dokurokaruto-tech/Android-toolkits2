@@ -700,10 +700,14 @@ internal object DriveBackupSync {
 
         val hashPrefix = sha256Bytes(bytes).take(16)
         val origName = extractSafeName(uri)
-        val cloudName = "${hashPrefix}_$origName"
-        val existingId = remoteMap[cloudName]
-        if (!existingId.isNullOrBlank()) {
-            manifest[uri.toString()] = VaultMediaRecord(category, cloudName, existingId)
+        val createdMs = ImageTimestampPolicy.resolveCreatedAtMs(app, uri)
+        val stamp = ImageTimestampPolicy.formatPrefix(createdMs)
+        val cloudName = "${stamp}_${hashPrefix}_$origName"
+        val legacyCloudName = "${hashPrefix}_$origName"
+        val existingEntry = remoteMap[cloudName]?.let { cloudName to it }
+            ?: remoteMap[legacyCloudName]?.let { legacyCloudName to it }
+        if (existingEntry != null) {
+            manifest[uri.toString()] = VaultMediaRecord(category, existingEntry.first, existingEntry.second)
             return MediaSyncOutcome.DEDUPLICATED
         }
 
