@@ -63,7 +63,8 @@ data class MusicTrack(
     val isFavorite: Boolean = false,
     val addedAtMs: Long = 0L,
     val lastPlayedAtMs: Long = 0L,
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val bgColorArgb: Int? = null
 ) {
     /** 歌手名・アルバム名から自動付与される音楽タグ */
     fun autoTags(): List<String> {

@@ -2,8 +2,11 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import java.io.File
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.ImageButton
@@ -43,6 +46,7 @@ internal class MusicNowPlayingDialog(
     private var draggingSeekBar = false
     private var lastArtPath: String? = null
     private var lastTagTrackKey: String? = null
+    private var lastThemeKey: String? = null
 
     fun show() {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_music_now_playing, null)
@@ -61,6 +65,7 @@ internal class MusicNowPlayingDialog(
 
         val btnDismiss = view.findViewById<ImageButton>(R.id.btn_now_dismiss)
         val tvQueuePos = view.findViewById<TextView>(R.id.tv_now_queue_pos)
+        val btnBgColor = view.findViewById<ImageButton>(R.id.btn_now_bg_color)
         val btnAddPlaylist = view.findViewById<ImageButton>(R.id.btn_now_add_playlist)
         val ivPlaceholder = view.findViewById<ImageView>(R.id.iv_now_placeholder)
         val ivArt = view.findViewById<ImageView>(R.id.iv_now_art)
@@ -79,6 +84,10 @@ internal class MusicNowPlayingDialog(
         val btnRepeat = view.findViewById<ImageButton>(R.id.btn_now_repeat)
 
         btnDismiss.setOnClickListener { dlg.dismiss() }
+        btnBgColor.setOnClickListener {
+            val currentTrack = MusicPlayerController.state.value.currentTrack ?: return@setOnClickListener
+            context.startActivity(MusicBgColorPickerActivity.createIntent(context, currentTrack.id))
+        }
         btnAddPlaylist.setOnClickListener {
             MusicPlayerController.state.value.currentTrack?.let(onAddToPlaylist)
         }
@@ -133,6 +142,30 @@ internal class MusicNowPlayingDialog(
                 if (lastArtPath != track.artPath) {
                     lastArtPath = track.artPath
                     MusicArtworkBinder.bind(ivArt, ivPlaceholder, track.artPath)
+                }
+
+                val themeKey = "${track.id}:${track.artPath}:${track.bgColorArgb}"
+                if (lastThemeKey != themeKey) {
+                    lastThemeKey = themeKey
+                    val bmp = (track.artPath ?: track.thumbPath)?.let { path ->
+                        val f = File(path)
+                        if (f.isFile) runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull() else null
+                    }
+                    val theme = MusicColorExtractor.resolve(track, bmp)
+                    bmp?.recycle()
+                    root.setBackgroundColor(theme.backgroundArgb)
+                    tvTitle.setTextColor(theme.foregroundArgb)
+                    tvArtist.setTextColor(theme.mutedForegroundArgb)
+                    tvQueuePos.setTextColor(theme.mutedForegroundArgb)
+                    tvElapsed.setTextColor(theme.mutedForegroundArgb)
+                    tvDuration.setTextColor(theme.mutedForegroundArgb)
+                    btnDismiss.setColorFilter(theme.foregroundArgb)
+                    btnBgColor.setColorFilter(theme.foregroundArgb)
+                    btnAddPlaylist.setColorFilter(theme.foregroundArgb)
+                    btnPrev.setColorFilter(theme.foregroundArgb)
+                    btnNext.setColorFilter(theme.foregroundArgb)
+                    seekBar.progressTintList = ColorStateList.valueOf(theme.accentArgb)
+                    seekBar.thumbTintList = ColorStateList.valueOf(theme.accentArgb)
                 }
 
                 val tagKey = "${track.id}:${track.effectiveTags().joinToString("|")}"

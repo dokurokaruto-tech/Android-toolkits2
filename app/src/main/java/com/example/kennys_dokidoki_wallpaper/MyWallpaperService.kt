@@ -1573,9 +1573,18 @@ class MyWallpaperService : WallpaperService() {
             MusicLibraryStore.ensureLoaded(applicationContext)
             if (musicStateJob?.isActive != true) {
                 musicStateJob = engineScope.launch {
-                    MusicPlayerController.state.collect {
-                        if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
-                            draw()
+                    launch {
+                        MusicPlayerController.state.collect {
+                            if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                draw()
+                            }
+                        }
+                    }
+                    launch {
+                        MusicLibraryStore.snapshot.collect {
+                            if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                draw()
+                            }
                         }
                     }
                 }
@@ -1589,8 +1598,8 @@ class MyWallpaperService : WallpaperService() {
         }
 
         private fun handleMusicTap(x: Float, y: Float): Boolean {
-            return when (musicRenderer.hitTest(x, y)) {
-                MusicWallpaperAction.PLAY_PAUSE -> {
+            return when (val hit = musicRenderer.hitTest(x, y)) {
+                MusicWallpaperHit.PlayPause -> {
                     MusicLibraryStore.ensureLoaded(applicationContext)
                     if (MusicPlayerController.state.value.currentTrack == null) {
                         val tracks = MusicLibraryStore.snapshot.value.tracks
@@ -1602,15 +1611,40 @@ class MyWallpaperService : WallpaperService() {
                     }
                     true
                 }
-                MusicWallpaperAction.PREVIOUS -> {
+                MusicWallpaperHit.Previous -> {
                     MusicPlayerController.previous(applicationContext)
                     true
                 }
-                MusicWallpaperAction.NEXT -> {
+                MusicWallpaperHit.Next -> {
                     MusicPlayerController.next(applicationContext)
                     true
                 }
-                MusicWallpaperAction.NONE -> false
+                MusicWallpaperHit.Repeat -> {
+                    MusicPlayerController.cycleRepeat()
+                    true
+                }
+                MusicWallpaperHit.Shuffle -> {
+                    MusicPlayerController.toggleShuffle()
+                    true
+                }
+                is MusicWallpaperHit.Seek -> {
+                    val dur = MusicPlayerController.state.value.durationMs
+                    if (dur > 0L) {
+                        MusicPlayerController.seekTo((dur * hit.fraction).toLong())
+                    }
+                    true
+                }
+                MusicWallpaperHit.OpenColorPicker -> {
+                    MusicLibraryStore.ensureLoaded(applicationContext)
+                    val track = MusicPlayerController.state.value.currentTrack
+                        ?: MusicLibraryStore.snapshot.value.tracks.firstOrNull()
+                    if (track != null) {
+                        val intent = MusicBgColorPickerActivity.createIntent(applicationContext, track.id)
+                        launchActivityFromWallpaper(intent, ToolFinderSpec.HOME_ACTIVITY_REQUEST_CODE + 1)
+                    }
+                    true
+                }
+                MusicWallpaperHit.None -> false
             }
         }
 

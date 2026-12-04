@@ -143,6 +143,12 @@
             android:exported="false" />
 
         <activity
+            android:name=".MusicBgColorPickerActivity"
+            android:theme="@style/Theme.TransparentOverlay"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
+        <activity
             android:name=".GenerationLivePreviewActivity"
             android:theme="@style/Theme.AppCompat.NoActionBar"
             android:exported="false" />

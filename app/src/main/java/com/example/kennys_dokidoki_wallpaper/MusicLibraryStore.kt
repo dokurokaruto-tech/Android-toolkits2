@@ -125,7 +125,8 @@ object MusicLibraryStore {
                     isFavorite = existing.isFavorite,
                     addedAtMs = if (existing.addedAtMs > 0L) existing.addedAtMs else track.addedAtMs,
                     lastPlayedAtMs = existing.lastPlayedAtMs,
-                    tags = mergedTags
+                    tags = mergedTags,
+                    bgColorArgb = track.bgColorArgb ?: existing.bgColorArgb
                 )
             } else {
                 track
@@ -161,6 +162,18 @@ object MusicLibraryStore {
             current.copy(
                 tracks = current.tracks.map { track ->
                     if (track.id == trackId) track.copy(tags = finalTags) else track
+                }
+            )
+        }
+        MusicPlayerController.syncLibrary(_snapshot.value.tracks)
+    }
+
+    /** 楽曲個別の背景色（null ならジャケットから自動抽出）を保存し Drive 自動同期を予約する */
+    fun updateTrackBgColor(context: Context, trackId: String, bgColorArgb: Int?) {
+        update(context) { current ->
+            current.copy(
+                tracks = current.tracks.map { track ->
+                    if (track.id == trackId) track.copy(bgColorArgb = bgColorArgb) else track
                 }
             )
         }
@@ -343,6 +356,7 @@ object MusicLibraryStore {
                     put("addedAtMs", t.addedAtMs)
                     put("lastPlayedAtMs", t.lastPlayedAtMs)
                     put("tags", JSONArray(t.tags))
+                    put("bgColorArgb", t.bgColorArgb ?: JSONObject.NULL)
                 })
             }
         })
@@ -390,6 +404,8 @@ object MusicLibraryStore {
                             }
                         }
                     }
+                    val bgColorObj = o.opt("bgColorArgb")
+                    val parsedBgColor = if (bgColorObj is Number) bgColorObj.toInt() else null
                     tracks.add(
                         MusicTrack(
                             id = o.optString("id"),
@@ -405,7 +421,8 @@ object MusicLibraryStore {
                             isFavorite = o.optBoolean("isFavorite", false),
                             addedAtMs = o.optLong("addedAtMs", 0L),
                             lastPlayedAtMs = o.optLong("lastPlayedAtMs", 0L),
-                            tags = parsedTags
+                            tags = parsedTags,
+                            bgColorArgb = parsedBgColor
                         )
                     )
                 }
