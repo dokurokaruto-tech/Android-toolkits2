@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/music_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <!-- ジャケットプレビュー + 変更ボタン -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:layout_width="96dp"
+                android:layout_height="96dp"
+                android:background="#1E212B">
+
+                <ImageView
+                    android:id="@+id/iv_edit_track_placeholder"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_home_music"
+                    app:tint="@color/music_text_secondary" />
+
+                <ImageView
+                    android:id="@+id/iv_edit_track_art"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="centerCrop"
+                    android:visibility="gone" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="14dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_edit_pick_art"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="ジャケット画像を変更"
+                    android:textColor="@color/music_text_primary"
+                    app:strokeColor="@color/music_accent"
+                    tools:ignore="HardcodedText" />
+
+                <TextView
+                    android:id="@+id/tv_edit_art_note"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="OGG はファイル本体にもタグと画像を保存します"
+                    android:textColor="@color/music_text_secondary"
+                    android:textSize="11sp"
+                    tools:ignore="HardcodedText" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="曲名"
+            android:textColor="@color/music_text_secondary"
+            android:textSize="12sp"
+            tools:ignore="HardcodedText" />
+
+        <EditText
+            android:id="@+id/et_edit_track_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="曲名"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textColor="@color/music_text_primary"
+            android:textColorHint="@color/music_text_secondary"
+            tools:ignore="HardcodedText" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="アーティスト"
+            android:textColor="@color/music_text_secondary"
+            android:textSize="12sp"
+            tools:ignore="HardcodedText" />
+
+        <EditText
+            android:id="@+id/et_edit_track_artist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="アーティスト"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textColor="@color/music_text_primary"
+            android:textColorHint="@color/music_text_secondary"
+            tools:ignore="HardcodedText" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="アルバム"
+            android:textColor="@color/music_text_secondary"
+            android:textSize="12sp"
+            tools:ignore="HardcodedText" />
+
+        <EditText
+            android:id="@+id/et_edit_track_album"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="アルバム名"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textColor="@color/music_text_primary"
+            android:textColorHint="@color/music_text_secondary"
+            tools:ignore="HardcodedText" />
+
+        <LinearLayout
+            android:id="@+id/layout_edit_busy"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:layout_width="20dp"
+                android:layout_height="20dp" />
+
+            <TextView
+                android:id="@+id/tv_edit_busy_msg"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:text="保存中..."
+                android:textColor="@color/music_text_primary"
+                android:textSize="13sp"
+                tools:ignore="HardcodedText" />
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_edit_save_local"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="端末に保存"
+            tools:ignore="HardcodedText" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_edit_save_drive"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="保存して Google Drive に上書き"
+            android:textColor="@color/music_accent"
+            app:strokeColor="@color/music_accent"
+            tools:ignore="HardcodedText" />
+
+        <TextView
+            android:id="@+id/btn_edit_drive_config"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginTop="8dp"
+            android:padding="6dp"
+            android:text="Drive 上書き設定 (GAS) を変更"
+            android:textColor="@color/music_text_secondary"
+            android:textSize="12sp"
+            tools:ignore="HardcodedText" />
+
+    </LinearLayout>
+</ScrollView>

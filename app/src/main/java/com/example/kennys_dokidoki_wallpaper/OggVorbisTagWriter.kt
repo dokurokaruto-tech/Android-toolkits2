@@ -1,0 +1,453 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
+
+enum class CoverUpdateMode {
+    KEEP,
+    REPLACE,
+    CLEAR
+}
+
+/**
+ * OGG Vorbis ファイルの Vorbis Comment（曲名・アーティスト・アルバム・埋め込みジャケット）を
+ * 外部ライブラリなしで書き換えるドライバ層。
+ */
+object OggVorbisTagWriter {
+
+    private const val OGG_MAGIC = "OggS"
+    private const val OGG_HEADER_SIZE = 27
+    private const val MAX_SEGMENTS_PER_PAGE = 255
+    private const val MAX_SEGMENT_SIZE = 255
+    private const val FLAG_CONTINUATION = 0x01
+    private const val VORBIS_COMMENT_PACKET_TYPE = 0x03
+    private const val VORBIS_SETUP_PACKET_TYPE = 0x05
+    private const val VORBIS_SIGNATURE = "vorbis"
+    private const val FLAC_FRONT_COVER_TYPE = 3
+    private const val FLAC_COLOR_DEPTH = 24
+    private const val MIME_JPEG = "image/jpeg"
+    private const val KEY_TITLE = "TITLE"
+    private const val KEY_ARTIST = "ARTIST"
+    private const val KEY_ALBUM = "ALBUM"
+    private const val KEY_PICTURE = "METADATA_BLOCK_PICTURE"
+    private const val CRC_POLY = 0x04C11DB7
+
+    private val crcTable: IntArray = buildCrcTable()
+
+    private class OggPage(
+        val version: Int,
+        val headerType: Int,
+        val granulePosition: Long,
+        val serialNumber: Int,
+        val pageSequence: Int,
+        val segments: ByteArray,
+        val payload: ByteArray
+    )
+
+    fun updateTags(
+        oggFile: File,
+        title: String,
+        artist: String,
+        album: String,
+        coverMode: CoverUpdateMode,
+        coverJpeg: ByteArray? = null
+    ) {
+        val raw = oggFile.readBytes()
+        val pages = parsePages(raw)
+        if (pages.size < 2) {
+            throw IOException("OGG ファイル構造が不正です。")
+        }
+
+        val idPage = pages[0]
+        val (headerPackets, audioPageStartIndex) = extractHeaderPackets(pages)
+        if (headerPackets.size < 2) {
+            throw IOException("Vorbis ヘッダーが見つかりません。")
+        }
+
+        val commentPacket = headerPackets[0]
+        val setupPacket = headerPackets[1]
+        val newCommentPacket = rebuildCommentPacket(
+            oldPacket = commentPacket,
+            title = title,
+            artist = artist,
+            album = album,
+            coverMode = coverMode,
+            coverJpeg = coverJpeg
+        )
+
+        val newHeaderPages = buildHeaderPages(
+            serialNumber = idPage.serialNumber,
+            startSequence = 1,
+            packets = listOf(newCommentPacket, setupPacket)
+        )
+
+        val seqOffset = (1 + newHeaderPages.size) - audioPageStartIndex
+        val tmpFile = File(oggFile.parentFile, "${oggFile.name}.tagtmp")
+        FileOutputStream(tmpFile).use { out ->
+            out.write(serializePage(idPage, idPage.pageSequence))
+            for (page in newHeaderPages) {
+                out.write(serializePage(page, page.pageSequence))
+            }
+            for (i in audioPageStartIndex until pages.size) {
+                val page = pages[i]
+                out.write(serializePage(page, page.pageSequence + seqOffset))
+            }
+            out.flush()
+        }
+
+        if (oggFile.exists() && !oggFile.delete()) {
+            tmpFile.copyTo(oggFile, overwrite = true)
+            tmpFile.delete()
+            return
+        }
+        if (!tmpFile.renameTo(oggFile)) {
+            tmpFile.copyTo(oggFile, overwrite = true)
+            tmpFile.delete()
+        }
+    }
+
+    private fun parsePages(raw: ByteArray): List<OggPage> {
+        val pages = mutableListOf<OggPage>()
+        var offset = 0
+        while (offset + OGG_HEADER_SIZE <= raw.size) {
+            if (raw[offset] != 'O'.code.toByte() ||
+                raw[offset + 1] != 'g'.code.toByte() ||
+                raw[offset + 2] != 'g'.code.toByte() ||
+                raw[offset + 3] != 'S'.code.toByte()
+            ) {
+                throw IOException("OGG ページヘッダーが不正です (offset=$offset)。")
+            }
+            val buf = ByteBuffer.wrap(raw, offset, OGG_HEADER_SIZE)
+                .slice()
+                .order(ByteOrder.LITTLE_ENDIAN)
+            val version = buf.get(4).toInt() and 0xFF
+            val headerType = buf.get(5).toInt() and 0xFF
+            val granule = buf.getLong(6)
+            val serial = buf.getInt(14)
+            val sequence = buf.getInt(18)
+            val segCount = buf.get(26).toInt() and 0xFF
+
+            val segStart = offset + OGG_HEADER_SIZE
+            val segEnd = segStart + segCount
+            if (segEnd > raw.size) {
+                throw IOException("OGG セグメントテーブルが途中で切れています。")
+            }
+            val segments = raw.copyOfRange(segStart, segEnd)
+            var payloadSize = 0
+            for (seg in segments) {
+                payloadSize += seg.toInt() and 0xFF
+            }
+            val payloadEnd = segEnd + payloadSize
+            if (payloadEnd > raw.size) {
+                throw IOException("OGG ペイロードが途中で切れています。")
+            }
+            val payload = raw.copyOfRange(segEnd, payloadEnd)
+            pages.add(OggPage(version, headerType, granule, serial, sequence, segments, payload))
+            offset = payloadEnd
+        }
+        return pages
+    }
+
+    // Page 1 以降から Comment (0x03) と Setup (0x05) パケットを組み立て、最初の音声ページ位置を返す。
+    private fun extractHeaderPackets(pages: List<OggPage>): Pair<List<ByteArray>, Int> {
+        val packets = mutableListOf<ByteArray>()
+        var current = ByteArrayOutputStream()
+        var pageIndex = 1
+
+        while (pageIndex < pages.size && packets.size < 2) {
+            val page = pages[pageIndex]
+            var pos = 0
+            for (segByte in page.segments) {
+                val len = segByte.toInt() and 0xFF
+                current.write(page.payload, pos, len)
+                pos += len
+                if (len < MAX_SEGMENT_SIZE) {
+                    packets.add(current.toByteArray())
+                    current = ByteArrayOutputStream()
+                }
+            }
+            pageIndex++
+        }
+        return packets to pageIndex
+    }
+
+    private fun rebuildCommentPacket(
+        oldPacket: ByteArray,
+        title: String,
+        artist: String,
+        album: String,
+        coverMode: CoverUpdateMode,
+        coverJpeg: ByteArray?
+    ): ByteArray {
+        val (vendor, existingComments) = parseVorbisComment(oldPacket)
+        val filtered = mutableListOf<Pair<String, String>>()
+
+        for ((key, value) in existingComments) {
+            val upper = key.uppercase()
+            if (upper == KEY_TITLE || upper == KEY_ARTIST || upper == KEY_ALBUM) {
+                continue
+            }
+            if (upper == KEY_PICTURE && coverMode != CoverUpdateMode.KEEP) {
+                continue
+            }
+            filtered.add(key to value)
+        }
+
+        if (title.isNotBlank()) {
+            filtered.add(KEY_TITLE to title.trim())
+        }
+        if (artist.isNotBlank()) {
+            filtered.add(KEY_ARTIST to artist.trim())
+        }
+        if (album.isNotBlank()) {
+            filtered.add(KEY_ALBUM to album.trim())
+        }
+        if (coverMode == CoverUpdateMode.REPLACE && coverJpeg != null && coverJpeg.isNotEmpty()) {
+            filtered.add(KEY_PICTURE to encodeFlacPicture(coverJpeg))
+        }
+
+        return serializeVorbisComment(vendor, filtered)
+    }
+
+    private fun parseVorbisComment(packet: ByteArray): Pair<String, List<Pair<String, String>>> {
+        if (packet.size < 15 || packet[0].toInt() != VORBIS_COMMENT_PACKET_TYPE) {
+            throw IOException("Vorbis Comment パケットではありません。")
+        }
+        val sig = String(packet, 1, 6, Charsets.US_ASCII)
+        if (sig != VORBIS_SIGNATURE) {
+            throw IOException("Vorbis シグネチャが一致しません。")
+        }
+
+        val buf = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
+        var pos = 7
+        val vendorLen = buf.getInt(pos)
+        pos += 4
+        val vendor = String(packet, pos, vendorLen, Charsets.UTF_8)
+        pos += vendorLen
+
+        val count = buf.getInt(pos)
+        pos += 4
+        val comments = mutableListOf<Pair<String, String>>()
+        for (i in 0 until count) {
+            if (pos + 4 > packet.size) {
+                break
+            }
+            val len = buf.getInt(pos)
+            pos += 4
+            if (len < 0 || pos + len > packet.size) {
+                break
+            }
+            val entry = String(packet, pos, len, Charsets.UTF_8)
+            pos += len
+            val eq = entry.indexOf('=')
+            if (eq > 0) {
+                comments.add(entry.substring(0, eq) to entry.substring(eq + 1))
+            }
+        }
+        return vendor to comments
+    }
+
+    private fun serializeVorbisComment(vendor: String, comments: List<Pair<String, String>>): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(VORBIS_COMMENT_PACKET_TYPE)
+        out.write(VORBIS_SIGNATURE.toByteArray(Charsets.US_ASCII))
+
+        val vendorBytes = vendor.toByteArray(Charsets.UTF_8)
+        writeIntLE(out, vendorBytes.size)
+        out.write(vendorBytes)
+
+        writeIntLE(out, comments.size)
+        for ((k, v) in comments) {
+            val entryBytes = "$k=$v".toByteArray(Charsets.UTF_8)
+            writeIntLE(out, entryBytes.size)
+            out.write(entryBytes)
+        }
+        // Framing bit (required by Vorbis spec)
+        out.write(0x01)
+        return out.toByteArray()
+    }
+
+    private fun encodeFlacPicture(jpegBytes: ByteArray): String {
+        val (width, height) = readJpegDimensions(jpegBytes)
+        val mimeBytes = MIME_JPEG.toByteArray(Charsets.US_ASCII)
+        val descBytes = "Front Cover".toByteArray(Charsets.UTF_8)
+
+        val out = ByteArrayOutputStream(32 + mimeBytes.size + descBytes.size + jpegBytes.size)
+        writeIntBE(out, FLAC_FRONT_COVER_TYPE)
+        writeIntBE(out, mimeBytes.size)
+        out.write(mimeBytes)
+        writeIntBE(out, descBytes.size)
+        out.write(descBytes)
+        writeIntBE(out, width)
+        writeIntBE(out, height)
+        writeIntBE(out, FLAC_COLOR_DEPTH)
+        writeIntBE(out, 0)
+        writeIntBE(out, jpegBytes.size)
+        out.write(jpegBytes)
+        return Base64.getEncoder().encodeToString(out.toByteArray())
+    }
+
+    // JPEG SOF マーカーから幅・高さを取得する（Android BitmapFactory 非依存）。
+    private fun readJpegDimensions(data: ByteArray): Pair<Int, Int> {
+        if (data.size < 4 || (data[0].toInt() and 0xFF) != 0xFF || (data[1].toInt() and 0xFF) != 0xD8) {
+            return 0 to 0
+        }
+        var pos = 2
+        while (pos + 9 < data.size) {
+            if ((data[pos].toInt() and 0xFF) != 0xFF) {
+                pos++
+                continue
+            }
+            val marker = data[pos + 1].toInt() and 0xFF
+            pos += 2
+            if (marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (marker in 0xD0..0xD7)) {
+                continue
+            }
+            if (pos + 2 > data.size) {
+                break
+            }
+            val segLen = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF)
+            val isSof = marker in listOf(0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB)
+            if (isSof && pos + 7 < data.size) {
+                val height = ((data[pos + 3].toInt() and 0xFF) shl 8) or (data[pos + 4].toInt() and 0xFF)
+                val width = ((data[pos + 5].toInt() and 0xFF) shl 8) or (data[pos + 6].toInt() and 0xFF)
+                return width to height
+            }
+            if (segLen < 2) {
+                break
+            }
+            pos += segLen
+        }
+        return 0 to 0
+    }
+
+    private fun buildHeaderPages(
+        serialNumber: Int,
+        startSequence: Int,
+        packets: List<ByteArray>
+    ): List<OggPage> {
+        val pages = mutableListOf<OggPage>()
+        var seq = startSequence
+        var segList = ByteArrayOutputStream()
+        var payloadBuf = ByteArrayOutputStream()
+        var pageStartsContinued = false
+        var pageHasCompletedPacket = false
+
+        fun flushPage() {
+            if (segList.size() == 0) {
+                return
+            }
+            val granule = if (pageHasCompletedPacket) 0L else -1L
+            val flags = if (pageStartsContinued) FLAG_CONTINUATION else 0
+            pages.add(
+                OggPage(
+                    version = 0,
+                    headerType = flags,
+                    granulePosition = granule,
+                    serialNumber = serialNumber,
+                    pageSequence = seq++,
+                    segments = segList.toByteArray(),
+                    payload = payloadBuf.toByteArray()
+                )
+            )
+            segList = ByteArrayOutputStream()
+            payloadBuf = ByteArrayOutputStream()
+            pageHasCompletedPacket = false
+        }
+
+        for ((packetIdx, packet) in packets.withIndex()) {
+            var pos = 0
+            while (true) {
+                val remaining = packet.size - pos
+                val chunk = minOf(remaining, MAX_SEGMENT_SIZE)
+                if (segList.size() >= MAX_SEGMENTS_PER_PAGE) {
+                    flushPage()
+                    pageStartsContinued = pos > 0
+                }
+                segList.write(chunk)
+                if (chunk > 0) {
+                    payloadBuf.write(packet, pos, chunk)
+                    pos += chunk
+                }
+                if (chunk < MAX_SEGMENT_SIZE) {
+                    pageHasCompletedPacket = true
+                    break
+                }
+            }
+            val isLastPacket = packetIdx == packets.lastIndex
+            if (isLastPacket) {
+                flushPage()
+            }
+        }
+        return pages
+    }
+
+    private fun serializePage(page: OggPage, sequenceNumber: Int): ByteArray {
+        val totalSize = OGG_HEADER_SIZE + page.segments.size + page.payload.size
+        val out = ByteArray(totalSize)
+        val buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+
+        out[0] = OGG_MAGIC[0].code.toByte()
+        out[1] = OGG_MAGIC[1].code.toByte()
+        out[2] = OGG_MAGIC[2].code.toByte()
+        out[3] = OGG_MAGIC[3].code.toByte()
+        out[4] = page.version.toByte()
+        out[5] = page.headerType.toByte()
+        buf.putLong(6, page.granulePosition)
+        buf.putInt(14, page.serialNumber)
+        buf.putInt(18, sequenceNumber)
+        buf.putInt(22, 0)
+        out[26] = page.segments.size.toByte()
+
+        System.arraycopy(page.segments, 0, out, OGG_HEADER_SIZE, page.segments.size)
+        System.arraycopy(page.payload, 0, out, OGG_HEADER_SIZE + page.segments.size, page.payload.size)
+
+        val crc = computeOggCrc(out)
+        buf.putInt(22, crc)
+        return out
+    }
+
+    private fun computeOggCrc(data: ByteArray): Int {
+        var crc = 0
+        for (b in data) {
+            val idx = ((crc ushr 24) xor (b.toInt() and 0xFF)) and 0xFF
+            crc = (crc shl 8) xor crcTable[idx]
+        }
+        return crc
+    }
+
+    private fun buildCrcTable(): IntArray {
+        val table = IntArray(256)
+        for (i in 0 until 256) {
+            var r = i shl 24
+            for (j in 0 until 8) {
+                r = if ((r and Int.MIN_VALUE) != 0) {
+                    (r shl 1) xor CRC_POLY
+                } else {
+                    r shl 1
+                }
+            }
+            table[i] = r
+        }
+        return table
+    }
+
+    private fun writeIntLE(out: ByteArrayOutputStream, value: Int) {
+        out.write(value and 0xFF)
+        out.write((value ushr 8) and 0xFF)
+        out.write((value ushr 16) and 0xFF)
+        out.write((value ushr 24) and 0xFF)
+    }
+
+    private fun writeIntBE(out: ByteArrayOutputStream, value: Int) {
+        out.write((value ushr 24) and 0xFF)
+        out.write((value ushr 16) and 0xFF)
+        out.write((value ushr 8) and 0xFF)
+        out.write(value and 0xFF)
+    }
+}

@@ -52,6 +52,7 @@ class MusicActivity : AppCompatActivity() {
     private var activeTabId: Int = R.id.music_nav_library
     private var detailScreen: DetailScreen? = null
     private var lastMiniArtPath: String? = null
+    private var pendingCoverCallback: ((ByteArray) -> Unit)? = null
 
     private lateinit var tabHome: View
     private lateinit var tabLibrary: View
@@ -103,6 +104,24 @@ class MusicActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val count = MusicLocalImporter.importUris(this@MusicActivity, uris)
             Toast.makeText(this@MusicActivity, "${count}曲を取り込みました", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val coverImagePicker = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val callback = pendingCoverCallback
+        pendingCoverCallback = null
+        if (uri == null || callback == null) {
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            val bytes = MusicTrackEditor.readImageBytes(this@MusicActivity, uri)
+            if (bytes == null) {
+                Toast.makeText(this@MusicActivity, "画像の読み込みに失敗しました", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            callback(bytes)
         }
     }
 
@@ -500,11 +519,13 @@ class MusicActivity : AppCompatActivity() {
         popup.menu.add(0, 1, 0, "新しいプレイリストを作成")
         popup.menu.add(0, 2, 1, "Google Drive フォルダを取り込む")
         popup.menu.add(0, 3, 2, "端末の音声ファイルを追加")
+        popup.menu.add(0, 4, 3, "Google Drive 上書き設定 (GAS)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> showCreatePlaylistDialog()
                 2 -> openDriveDialog(null)
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))
+                4 -> MusicTrackEditDialog.showDriveConfigDialog(this)
             }
             true
         }
@@ -566,14 +587,16 @@ class MusicActivity : AppCompatActivity() {
 
     private fun showTrackMenu(track: MusicTrack, anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "プレイリストに追加")
+        popup.menu.add(0, 4, 0, "曲情報・ジャケットを編集")
+        popup.menu.add(0, 1, 1, "プレイリストに追加")
         val currentPlaylist = (detailScreen as? DetailScreen.Playlist)?.playlistId
         if (currentPlaylist != null) {
-            popup.menu.add(0, 2, 1, "このプレイリストから外す")
+            popup.menu.add(0, 2, 2, "このプレイリストから外す")
         }
-        popup.menu.add(0, 3, 2, "端末から曲を削除")
+        popup.menu.add(0, 3, 3, "端末から曲を削除")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                4 -> openTrackEditor(track)
                 1 -> showAddToPlaylistDialog(track)
                 2 -> if (currentPlaylist != null) {
                     MusicLibraryStore.removeTrackFromPlaylist(this, currentPlaylist, track.id)
@@ -583,6 +606,17 @@ class MusicActivity : AppCompatActivity() {
             true
         }
         popup.show()
+    }
+
+    private fun openTrackEditor(track: MusicTrack) {
+        MusicTrackEditDialog(
+            context = this,
+            track = track,
+            onPickImage = { onPicked ->
+                pendingCoverCallback = onPicked
+                coverImagePicker.launch("image/*")
+            }
+        ).show()
     }
 
     private fun showAddToPlaylistDialog(track: MusicTrack) {

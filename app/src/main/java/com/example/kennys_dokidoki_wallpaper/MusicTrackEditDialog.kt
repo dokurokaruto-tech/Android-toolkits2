@@ -1,0 +1,213 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * 楽曲の曲名・アーティスト・アルバム・ジャケット画像を編集し、
+ * 端末保存および Google Drive (GAS) 上書きを実行するダイアログ。
+ */
+internal class MusicTrackEditDialog(
+    private val context: Context,
+    private val track: MusicTrack,
+    private val onPickImage: (onPicked: (ByteArray) -> Unit) -> Unit
+) {
+
+    private enum class SaveAction {
+        LOCAL_ONLY,
+        SAVE_AND_OVERWRITE_DRIVE
+    }
+
+    private enum class EditUiState {
+        IDLE,
+        BUSY
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var pendingCoverBytes: ByteArray? = null
+    private var dialog: AlertDialog? = null
+
+    private lateinit var ivArt: ImageView
+    private lateinit var ivPlaceholder: View
+    private lateinit var etTitle: EditText
+    private lateinit var etArtist: EditText
+    private lateinit var etAlbum: EditText
+    private lateinit var layoutBusy: View
+    private lateinit var tvBusyMsg: TextView
+    private lateinit var btnPickArt: MaterialButton
+    private lateinit var btnSaveLocal: MaterialButton
+    private lateinit var btnSaveDrive: MaterialButton
+    private lateinit var btnDriveConfig: View
+
+    fun show() {
+        val view = LayoutInflater.from(context).inflate(R.layout.dialog_music_track_edit, null)
+        ivArt = view.findViewById(R.id.iv_edit_track_art)
+        ivPlaceholder = view.findViewById(R.id.iv_edit_track_placeholder)
+        etTitle = view.findViewById(R.id.et_edit_track_title)
+        etArtist = view.findViewById(R.id.et_edit_track_artist)
+        etAlbum = view.findViewById(R.id.et_edit_track_album)
+        layoutBusy = view.findViewById(R.id.layout_edit_busy)
+        tvBusyMsg = view.findViewById(R.id.tv_edit_busy_msg)
+        btnPickArt = view.findViewById(R.id.btn_edit_pick_art)
+        btnSaveLocal = view.findViewById(R.id.btn_edit_save_local)
+        btnSaveDrive = view.findViewById(R.id.btn_edit_save_drive)
+        btnDriveConfig = view.findViewById(R.id.btn_edit_drive_config)
+
+        etTitle.setText(track.title)
+        etArtist.setText(track.artist)
+        etAlbum.setText(track.album)
+        MusicArtworkBinder.bind(ivArt, ivPlaceholder, track.artPath, track.thumbPath)
+
+        val hasDriveId = !track.driveFileId.isNullOrBlank()
+        btnSaveDrive.isEnabled = hasDriveId
+        if (!hasDriveId) {
+            btnSaveDrive.text = "Drive 未紐づけのため上書き不可"
+        }
+
+        btnPickArt.setOnClickListener {
+            onPickImage { bytes ->
+                pendingCoverBytes = bytes
+                showPreviewBytes(bytes)
+            }
+        }
+        btnSaveLocal.setOnClickListener {
+            executeSave(SaveAction.LOCAL_ONLY)
+        }
+        btnSaveDrive.setOnClickListener {
+            val (url, token) = MusicLibraryStore.loadDriveSyncConfig(context)
+            if (url.isBlank() || token.isBlank()) {
+                showDriveConfigDialog(context) {
+                    executeSave(SaveAction.SAVE_AND_OVERWRITE_DRIVE)
+                }
+                return@setOnClickListener
+            }
+            executeSave(SaveAction.SAVE_AND_OVERWRITE_DRIVE)
+        }
+        btnDriveConfig.setOnClickListener {
+            showDriveConfigDialog(context)
+        }
+
+        val dlg = MaterialAlertDialogBuilder(context)
+            .setTitle("曲情報・ジャケット編集")
+            .setView(view)
+            .setNegativeButton("閉じる", null)
+            .create()
+        dlg.setOnDismissListener { scope.cancel() }
+        dialog = dlg
+        dlg.show()
+    }
+
+    private fun showPreviewBytes(bytes: ByteArray) {
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+        ivPlaceholder.visibility = View.GONE
+        ivArt.visibility = View.VISIBLE
+        ivArt.setImageBitmap(bitmap)
+    }
+
+    private fun executeSave(action: SaveAction) {
+        val title = etTitle.text?.toString().orEmpty().trim()
+        val artist = etArtist.text?.toString().orEmpty().trim()
+        val album = etAlbum.text?.toString().orEmpty().trim()
+        if (title.isEmpty()) {
+            Toast.makeText(context, "曲名を入力してください", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        setUiState(EditUiState.BUSY, "端末へ保存中...")
+        scope.launch {
+            try {
+                val result = MusicTrackEditor.saveEdits(
+                    context = context,
+                    track = track,
+                    newTitle = title,
+                    newArtist = artist,
+                    newAlbum = album,
+                    newCoverRawBytes = pendingCoverBytes
+                )
+                if (action == SaveAction.LOCAL_ONLY) {
+                    val msg = if (result.embeddedInAudio) {
+                        "音声ファイルとライブラリを保存しました"
+                    } else {
+                        "ライブラリ情報を保存しました"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    dialog?.dismiss()
+                    return@launch
+                }
+
+                setUiState(EditUiState.BUSY, "Google Drive へ上書きアップロード中...")
+                val remoteName = MusicTrackEditor.overwriteOnDrive(context, result.track)
+                Toast.makeText(context, "Drive に上書きしました: $remoteName", Toast.LENGTH_LONG).show()
+                dialog?.dismiss()
+            } catch (e: Exception) {
+                setUiState(EditUiState.IDLE, "")
+                Toast.makeText(context, e.message ?: "保存に失敗しました", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun setUiState(state: EditUiState, message: String) {
+        val busy = state == EditUiState.BUSY
+        layoutBusy.visibility = if (busy) View.VISIBLE else View.GONE
+        tvBusyMsg.text = message
+        btnPickArt.isEnabled = !busy
+        btnSaveLocal.isEnabled = !busy
+        btnSaveDrive.isEnabled = !busy && !track.driveFileId.isNullOrBlank()
+        btnDriveConfig.isEnabled = !busy
+        dialog?.setCancelable(!busy)
+    }
+
+    companion object {
+        fun showDriveConfigDialog(context: Context, onSaved: () -> Unit = {}) {
+            val (currentUrl, currentToken) = MusicLibraryStore.loadDriveSyncConfig(context)
+            val pad = (18 * context.resources.displayMetrics.density).toInt()
+            val container = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, pad / 2, pad, 0)
+            }
+            val etUrl = EditText(context).apply {
+                hint = "GAS ウェブアプリ URL (https://script.google.com/...)"
+                setSingleLine(true)
+                setText(currentUrl)
+            }
+            val etToken = EditText(context).apply {
+                hint = "シークレットトークン"
+                setSingleLine(true)
+                setText(currentToken)
+            }
+            container.addView(etUrl)
+            container.addView(etToken)
+
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Google Drive 上書き設定 (GAS)")
+                .setMessage("tools/google_drive_overwrite.gs をデプロイした URL とトークンを設定します。")
+                .setView(container)
+                .setPositiveButton("保存") { _, _ ->
+                    val url = etUrl.text?.toString().orEmpty().trim()
+                    val token = etToken.text?.toString().orEmpty().trim()
+                    MusicLibraryStore.saveDriveSyncConfig(context, url, token)
+                    Toast.makeText(context, "Drive 上書き設定を保存しました", Toast.LENGTH_SHORT).show()
+                    if (url.isNotEmpty() && token.isNotEmpty()) {
+                        onSaved()
+                    }
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
+    }
+}

@@ -2,12 +2,14 @@ package com.example.kennys_dokidoki_wallpaper
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Base64
 
 /**
  * Google Drive 公開リンクのフォルダ一覧取得とファイルダウンロードを担うドライバ層。
@@ -119,6 +121,92 @@ object GoogleDriveClient {
             return destFile
         } finally {
             connection.disconnect()
+        }
+    }
+
+    suspend fun overwriteFile(
+        webAppUrl: String,
+        token: String,
+        fileId: String,
+        fileName: String,
+        audioFile: File,
+        mimeType: String
+    ): String = withContext(Dispatchers.IO) {
+        val urlStr = webAppUrl.trim()
+        if (!urlStr.startsWith("https://")) {
+            throw IOException("GAS Web App の URL は https:// で始まる必要があります。")
+        }
+        if (!audioFile.isFile) {
+            throw IOException("アップロード対象の音声ファイルが見つかりません。")
+        }
+
+        val payload = JSONObject().apply {
+            put("token", token.trim())
+            put("fileId", fileId)
+            put("fileName", fileName)
+            put("mimeType", mimeType)
+            put("contentBase64", Base64.getEncoder().encodeToString(audioFile.readBytes()))
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val responseText = postGasJson(urlStr, payload)
+        val json = runCatching { JSONObject(responseText) }.getOrNull()
+            ?: throw IOException("GAS からの応答が不正です。デプロイ設定（アクセス権: 全員）を確認してください。")
+        if (!json.optBoolean("ok", false)) {
+            val err = json.optString("error").ifBlank { "Google Drive の上書きに失敗しました。" }
+            throw IOException(err)
+        }
+        json.optString("name").ifBlank { fileName }
+    }
+
+    // GAS Web App は POST 実行後に 302 で結果 URL を返すため、リダイレクト先を GET で取得する。
+    private fun postGasJson(webAppUrl: String, body: ByteArray): String {
+        val conn = (URL(webAppUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            instanceFollowRedirects = false
+            doOutput = true
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS * 2
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setFixedLengthStreamingMode(body.size)
+        }
+        try {
+            conn.outputStream.use { out ->
+                out.write(body)
+                out.flush()
+            }
+            val code = conn.responseCode
+            val isRedirect = code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 || code == 308
+            if (isRedirect) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IOException("GAS のリダイレクト先が取得できませんでした。")
+                }
+                val followConn = openFollowingRedirects(location)
+                try {
+                    val followCode = followConn.responseCode
+                    val stream = if (followCode in 200..299) followConn.inputStream else followConn.errorStream
+                    val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    if (followCode !in 200..299) {
+                        throw IOException("GAS 応答エラー (HTTP $followCode): ${text.take(160)}")
+                    }
+                    return text
+                } finally {
+                    followConn.disconnect()
+                }
+            }
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("GAS 送信エラー (HTTP $code): ${text.take(160)}")
+            }
+            return text
+        } finally {
+            conn.disconnect()
         }
     }
 

@@ -84,6 +84,12 @@ object MusicMetadataReader {
         }
     }
 
+    fun saveArtFromBytes(
+        bytes: ByteArray,
+        artDestFile: File,
+        thumbDestFile: File
+    ): Pair<String?, String?> = saveArtAndThumb(bytes, artDestFile, thumbDestFile)
+
     private fun saveArtAndThumb(
         bytes: ByteArray?,
         artDestFile: File,

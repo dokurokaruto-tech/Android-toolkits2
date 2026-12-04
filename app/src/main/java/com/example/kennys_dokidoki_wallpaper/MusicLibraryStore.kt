@@ -20,6 +20,9 @@ object MusicLibraryStore {
     private const val DIR_ART = "art"
     private const val DIR_ART_THUMB = "music_art_thumb"
     private const val FILE_LIBRARY = "library.json"
+    private const val PREFS_DRIVE_SYNC = "music_drive_sync"
+    private const val KEY_GAS_URL = "gas_web_app_url"
+    private const val KEY_GAS_TOKEN = "gas_secret_token"
 
     private val lock = Any()
     private var loaded = false
@@ -69,6 +72,21 @@ object MusicLibraryStore {
             dir.mkdirs()
         }
         return File(dir, "$key.jpg")
+    }
+
+    fun saveDriveSyncConfig(context: Context, webAppUrl: String, token: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_DRIVE_SYNC, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_GAS_URL, webAppUrl.trim())
+            .putString(KEY_GAS_TOKEN, token.trim())
+            .apply()
+    }
+
+    fun loadDriveSyncConfig(context: Context): Pair<String, String> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_DRIVE_SYNC, Context.MODE_PRIVATE)
+        val url = prefs.getString(KEY_GAS_URL, "").orEmpty()
+        val token = prefs.getString(KEY_GAS_TOKEN, "").orEmpty()
+        return url to token
     }
 
     fun findTrackByDriveId(driveFileId: String): MusicTrack? =
