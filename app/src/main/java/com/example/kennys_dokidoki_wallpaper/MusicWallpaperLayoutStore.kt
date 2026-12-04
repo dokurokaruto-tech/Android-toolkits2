@@ -12,8 +12,10 @@ data class MusicWallpaperLayout(
     val id: String,
     val name: String,
     val artScale: Float = 0.72f,
+    val artCenterX: Float = 0.50f,
     val artCenterY: Float = 0.37f,
     val cornerRadiusDp: Float = 6f,
+    val controlsCenterX: Float = 0.50f,
     val controlsY: Float = 0.875f,
     val controlsMarginX: Float = 0.15f,
     val paletteX: Float = 0.50f,
@@ -169,8 +171,10 @@ internal object MusicWallpaperLayoutStore {
                     .put("id", p.id)
                     .put("name", p.name)
                     .put("artScale", p.artScale.toDouble())
+                    .put("artCenterX", p.artCenterX.toDouble())
                     .put("artCenterY", p.artCenterY.toDouble())
                     .put("cornerRadiusDp", p.cornerRadiusDp.toDouble())
+                    .put("controlsCenterX", p.controlsCenterX.toDouble())
                     .put("controlsY", p.controlsY.toDouble())
                     .put("controlsMarginX", p.controlsMarginX.toDouble())
                     .put("paletteX", p.paletteX.toDouble())
@@ -203,8 +207,10 @@ internal object MusicWallpaperLayoutStore {
                     id = id,
                     name = name,
                     artScale = o.optDouble("artScale", 0.72).toFloat().coerceIn(0.40f, 0.96f),
+                    artCenterX = o.optDouble("artCenterX", 0.50).toFloat().coerceIn(0.15f, 0.85f),
                     artCenterY = o.optDouble("artCenterY", 0.37).toFloat().coerceIn(0.18f, 0.75f),
                     cornerRadiusDp = o.optDouble("cornerRadiusDp", 6.0).toFloat().coerceIn(0f, 32f),
+                    controlsCenterX = o.optDouble("controlsCenterX", 0.50).toFloat().coerceIn(0.20f, 0.80f),
                     controlsY = o.optDouble("controlsY", 0.875).toFloat().coerceIn(0.20f, 0.95f),
                     controlsMarginX = o.optDouble("controlsMarginX", 0.15).toFloat().coerceIn(0.04f, 0.30f),
                     paletteX = o.optDouble("paletteX", 0.50).toFloat().coerceIn(0.10f, 0.90f),

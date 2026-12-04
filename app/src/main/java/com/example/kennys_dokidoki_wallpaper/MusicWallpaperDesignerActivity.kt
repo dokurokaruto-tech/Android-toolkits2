@@ -50,8 +50,10 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
     private lateinit var btnRequestAudioPerm: MaterialButton
     private lateinit var seekVizHeight: SeekBar
     private lateinit var seekArtScale: SeekBar
+    private lateinit var seekArtX: SeekBar
     private lateinit var seekArtY: SeekBar
     private lateinit var seekCorner: SeekBar
+    private lateinit var seekControlsX: SeekBar
     private lateinit var seekControlsY: SeekBar
     private lateinit var seekControlsMarginX: SeekBar
     private lateinit var switchPaletteIcon: SwitchMaterial
@@ -220,7 +222,10 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekArtScale = addLabeledSlider(panel, "ジャケットサイズ", 56, dp) { p ->
             updateDraft(draft.copy(artScale = 0.40f + p / 100f))
         }
-        seekArtY = addLabeledSlider(panel, "ジャケット上下位置", 57, dp) { p ->
+        seekArtX = addLabeledSlider(panel, "ジャケット左右位置 (X)", 70, dp) { p ->
+            updateDraft(draft.copy(artCenterX = 0.15f + p / 100f))
+        }
+        seekArtY = addLabeledSlider(panel, "ジャケット上下位置 (Y)", 57, dp) { p ->
             updateDraft(draft.copy(artCenterY = 0.18f + p / 100f))
         }
         seekCorner = addLabeledSlider(panel, "ジャケット角丸", 32, dp) { p ->
@@ -229,7 +234,10 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
 
         // 操作パネル設定
         panel.addView(sectionLabel("操作パネル配置", dp))
-        seekControlsY = addLabeledSlider(panel, "操作パネル上下位置", 75, dp) { p ->
+        seekControlsX = addLabeledSlider(panel, "操作パネル左右位置 (X)", 60, dp) { p ->
+            updateDraft(draft.copy(controlsCenterX = 0.20f + p / 100f))
+        }
+        seekControlsY = addLabeledSlider(panel, "操作パネル上下位置 (Y)", 75, dp) { p ->
             updateDraft(draft.copy(controlsY = 0.20f + p / 100f))
         }
         seekControlsMarginX = addLabeledSlider(panel, "左右の安全余白（中央寄せ）", 26, dp) { p ->
@@ -321,8 +329,10 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         switchVisualizer.isChecked = draft.showVisualizer
         seekVizHeight.progress = ((draft.visualizerHeight - 0.4f) * 100f).toInt().coerceIn(0, 180)
         seekArtScale.progress = ((draft.artScale - 0.40f) * 100f).toInt().coerceIn(0, 56)
+        seekArtX.progress = ((draft.artCenterX - 0.15f) * 100f).toInt().coerceIn(0, 70)
         seekArtY.progress = ((draft.artCenterY - 0.18f) * 100f).toInt().coerceIn(0, 57)
         seekCorner.progress = draft.cornerRadiusDp.toInt().coerceIn(0, 32)
+        seekControlsX.progress = ((draft.controlsCenterX - 0.20f) * 100f).toInt().coerceIn(0, 60)
         seekControlsY.progress = ((draft.controlsY - 0.20f) * 100f).toInt().coerceIn(0, 75)
         seekControlsMarginX.progress = ((draft.controlsMarginX - 0.04f) * 100f).toInt().coerceIn(0, 26)
         switchPaletteIcon.isChecked = draft.showPaletteIcon

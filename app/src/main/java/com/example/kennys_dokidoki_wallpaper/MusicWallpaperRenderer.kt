@@ -98,7 +98,8 @@ internal class MusicWallpaperRenderer {
 
         val unit = min(w, h)
         val artSize = (w * layout.artScale.coerceIn(0.40f, 0.96f))
-        val artLeft = (w - artSize) / 2f
+        val artCenterX = w * layout.artCenterX.coerceIn(0.15f, 0.85f)
+        val artLeft = (artCenterX - artSize / 2f).coerceIn(0f, (w - artSize).coerceAtLeast(0f))
         val artCenterY = h * layout.artCenterY.coerceIn(0.18f, 0.75f)
         val artTop = artCenterY - artSize / 2f
         artRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
@@ -252,6 +253,12 @@ internal class MusicWallpaperRenderer {
         theme: MusicThemeColors
     ) {
         val safeMargin = w * layout.controlsMarginX.coerceIn(0.04f, 0.30f)
+        val panelWidth = (w - safeMargin * 2f).coerceAtLeast(unit * 0.38f)
+        val panelCenterX = (w * layout.controlsCenterX.coerceIn(0.20f, 0.80f))
+            .coerceIn(panelWidth / 2f, (w - panelWidth / 2f).coerceAtLeast(panelWidth / 2f))
+        val panelLeft = panelCenterX - panelWidth / 2f
+        val panelRight = panelCenterX + panelWidth / 2f
+
         val controlsY = h * layout.controlsY.coerceIn(0.20f, 0.95f)
         val seekY = controlsY - unit * 0.095f
         val titleY = seekY - unit * 0.064f
@@ -262,10 +269,10 @@ internal class MusicWallpaperRenderer {
         val ellipsizedTitle = TextUtils.ellipsize(
             titleText,
             titlePaint,
-            (w - safeMargin * 2f).coerceAtLeast(unit * 0.3f),
+            panelWidth,
             TextUtils.TruncateAt.END
         ).toString()
-        canvas.drawText(ellipsizedTitle, w / 2f, titleY, titlePaint)
+        canvas.drawText(ellipsizedTitle, panelCenterX, titleY, titlePaint)
 
         timePaint.color = theme.mutedForegroundArgb
         timePaint.textSize = unit * 0.027f
@@ -275,17 +282,17 @@ internal class MusicWallpaperRenderer {
         val durStr = MusicDrivePolicy.formatDuration(durMs)
 
         val timeBlockW = unit * 0.105f
-        val barLeft = safeMargin + timeBlockW
-        val barRight = (w - safeMargin - timeBlockW).coerceAtLeast(barLeft + unit * 0.12f)
+        val barLeft = panelLeft + timeBlockW
+        val barRight = (panelRight - timeBlockW).coerceAtLeast(barLeft + unit * 0.12f)
         val barHeight = (unit * 0.011f).coerceAtLeast(4f)
         val barRadius = barHeight / 2f
         seekBarRect.set(barLeft, seekY - barHeight / 2f, barRight, seekY + barHeight / 2f)
 
         val timeBaseline = seekY + timePaint.textSize * 0.34f
         timePaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(elapsedStr, safeMargin, timeBaseline, timePaint)
+        canvas.drawText(elapsedStr, panelLeft, timeBaseline, timePaint)
         timePaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(durStr, w - safeMargin, timeBaseline, timePaint)
+        canvas.drawText(durStr, panelRight, timeBaseline, timePaint)
 
         barUnfilledPaint.color = withAlpha(theme.foregroundArgb, 220)
         canvas.drawRoundRect(seekBarRect, barRadius, barRadius, barUnfilledPaint)
@@ -300,12 +307,12 @@ internal class MusicWallpaperRenderer {
 
         val btnSize = unit * 0.090f
         val half = btnSize / 2f
-        val span = ((w - safeMargin * 2.35f) / 4f).coerceAtLeast(btnSize * 0.9f)
-        val startX = w / 2f - span * 2f
+        val span = ((panelWidth - btnSize * 0.4f) / 4f).coerceAtLeast(btnSize * 0.85f)
+        val startX = panelCenterX - span * 2f
 
         repeatRect.set(startX - half, controlsY - half, startX + half, controlsY + half)
         prevRect.set(startX + span - half, controlsY - half, startX + span + half, controlsY + half)
-        playPauseRect.set(w / 2f - half * 1.15f, controlsY - half * 1.15f, w / 2f + half * 1.15f, controlsY + half * 1.15f)
+        playPauseRect.set(panelCenterX - half * 1.15f, controlsY - half * 1.15f, panelCenterX + half * 1.15f, controlsY + half * 1.15f)
         nextRect.set(startX + span * 3f - half, controlsY - half, startX + span * 3f + half, controlsY + half)
         shuffleRect.set(startX + span * 4f - half, controlsY - half, startX + span * 4f + half, controlsY + half)
 
