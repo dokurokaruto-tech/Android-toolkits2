@@ -141,8 +141,8 @@ internal object ImageRelinkManager {
     }
 
     /**
-     * スマホ内の登録済み画像について作成日時を確定し、リネーム可能なファイル（SAF / file://）を
-     * 「YYYYMMDD_HHmmss_元ファイル名」へ統一する。保護された MediaStore ファイルは日時のみ記録する。
+     * スマホ内の登録済み画像について、名前または画像データ自体に作成日時があるファイルのみ
+     * 「YYYYMMDD_HHmmss...」形式へ統一する。作成時期が不明なファイルはすべてスキップする。
      */
     suspend fun renameDeviceImagesByTimestamp(context: Context): TimestampRenameReport = withContext(Dispatchers.IO) {
         val entries = DataManager.allImages.toList()
@@ -153,9 +153,13 @@ internal object ImageRelinkManager {
         var modified = false
 
         for (entry in entries) {
-            val resolvedMs = ImageTimestampPolicy.resolveCreatedAtMs(context, entry.uri, entry.createdAtMs)
-            if (entry.createdAtMs <= 0L && resolvedMs > 0L) {
-                entry.createdAtMs = resolvedMs
+            val reliableMs = ImageTimestampPolicy.findReliableCreatedAtMs(context, entry.uri, entry.createdAtMs)
+            if (reliableMs == null) {
+                skippedProtected++
+                continue
+            }
+            if (entry.createdAtMs <= 0L) {
+                entry.createdAtMs = reliableMs
                 timestampsIndexed++
                 modified = true
             }
@@ -173,7 +177,11 @@ internal object ImageRelinkManager {
                     skippedProtected++
                     continue
                 }
-                val newName = ImageTimestampPolicy.ensureTimestampPrefix(file.name, resolvedMs)
+                val newName = ImageTimestampPolicy.toCleanTimestampName(file.name, reliableMs)
+                if (newName == null) {
+                    skippedProtected++
+                    continue
+                }
                 if (newName == file.name) {
                     alreadyPrefixed++
                     continue
@@ -196,7 +204,11 @@ internal object ImageRelinkManager {
                     skippedProtected++
                     continue
                 }
-                val newName = ImageTimestampPolicy.ensureTimestampPrefix(curName, resolvedMs)
+                val newName = ImageTimestampPolicy.toCleanTimestampName(curName, reliableMs)
+                if (newName == null) {
+                    skippedProtected++
+                    continue
+                }
                 if (newName == curName) {
                     alreadyPrefixed++
                     continue

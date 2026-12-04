@@ -14,15 +14,22 @@ import java.util.Locale
  * 画像の作成日時推定・作成日時先頭ファイル名の正規化を担う共通ポリシー。
  *
  * 例:
- *   "GEN_20261020_143012_abc_0001.png" -> "20261020_143012_GEN_abc_0001.png"
- *   "illust.png" (2026-10-20 14:30:12) -> "20261020_143012_illust.png"
+ *   "ff69edba0707db20_20260216-081731-task--7.png" -> "20260216_081731-task--7.png"
+ *   "GEN_20261020_143012_abc_0001.png"             -> "20261020_143012_GEN_abc_0001.png"
+ *   "1776439661581-uuid.png"                       -> "20260417_230741_uuid.png"
+ *   名前にもデータにも作成日時がないファイル       -> null (スキップ)
  */
 object ImageTimestampPolicy {
 
-    private val LEADING_STAMP_REGEX = Regex("""^\d{8}_\d{6}""")
+    private val WRAPPER_TS_HASH_REGEX = Regex("""^(?:20\d{6}_\d{6}_)?[0-9a-f]{16}_(.+)$""", RegexOption.IGNORE_CASE)
+    private val LEADING_STAMP_REGEX = Regex("""^(20\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})(.*)$""")
     private val COMPACT_DATETIME_REGEX = Regex("""(?<!\d)(20\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})(?!\d)""")
     private val ISO_DATE_REGEX = Regex("""(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)""")
-    private val PREFIX_BEFORE_STAMP_REGEX = Regex("""^(GEN|THUMB|IMG|Screenshot)[_-](20\d{2}\d{2}\d{2}[_-]\d{6}(?:_\d{3})?)[_-](.+)$""", RegexOption.IGNORE_CASE)
+    private val PREFIX_BEFORE_STAMP_REGEX = Regex(
+        """^(GEN|THUMB|IMG|Screenshot)[_-](20\d{6})[_-](\d{6}(?:_\d{3})?)[_-](.+)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EPOCH_MS_REGEX = Regex("""^(1[5-9]\d{11})(?:[_-](.+))?$""")
 
     fun extractTimestampMs(uriOrName: String): Long? {
         val decoded = Uri.decode(uriOrName)
@@ -35,6 +42,10 @@ object ImageTimestampPolicy {
                 minute = m.groupValues[5].toInt(),
                 second = m.groupValues[6].toInt()
             )
+        }
+        val base = decoded.substringAfterLast('/').substringAfterLast(':').substringBeforeLast('.')
+        EPOCH_MS_REGEX.find(base)?.let { m ->
+            return m.groupValues[1].toLongOrNull()
         }
         ISO_DATE_REGEX.find(decoded)?.let { m ->
             return buildEpochMs(
@@ -49,22 +60,33 @@ object ImageTimestampPolicy {
         return null
     }
 
-    fun resolveCreatedAtMs(context: Context, uri: Uri, cachedMs: Long = 0L): Long {
+    /**
+     * ファイル名または埋め込み/MediaStore の撮影日時 (DATE_TAKEN) から信頼できる作成日時のみを取得する。
+     * 作成日時が存在しない場合は null を返す（現在時刻や単なるコピー日時は使わない）。
+     */
+    fun findReliableCreatedAtMs(context: Context, uri: Uri, cachedMs: Long = 0L): Long? {
         if (cachedMs > 0L) {
             return cachedMs
         }
         extractTimestampMs(uri.toString())?.let { return it }
 
         val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme == "content") {
+            queryMediaStoreDateTaken(context, uri)?.let { return it }
+        }
+        return null
+    }
+
+    fun resolveCreatedAtMs(context: Context, uri: Uri, cachedMs: Long = 0L): Long {
+        findReliableCreatedAtMs(context, uri, cachedMs)?.let { return it }
+        val scheme = uri.scheme?.lowercase().orEmpty()
         if (scheme == "file") {
-            val file = uri.path?.let(::File)
-            val mod = file?.lastModified() ?: 0L
+            val mod = uri.path?.let(::File)?.lastModified() ?: 0L
             if (mod > 0L) {
                 return mod
             }
         }
         if (scheme == "content") {
-            queryMediaStoreTimestamp(context, uri)?.let { return it }
             val docMod = runCatching { DocumentFile.fromSingleUri(context, uri)?.lastModified() ?: 0L }.getOrDefault(0L)
             if (docMod > 0L) {
                 return docMod
@@ -95,23 +117,57 @@ object ImageTimestampPolicy {
         return cal.timeInMillis
     }
 
-    fun ensureTimestampPrefix(fileName: String, createdAtMs: Long): String {
-        val trimmed = fileName.trim()
-        if (LEADING_STAMP_REGEX.containsMatchIn(trimmed)) {
-            return trimmed
+    /**
+     * 日付ダブりや先頭16桁ハッシュを除去し、作成日時先頭のクリーンなファイル名を返す。
+     * 作成日時が名前にも [reliableCreatedAtMs] にもない場合は null を返す（スキップ対象）。
+     */
+    fun toCleanTimestampName(fileName: String, reliableCreatedAtMs: Long?): String? {
+        var core = fileName.trim()
+        WRAPPER_TS_HASH_REGEX.matchEntire(core)?.let { core = it.groupValues[1] }
+
+        // 1. 先頭が YYYYMMDD[-_]HHmmss の形式なら区切りを '_' に統一するだけ（二重付与しない）
+        LEADING_STAMP_REGEX.matchEntire(core)?.let { m ->
+            val ymd = "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}"
+            val hms = "${m.groupValues[4]}${m.groupValues[5]}${m.groupValues[6]}"
+            val rest = m.groupValues[7]
+            return "${ymd}_${hms}$rest"
         }
-        PREFIX_BEFORE_STAMP_REGEX.find(trimmed)?.let { m ->
+
+        // 2. GEN_YYYYMMDD_HHmmss_... 等は日時を先頭へ移動
+        PREFIX_BEFORE_STAMP_REGEX.matchEntire(core)?.let { m ->
             val tag = m.groupValues[1].uppercase(Locale.US)
-            val stamp = m.groupValues[2].replace('-', '_')
-            val rest = m.groupValues[3]
-            return "${stamp}_${tag}_$rest"
+            val ymd = m.groupValues[2]
+            val hms = m.groupValues[3]
+            val rest = m.groupValues[4]
+            return "${ymd}_${hms}_${tag}_$rest"
         }
-        return "${formatPrefix(createdAtMs)}_$trimmed"
+
+        // 3. 13桁エポックミリ秒で始まるファイル名
+        val dot = core.lastIndexOf('.')
+        val stem = if (dot > 0) core.substring(0, dot) else core
+        val ext = if (dot > 0) core.substring(dot) else ""
+        EPOCH_MS_REGEX.matchEntire(stem)?.let { m ->
+            val ms = m.groupValues[1].toLongOrNull()
+            if (ms != null) {
+                val rest = m.groupValues[2]
+                val prefix = formatPrefix(ms)
+                return if (rest.isNotEmpty()) "${prefix}_$rest$ext" else "$prefix$ext"
+            }
+        }
+
+        // 4. ファイル名に日時がなければ、信頼できる作成日時がある場合のみ先頭に付与
+        if (reliableCreatedAtMs != null && reliableCreatedAtMs > 0L) {
+            return "${formatPrefix(reliableCreatedAtMs)}_$core"
+        }
+        return null
     }
 
-    private fun queryMediaStoreTimestamp(context: Context, uri: Uri): Long? {
+    fun ensureTimestampPrefix(fileName: String, createdAtMs: Long): String =
+        toCleanTimestampName(fileName, createdAtMs) ?: "${formatPrefix(createdAtMs)}_${fileName.trim()}"
+
+    private fun queryMediaStoreDateTaken(context: Context, uri: Uri): Long? {
         return runCatching {
-            val cols = arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED)
+            val cols = arrayOf(MediaStore.MediaColumns.DATE_TAKEN)
             context.contentResolver.query(uri, cols, null, null, null)?.use { cursor ->
                 if (!cursor.moveToFirst()) {
                     return@use null
@@ -121,13 +177,6 @@ object ImageTimestampPolicy {
                     val taken = cursor.getLong(takenIdx)
                     if (taken > 0L) {
                         return@use taken
-                    }
-                }
-                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                if (modIdx >= 0) {
-                    val modSec = cursor.getLong(modIdx)
-                    if (modSec > 0L) {
-                        return@use modSec * 1000L
                     }
                 }
                 null
