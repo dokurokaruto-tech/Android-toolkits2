@@ -556,6 +556,64 @@ object GoogleDriveClient {
         RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
     }
 
+    /** Google Drive API v3 から指定ファイルのバイナリ本体を 64KB バッファで直接高速ダウンロードする */
+    suspend fun downloadFileDirect(
+        accessToken: String,
+        fileId: String,
+        destFile: File
+    ): File = withContext(Dispatchers.IO) {
+        val url = "https://www.googleapis.com/drive/v3/files/" +
+            "${java.net.URLEncoder.encode(fileId, "UTF-8")}?alt=media"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                throw IOException("Drive API direct download error (HTTP $code): ${err.take(160)}")
+            }
+            val parent = destFile.parentFile
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs()
+            }
+            val partFile = File(parent, "${destFile.name}.part")
+            val bufSize = 64 * 1024
+            var copied = 0L
+            BufferedInputStream(conn.inputStream, bufSize).use { input ->
+                FileOutputStream(partFile).use { output ->
+                    val buffer = ByteArray(bufSize)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) {
+                            break
+                        }
+                        output.write(buffer, 0, read)
+                        copied += read
+                    }
+                    output.flush()
+                }
+            }
+            if (copied <= 0L) {
+                partFile.delete()
+                throw IOException("空のファイルが返されました。")
+            }
+            if (destFile.exists()) {
+                destFile.delete()
+            }
+            if (!partFile.renameTo(destFile)) {
+                partFile.copyTo(destFile, overwrite = true)
+                partFile.delete()
+            }
+            destFile
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Google Drive API v3 から指定ファイルのテキスト本体を直接ダウンロードする */
     suspend fun downloadFileTextDirect(
         accessToken: String,

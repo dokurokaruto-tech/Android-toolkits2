@@ -37,18 +37,18 @@ internal class MusicSmartImportAdapter(
 ) : RecyclerView.Adapter<MusicSmartImportAdapter.ViewHolder>() {
 
     private var items: List<MissingRemoteTrack> = emptyList()
-    private var activeDownloadId: String? = null
+    private var activeDownloadIds: Set<String> = emptySet()
     private var completedTrackMap: Map<String, MusicTrack> = emptyMap()
     private val remoteThumbMap = HashMap<String, String>()
 
     fun submit(
         list: List<MissingRemoteTrack>,
-        downloadingFileId: String?,
+        downloadingFileIds: Set<String>,
         completedByDriveId: Map<String, MusicTrack>,
         remoteThumbs: Map<String, String> = emptyMap()
     ) {
         items = list
-        activeDownloadId = downloadingFileId
+        activeDownloadIds = downloadingFileIds
         completedTrackMap = completedByDriveId
         if (remoteThumbs.isNotEmpty()) {
             remoteThumbMap.putAll(remoteThumbs)
@@ -164,7 +164,7 @@ internal class MusicSmartImportAdapter(
         val item = items[position]
         val dp = holder.itemView.resources.displayMetrics.density
         val downloaded = completedTrackMap[item.entry.id]
-        val isDownloading = activeDownloadId == item.entry.id
+        val isDownloading = item.entry.id in activeDownloadIds
 
         holder.tvTitle.text = downloaded?.title?.ifBlank { item.displayTitle() } ?: item.displayTitle()
         holder.tvSub.text = downloaded?.artist?.ifBlank { item.folderName } ?: item.folderName

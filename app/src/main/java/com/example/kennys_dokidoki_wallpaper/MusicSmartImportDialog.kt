@@ -160,7 +160,7 @@ internal class MusicSmartImportDialog(
 
                 if (missingTracks.isNotEmpty()) {
                     val remaining = missingTracks.count { it.entry.id !in byDriveId }
-                    adapter.submit(missingTracks, if (dl.active) dl.currentFileId else null, byDriveId)
+                    adapter.submit(missingTracks, if (dl.active) dl.activeFileIds else emptySet(), byDriveId)
                     btnAddAll.isEnabled = !dl.active && remaining > 0
                     btnAddAll.text = when {
                         dl.active -> "取り込み中..."
@@ -403,7 +403,7 @@ internal class MusicSmartImportDialog(
                 remoteThumbMap[item.entry.id] = path
             }
         }
-        adapter.submit(found, null, byDriveId, remoteThumbMap)
+        adapter.submit(found, emptySet(), byDriveId, remoteThumbMap)
         startRemoteThumbPrefetch(found)
     }
 
@@ -422,7 +422,7 @@ internal class MusicSmartImportDialog(
             } else {
                 null
             }
-            val semaphore = Semaphore(4)
+            val semaphore = Semaphore(10)
             for (item in targets) {
                 launch {
                     semaphore.withPermit {

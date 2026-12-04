@@ -138,6 +138,40 @@ object MusicLibraryStore {
         return saved
     }
 
+    /** 並列ダウンロード完了分をまとめて1回の原子的書き込みで保存する */
+    fun upsertTracksBatch(context: Context, tracks: List<MusicTrack>): List<MusicTrack> {
+        if (tracks.isEmpty()) {
+            return emptyList()
+        }
+        val savedList = ArrayList<MusicTrack>(tracks.size)
+        update(context) { current ->
+            val byId = current.tracks.associateBy { it.id }.toMutableMap()
+            val byDriveId = current.tracks.mapNotNull { t -> t.driveFileId?.let { it to t } }.toMap()
+            val added = ArrayList<MusicTrack>(tracks.size)
+            for (track in tracks) {
+                val existing = byId[track.id] ?: track.driveFileId?.let { byDriveId[it] }
+                val merged = if (existing != null) {
+                    val mergedTags = if (track.tags.isNotEmpty()) track.tags else existing.tags
+                    track.copy(
+                        id = existing.id,
+                        isFavorite = existing.isFavorite,
+                        addedAtMs = if (existing.addedAtMs > 0L) existing.addedAtMs else track.addedAtMs,
+                        lastPlayedAtMs = existing.lastPlayedAtMs,
+                        tags = mergedTags,
+                        bgColorArgb = track.bgColorArgb ?: existing.bgColorArgb
+                    )
+                } else {
+                    track
+                }
+                byId.remove(merged.id)
+                added.add(merged)
+                savedList.add(merged)
+            }
+            current.copy(tracks = added + byId.values)
+        }
+        return savedList
+    }
+
     fun toggleFavorite(context: Context, trackId: String) {
         update(context) { current ->
             current.copy(

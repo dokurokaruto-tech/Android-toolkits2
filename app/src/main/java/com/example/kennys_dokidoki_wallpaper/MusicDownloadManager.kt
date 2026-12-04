@@ -6,16 +6,24 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.io.File
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class MusicDownloadState(
     val active: Boolean = false,
     val currentFileId: String? = null,
+    val activeFileIds: Set<String> = emptySet(),
     val currentFileName: String = "",
     val currentPercent: Int = 0,
     val completedCount: Int = 0,
@@ -25,10 +33,13 @@ data class MusicDownloadState(
 )
 
 /**
- * Google Drive フォルダ内の個別曲・一括ダウンロードを直列実行し、
- * ID3 メタデータ抽出とプレイリスト自動登録までを一貫して行うコーディネーター。
+ * Google Drive フォルダ内の楽曲を最大12並列・Drive API v3 直接ストリーミングで
+ * 超高速一括ダウンロードし、メタデータ抽出・プレイリスト登録までを一貫して行う。
  */
 object MusicDownloadManager {
+
+    private const val MAX_PARALLEL_DOWNLOADS = 12
+    private const val BATCH_FLUSH_SIZE = 6
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(MusicDownloadState())
@@ -54,54 +65,96 @@ object MusicDownloadManager {
         batchJob = scope.launch {
             MusicLibraryStore.ensureLoaded(app)
             val total = entries.size
-            val downloadedIds = mutableListOf<String>()
-            val failedNames = mutableListOf<String>()
+            val downloadedIds = Collections.synchronizedList(mutableListOf<String>())
+            val failedNames = Collections.synchronizedList(mutableListOf<String>())
+            val activeIds = ConcurrentHashMap.newKeySet<String>()
+            val pendingFlush = Collections.synchronizedList(mutableListOf<MusicTrack>())
+            val completedCounter = AtomicInteger(0)
             var folderCoverPath: String? = null
 
             _state.value = MusicDownloadState(
                 active = true,
                 totalCount = total,
                 completedCount = 0,
-                statusMessage = "0 / $total 曲をダウンロード中..."
+                statusMessage = "高速接続を準備中 (最大${MAX_PARALLEL_DOWNLOADS}並列)..."
             )
 
-            // フォルダ内にジャケット画像があればプレイリストカバーとして保存する。
+            // GAS 直接セッションが使える場合は Drive API v3 OAuth トークンを1回だけ取得
+            val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
+            val accessToken = if (gasUrl.isNotBlank() && gasToken.isNotBlank()) {
+                runCatching {
+                    GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+                }.getOrNull()
+            } else {
+                null
+            }
+            val modeLabel = if (!accessToken.isNullOrBlank()) "${MAX_PARALLEL_DOWNLOADS}並列ダイレクト" else "${MAX_PARALLEL_DOWNLOADS}並列"
+
             if (syncPlaylist && coverEntry != null) {
                 val coverFile = MusicLibraryStore.artFileFor(app, "folder_$folderId")
                 if (coverFile.isFile) {
                     folderCoverPath = coverFile.absolutePath
                 } else {
                     runCatching {
-                        GoogleDriveClient.downloadFile(coverEntry.id, coverFile)
+                        downloadFileFast(accessToken, coverEntry.id, coverFile)
                         folderCoverPath = coverFile.absolutePath
                     }
                 }
             }
 
             try {
-                for ((index, entry) in entries.withIndex()) {
-                    _state.value = _state.value.copy(
-                        currentFileId = entry.id,
-                        currentFileName = entry.name,
-                        currentPercent = 0,
-                        completedCount = index,
-                        statusMessage = "${index + 1} / $total: ${entry.name}"
-                    )
+                val semaphore = Semaphore(MAX_PARALLEL_DOWNLOADS)
+                coroutineScope {
+                    entries.map { entry ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val existing = MusicLibraryStore.findTrackByDriveId(entry.id)
+                                if (existing != null) {
+                                    downloadedIds.add(existing.id)
+                                    val done = completedCounter.incrementAndGet()
+                                    publishProgress(done, total, modeLabel, entry.name, activeIds)
+                                    return@withPermit
+                                }
 
-                    val existing = MusicLibraryStore.findTrackByDriveId(entry.id)
-                    if (existing != null) {
-                        downloadedIds.add(existing.id)
-                        continue
-                    }
+                                activeIds.add(entry.id)
+                                publishProgress(completedCounter.get(), total, modeLabel, entry.name, activeIds)
+                                try {
+                                    val track = downloadAndExtractTrack(app, accessToken, folderId, folderName, entry)
+                                    downloadedIds.add(track.id)
+                                    val toFlush = synchronized(pendingFlush) {
+                                        pendingFlush.add(track)
+                                        if (pendingFlush.size >= BATCH_FLUSH_SIZE) {
+                                            val copy = pendingFlush.toList()
+                                            pendingFlush.clear()
+                                            copy
+                                        } else {
+                                            emptyList()
+                                        }
+                                    }
+                                    if (toFlush.isNotEmpty()) {
+                                        MusicLibraryStore.upsertTracksBatch(app, toFlush)
+                                    }
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    failedNames.add(entry.name)
+                                } finally {
+                                    activeIds.remove(entry.id)
+                                    val done = completedCounter.incrementAndGet()
+                                    publishProgress(done, total, modeLabel, entry.name, activeIds)
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
 
-                    try {
-                        val track = downloadSingleTrack(app, folderId, folderName, entry)
-                        downloadedIds.add(track.id)
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (_: Exception) {
-                        failedNames.add(entry.name)
-                    }
+                val remainingFlush = synchronized(pendingFlush) {
+                    val copy = pendingFlush.toList()
+                    pendingFlush.clear()
+                    copy
+                }
+                if (remainingFlush.isNotEmpty()) {
+                    MusicLibraryStore.upsertTracksBatch(app, remainingFlush)
                 }
 
                 if (syncPlaylist && downloadedIds.isNotEmpty()) {
@@ -110,7 +163,7 @@ object MusicDownloadManager {
                         folderId = folderId,
                         folderName = folderName,
                         coverPath = folderCoverPath,
-                        newTrackIds = downloadedIds
+                        newTrackIds = downloadedIds.toList()
                     )
                 }
 
@@ -123,11 +176,19 @@ object MusicDownloadManager {
                     active = false,
                     completedCount = total,
                     totalCount = total,
-                    failedNames = failedNames,
+                    failedNames = failedNames.toList(),
                     statusMessage = summary
                 )
                 onFinished(downloadedIds.size, failedNames.size)
             } catch (_: CancellationException) {
+                val remainingFlush = synchronized(pendingFlush) {
+                    val copy = pendingFlush.toList()
+                    pendingFlush.clear()
+                    copy
+                }
+                if (remainingFlush.isNotEmpty()) {
+                    MusicLibraryStore.upsertTracksBatch(app, remainingFlush)
+                }
                 _state.value = MusicDownloadState(
                     active = false,
                     statusMessage = "ダウンロードをキャンセルしました"
@@ -141,8 +202,46 @@ object MusicDownloadManager {
         batchJob = null
     }
 
-    private suspend fun downloadSingleTrack(
+    private fun publishProgress(
+        done: Int,
+        total: Int,
+        modeLabel: String,
+        latestName: String,
+        activeIds: Set<String>
+    ) {
+        val snapshotIds = activeIds.toSet()
+        _state.value = MusicDownloadState(
+            active = true,
+            currentFileId = snapshotIds.firstOrNull(),
+            activeFileIds = snapshotIds,
+            currentFileName = latestName,
+            currentPercent = 0,
+            completedCount = done,
+            totalCount = total,
+            statusMessage = "$modeLabel ($done / $total): $latestName"
+        )
+    }
+
+    private suspend fun downloadFileFast(
+        accessToken: String?,
+        fileId: String,
+        destFile: java.io.File
+    ) {
+        if (!accessToken.isNullOrBlank()) {
+            val directOk = runCatching {
+                GoogleDriveClient.downloadFileDirect(accessToken, fileId, destFile)
+                true
+            }.getOrDefault(false)
+            if (directOk) {
+                return
+            }
+        }
+        GoogleDriveClient.downloadFile(fileId, destFile)
+    }
+
+    private suspend fun downloadAndExtractTrack(
         app: Context,
+        accessToken: String?,
         folderId: String,
         folderName: String,
         entry: DriveRemoteEntry
@@ -151,16 +250,7 @@ object MusicDownloadManager {
         val ext = MusicDrivePolicy.extensionOf(entry.name).ifEmpty { "mp3" }
         val audioFile = MusicLibraryStore.audioFileFor(app, trackId, ext)
 
-        GoogleDriveClient.downloadFile(entry.id, audioFile) { copied, totalBytes ->
-            val pct = if (totalBytes > 0L) {
-                ((copied * 100L) / totalBytes).toInt().coerceIn(0, 100)
-            } else {
-                0
-            }
-            if (pct != _state.value.currentPercent) {
-                _state.value = _state.value.copy(currentPercent = pct)
-            }
-        }
+        downloadFileFast(accessToken, entry.id, audioFile)
 
         val (fallbackTitle, fallbackArtist) = MusicDrivePolicy.parseFileNameMeta(entry.name, folderName)
         val artFile = MusicLibraryStore.artFileFor(app, trackId)
@@ -174,7 +264,7 @@ object MusicDownloadManager {
             fallbackAlbum = folderName
         )
 
-        val track = MusicTrack(
+        return MusicTrack(
             id = trackId,
             driveFileId = entry.id,
             title = meta.title,
@@ -188,6 +278,5 @@ object MusicDownloadManager {
             isFavorite = false,
             addedAtMs = System.currentTimeMillis()
         )
-        return MusicLibraryStore.upsertTrack(app, track)
     }
 }
