@@ -43,7 +43,6 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private sealed class DetailScreen {
-        data object Favorites : DetailScreen()
         data object AllPlaylists : DetailScreen()
         data object LocalSongs : DetailScreen()
         data object AllTags : DetailScreen()
@@ -62,7 +61,6 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var detailPanel: View
     private lateinit var bottomNav: BottomNavigationView
 
-    private lateinit var tvFavCount: TextView
     private lateinit var tvPlaylistsCount: TextView
     private lateinit var tvLocalSongsCount: TextView
     private lateinit var tvTagsCount: TextView
@@ -76,6 +74,7 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var tvSearchEmpty: View
 
     private lateinit var btnDetailAction: TextView
+    private lateinit var btnDetailKebab: ImageButton
     private lateinit var cardDetailArt: View
     private lateinit var ivDetailArt: ImageView
     private lateinit var tvDetailTitle: TextView
@@ -165,7 +164,6 @@ class MusicActivity : AppCompatActivity() {
         tabSearch = findViewById(R.id.music_tab_search)
         detailPanel = findViewById(R.id.music_detail_panel)
 
-        tvFavCount = findViewById(R.id.tv_favorites_count)
         tvPlaylistsCount = findViewById(R.id.tv_playlists_count)
         tvLocalSongsCount = findViewById(R.id.tv_local_songs_count)
         tvTagsCount = findViewById(R.id.tv_tags_count)
@@ -179,6 +177,7 @@ class MusicActivity : AppCompatActivity() {
         tvSearchEmpty = findViewById(R.id.tv_music_search_empty)
 
         btnDetailAction = findViewById(R.id.btn_detail_action)
+        btnDetailKebab = findViewById(R.id.btn_detail_kebab)
         cardDetailArt = findViewById(R.id.card_detail_art)
         ivDetailArt = findViewById(R.id.iv_detail_art)
         tvDetailTitle = findViewById(R.id.tv_detail_title)
@@ -212,7 +211,6 @@ class MusicActivity : AppCompatActivity() {
 
         detailTrackAdapter = MusicTrackAdapter(
             onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx) },
-            onFavoriteClick = { MusicLibraryStore.toggleFavorite(this, it.id) },
             onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
         )
 
@@ -232,7 +230,6 @@ class MusicActivity : AppCompatActivity() {
 
         homeTrackAdapter = MusicTrackAdapter(
             onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx) },
-            onFavoriteClick = { MusicLibraryStore.toggleFavorite(this, it.id) },
             onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
         )
         findViewById<RecyclerView>(R.id.recycler_home_recent_tracks).apply {
@@ -242,7 +239,6 @@ class MusicActivity : AppCompatActivity() {
 
         searchTrackAdapter = MusicTrackAdapter(
             onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx) },
-            onFavoriteClick = { MusicLibraryStore.toggleFavorite(this, it.id) },
             onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
         )
         findViewById<RecyclerView>(R.id.recycler_music_search).apply {
@@ -257,7 +253,6 @@ class MusicActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_empty_import_drive).setOnClickListener { openDriveDialog(null) }
         findViewById<View>(R.id.btn_library_add).setOnClickListener { showAddMenu(it) }
 
-        findViewById<View>(R.id.row_music_favorites).setOnClickListener { openDetail(DetailScreen.Favorites) }
         findViewById<View>(R.id.row_music_playlists).setOnClickListener { openDetail(DetailScreen.AllPlaylists) }
         findViewById<View>(R.id.row_music_local_songs).setOnClickListener { openDetail(DetailScreen.LocalSongs) }
         findViewById<View>(R.id.row_music_tags).setOnClickListener { openDetail(DetailScreen.AllTags) }
@@ -328,7 +323,6 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun renderLibrary(snap: MusicLibrarySnapshot) {
-        tvFavCount.text = snap.favoriteTracks().size.toString()
         tvPlaylistsCount.text = snap.playlists.size.toString()
         tvLocalSongsCount.text = snap.tracks.size.toString()
         tvTagsCount.text = snap.allTagsWithCount().size.toString()
@@ -369,20 +363,12 @@ class MusicActivity : AppCompatActivity() {
         val currentId = MusicPlayerController.state.value.currentTrack?.id
 
         when (screen) {
-            DetailScreen.Favorites -> {
-                val tracks = snap.favoriteTracks()
-                cardDetailArt.visibility = View.GONE
-                tvDetailTitle.text = getString(R.string.music_favorites)
-                tvDetailSubtitle.text = "${tracks.size}曲"
-                btnDetailAction.visibility = View.GONE
-                detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
-                showTrackDetailList(tracks, currentId, "ハートをタップしてお気に入りに追加できます。")
-            }
             DetailScreen.LocalSongs -> {
                 cardDetailArt.visibility = View.GONE
                 tvDetailTitle.text = getString(R.string.music_local_songs)
                 tvDetailSubtitle.text = "${snap.tracks.size}曲"
                 btnDetailAction.visibility = View.VISIBLE
+                btnDetailKebab.visibility = View.GONE
                 btnDetailAction.text = "+ Import"
                 btnDetailAction.setOnClickListener { openDriveDialog(null) }
                 detailPlayButtons.visibility = if (snap.tracks.isEmpty()) View.GONE else View.VISIBLE
@@ -393,6 +379,7 @@ class MusicActivity : AppCompatActivity() {
                 tvDetailTitle.text = getString(R.string.music_playlists)
                 tvDetailSubtitle.text = "${snap.playlists.size}件"
                 btnDetailAction.visibility = View.VISIBLE
+                btnDetailKebab.visibility = View.GONE
                 btnDetailAction.text = "+ 作成"
                 btnDetailAction.setOnClickListener { showCreatePlaylistDialog() }
                 detailPlayButtons.visibility = View.GONE
@@ -410,6 +397,7 @@ class MusicActivity : AppCompatActivity() {
                 tvDetailTitle.text = "音楽タグ"
                 tvDetailSubtitle.text = "${tags.size}件（歌手・アルバムは自動付与）"
                 btnDetailAction.visibility = View.GONE
+                btnDetailKebab.visibility = View.GONE
                 detailPlayButtons.visibility = View.GONE
                 if (recyclerDetail.adapter !== detailTagAdapter) {
                     recyclerDetail.layoutManager = LinearLayoutManager(this)
@@ -425,6 +413,7 @@ class MusicActivity : AppCompatActivity() {
                 tvDetailTitle.text = "#${screen.tagName}"
                 tvDetailSubtitle.text = "${tracks.size}曲"
                 btnDetailAction.visibility = View.VISIBLE
+                btnDetailKebab.visibility = View.GONE
                 btnDetailAction.text = "タグ一覧"
                 btnDetailAction.setOnClickListener { openDetail(DetailScreen.AllTags) }
                 detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
@@ -448,14 +437,9 @@ class MusicActivity : AppCompatActivity() {
                 } else {
                     "${tracks.size}曲"
                 }
-                btnDetailAction.visibility = View.VISIBLE
-                if (!playlist.driveFolderId.isNullOrBlank()) {
-                    btnDetailAction.text = "Drive同期"
-                    btnDetailAction.setOnClickListener { openDriveDialog(playlist.driveFolderId) }
-                } else {
-                    btnDetailAction.text = "+ 曲を追加"
-                    btnDetailAction.setOnClickListener { showPickTracksDialog(playlist) }
-                }
+                btnDetailAction.visibility = View.GONE
+                btnDetailKebab.visibility = View.VISIBLE
+                btnDetailKebab.setOnClickListener { anchor -> showPlaylistMenu(playlist, anchor) }
                 detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
                 showTrackDetailList(tracks, currentId, "このプレイリストにはまだ曲がありません。")
             }
@@ -519,7 +503,6 @@ class MusicActivity : AppCompatActivity() {
     private fun playDetailTracks(shuffled: Boolean) {
         val snap = MusicLibraryStore.snapshot.value
         val tracks = when (val screen = detailScreen) {
-            DetailScreen.Favorites -> snap.favoriteTracks()
             DetailScreen.LocalSongs -> snap.tracks
             is DetailScreen.Tag -> snap.tracksWithTag(screen.tagName)
             is DetailScreen.Playlist -> snap.playlists
@@ -606,14 +589,12 @@ class MusicActivity : AppCompatActivity() {
     private fun showPlaylistMenu(playlist: MusicPlaylist, anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "名前を変更")
-        if (!playlist.driveFolderId.isNullOrBlank()) {
-            popup.menu.add(0, 2, 1, "Google Drive を開く")
-        }
+        popup.menu.add(0, 2, 1, "曲を追加・編集")
         popup.menu.add(0, 3, 2, "プレイリストを削除")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> showRenamePlaylistDialog(playlist)
-                2 -> openDriveDialog(playlist.driveFolderId)
+                2 -> showPickTracksDialog(playlist)
                 3 -> MusicLibraryStore.deletePlaylist(this, playlist.id)
             }
             true

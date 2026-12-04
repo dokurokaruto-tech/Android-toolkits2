@@ -150,16 +150,6 @@
                 android:textColor="@color/music_text_secondary"
                 android:textSize="16sp" />
         </LinearLayout>
-
-        <ImageButton
-            android:id="@+id/btn_now_favorite"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="お気に入り"
-            android:src="@drawable/ic_music_heart_outline"
-            app:tint="@color/music_accent"
-            tools:ignore="HardcodedText" />
     </LinearLayout>
 
     <!-- 音楽タグ（タップでそのタグだけのプレイリスト再生へ切替） -->

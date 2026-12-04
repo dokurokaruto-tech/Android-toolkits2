@@ -72,7 +72,6 @@ internal class MusicNowPlayingDialog(
         val ivArt = view.findViewById<ImageView>(R.id.iv_now_art)
         val tvTitle = view.findViewById<TextView>(R.id.tv_now_title)
         val tvArtist = view.findViewById<TextView>(R.id.tv_now_artist)
-        val btnFavorite = view.findViewById<ImageButton>(R.id.btn_now_favorite)
         val llNowTags = view.findViewById<LinearLayout>(R.id.ll_now_tags)
         val seekBar = view.findViewById<SeekBar>(R.id.seek_now_playing)
         val tvElapsed = view.findViewById<TextView>(R.id.tv_now_elapsed)
@@ -94,11 +93,6 @@ internal class MusicNowPlayingDialog(
         }
         btnAddPlaylist.setOnClickListener {
             MusicPlayerController.state.value.currentTrack?.let(onAddToPlaylist)
-        }
-        btnFavorite.setOnClickListener {
-            MusicPlayerController.state.value.currentTrack?.let { track ->
-                MusicLibraryStore.toggleFavorite(context, track.id)
-            }
         }
         btnShuffle.setOnClickListener { MusicPlayerController.toggleShuffle() }
         btnPrev.setOnClickListener { MusicPlayerController.previous(context) }
@@ -179,9 +173,6 @@ internal class MusicNowPlayingDialog(
                     renderTagPills(llNowTags, track)
                 }
 
-                btnFavorite.setImageResource(
-                    if (track.isFavorite) R.drawable.ic_music_heart else R.drawable.ic_music_heart_outline
-                )
                 ivPlayPause.setImageResource(
                     if (st.isPlaying) R.drawable.ic_music_pause else R.drawable.ic_music_play
                 )

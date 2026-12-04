@@ -111,8 +111,8 @@ internal class MusicWallpaperRenderer {
             paletteRect.setEmpty()
         }
 
-        // 3. 実音声FFT連動ビジュアライザー（ONのときのみ描画）
-        if (layout.showVisualizer) {
+        // 3. 実音声FFT連動ビジュアライザー（再生中かつONのときのみ描画）
+        if (layout.showVisualizer && state.isPlaying) {
             drawAudioVisualizer(canvas, artRect, visualizerBands, layout.visualizerHeight, theme.accentArgb, unit)
         }
 
@@ -195,11 +195,13 @@ internal class MusicWallpaperRenderer {
         val slotW = artRect.width() / count
         val barW = (slotW * 0.56f).coerceAtLeast(2f)
         val maxBarH = unit * 0.055f * heightScale.coerceIn(0.4f, 2.2f)
-        val minBarH = unit * MIN_VISUALIZER_BAR_RATIO
 
         for (i in 0 until count) {
             val level = bands[i].coerceIn(0f, 1f)
-            val bh = minBarH + maxBarH * level
+            if (level < 0.02f) {
+                continue
+            }
+            val bh = maxBarH * level
             val left = artRect.left + i * slotW + (slotW - barW) / 2f
             val top = artRect.top - bh
             canvas.drawRoundRect(left, top, left + barW, artRect.top + 1f, barW / 2f, barW / 2f, eqPaint)

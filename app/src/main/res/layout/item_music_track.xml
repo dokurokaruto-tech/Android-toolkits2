@@ -71,16 +71,6 @@
     </LinearLayout>
 
     <ImageButton
-        android:id="@+id/btn_track_favorite"
-        android:layout_width="44dp"
-        android:layout_height="44dp"
-        android:background="?attr/selectableItemBackgroundBorderless"
-        android:contentDescription="お気に入り"
-        android:src="@drawable/ic_music_heart_outline"
-        app:tint="@color/music_text_secondary"
-        tools:ignore="HardcodedText" />
-
-    <ImageButton
         android:id="@+id/btn_track_more"
         android:layout_width="40dp"
         android:layout_height="44dp"

@@ -103,7 +103,6 @@ internal class MusicPlaylistGridAdapter(
  */
 internal class MusicTrackAdapter(
     private val onTrackClick: (MusicTrack, List<MusicTrack>, Int) -> Unit,
-    private val onFavoriteClick: (MusicTrack) -> Unit,
     private val onMoreClick: (MusicTrack, View) -> Unit
 ) : RecyclerView.Adapter<MusicTrackAdapter.Holder>() {
 
@@ -153,18 +152,7 @@ internal class MusicTrackAdapter(
 
         MusicArtworkBinder.bind(holder.art, holder.placeholder, track.thumbPath, track.artPath)
 
-        holder.favorite.setImageResource(
-            if (track.isFavorite) R.drawable.ic_music_heart else R.drawable.ic_music_heart_outline
-        )
-        holder.favorite.setColorFilter(
-            ContextCompat.getColor(
-                ctx,
-                if (track.isFavorite) R.color.music_accent else R.color.music_text_secondary
-            )
-        )
-
         holder.itemView.setOnClickListener { onTrackClick(track, items, position) }
-        holder.favorite.setOnClickListener { onFavoriteClick(track) }
         holder.more.setOnClickListener { view -> onMoreClick(track, view) }
     }
 
@@ -173,7 +161,6 @@ internal class MusicTrackAdapter(
         val placeholder: View = view.findViewById(R.id.iv_track_placeholder)
         val title: TextView = view.findViewById(R.id.tv_track_title)
         val subtitle: TextView = view.findViewById(R.id.tv_track_subtitle)
-        val favorite: ImageButton = view.findViewById(R.id.btn_track_favorite)
         val more: ImageButton = view.findViewById(R.id.btn_track_more)
     }
 }
