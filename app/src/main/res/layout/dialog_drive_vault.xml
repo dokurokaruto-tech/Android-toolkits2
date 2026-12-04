@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#121318">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <!-- 保存先 & 同期ステータス -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#1C1F2A"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:id="@+id/tv_vault_link_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="● Google Drive 連携状態"
+                android:textColor="#86EFAC"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                tools:ignore="HardcodedText" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="保存先: My digital record / user data\nジャンル別: snapshots / tags / prompt_builder / images / thumbnails / chat / music"
+                android:textColor="#9AA0A6"
+                android:textSize="11sp"
+                tools:ignore="HardcodedText" />
+
+            <TextView
+                android:id="@+id/tv_vault_stats"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:lineSpacingExtra="3dp"
+                android:textColor="#E8EAED"
+                android:textSize="13sp"
+                tools:text="最終同期: 2026/12/04 23:50\nクラウド保存済みイラスト: 120 / 1150 枚\nクラウド保存済みサムネ: 45 / 60 枚" />
+        </LinearLayout>
+
+        <!-- 自動クラウド保存スイッチ -->
+        <CheckBox
+            android:id="@+id/cb_vault_auto_sync"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="データ変更時に自動で Google Drive へ逐一保存する"
+            android:textColor="#E8EAED"
+            android:textSize="13sp"
+            tools:ignore="HardcodedText" />
+
+        <!-- 進捗表示 -->
+        <LinearLayout
+            android:id="@+id/layout_vault_progress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="#1E293B"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:layout_width="22dp"
+                android:layout_height="22dp" />
+
+            <TextView
+                android:id="@+id/tv_vault_progress_msg"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:text="同期中..."
+                android:textColor="#E2E8F0"
+                android:textSize="13sp"
+                tools:ignore="HardcodedText" />
+        </LinearLayout>
+
+        <!-- 実行結果 -->
+        <LinearLayout
+            android:id="@+id/layout_vault_result"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="#17261E"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tv_vault_result_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#86EFAC"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_vault_result_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:lineSpacingExtra="3dp"
+                android:textColor="#E8EAED"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- アクションボタン -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_vault_full_backup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="☁️ 全データ＋画像・サムネを今すぐバックアップ"
+            tools:ignore="HardcodedText" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_vault_full_restore"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="🔄 クラウドから完全復元（欠損画像も自動DL）"
+            android:textColor="#93C5FD"
+            app:strokeColor="#3B82F6"
+            tools:ignore="HardcodedText" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_vault_config"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="⚙️ Google Drive 連携設定 (GAS URL / トークン)"
+            android:textColor="#9AA0A6"
+            tools:ignore="HardcodedText" />
+
+    </LinearLayout>
+</ScrollView>

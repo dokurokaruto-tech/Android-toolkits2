@@ -11,6 +11,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
 
+enum class VaultMediaCategory(val wireName: String) {
+    IMAGES("images"),
+    THUMBNAILS("thumbnails")
+}
+
 /**
  * Google Drive 公開リンクのフォルダ一覧取得とファイルダウンロードを担うドライバ層。
  */
@@ -206,6 +211,98 @@ object GoogleDriveClient {
             throw IOException("取得したバックアップデータが空です。")
         }
         backupJson
+    }
+
+    suspend fun listVaultMedia(
+        webAppUrl: String,
+        token: String,
+        category: VaultMediaCategory
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val urlStr = requireHttpsUrl(webAppUrl)
+        val payload = JSONObject().apply {
+            put("action", "vault_list_media")
+            put("token", token.trim())
+            put("category", category.wireName)
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val responseText = postGasJson(urlStr, payload)
+        val json = parseGasOk(responseText, "クラウドメディア一覧の取得に失敗しました。")
+        val filesObj = json.optJSONObject("files") ?: JSONObject()
+        val result = HashMap<String, String>()
+        filesObj.keys().forEach { name ->
+            val id = filesObj.optString(name)
+            if (id.isNotBlank()) {
+                result[name] = id
+            }
+        }
+        result
+    }
+
+    suspend fun uploadVaultMedia(
+        webAppUrl: String,
+        token: String,
+        category: VaultMediaCategory,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): String = withContext(Dispatchers.IO) {
+        val urlStr = requireHttpsUrl(webAppUrl)
+        val payload = JSONObject().apply {
+            put("action", "vault_upload_media")
+            put("token", token.trim())
+            put("category", category.wireName)
+            put("fileName", fileName)
+            put("mimeType", mimeType)
+            put("contentBase64", Base64.getEncoder().encodeToString(bytes))
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val responseText = postGasJson(urlStr, payload)
+        val json = parseGasOk(responseText, "メディアのクラウド保存に失敗しました。")
+        json.optString("id")
+    }
+
+    suspend fun downloadVaultMedia(
+        webAppUrl: String,
+        token: String,
+        category: VaultMediaCategory,
+        fileName: String,
+        fileId: String = ""
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val urlStr = requireHttpsUrl(webAppUrl)
+        val payload = JSONObject().apply {
+            put("action", "vault_download_media")
+            put("token", token.trim())
+            put("category", category.wireName)
+            put("fileName", fileName)
+            if (fileId.isNotBlank()) {
+                put("fileId", fileId)
+            }
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val responseText = postGasJson(urlStr, payload)
+        val json = parseGasOk(responseText, "メディアのクラウド取得に失敗しました。")
+        val b64 = json.optString("contentBase64")
+        if (b64.isBlank()) {
+            throw IOException("取得したメディアデータが空です。")
+        }
+        Base64.getDecoder().decode(b64)
+    }
+
+    private fun requireHttpsUrl(webAppUrl: String): String {
+        val urlStr = webAppUrl.trim()
+        if (!urlStr.startsWith("https://")) {
+            throw IOException("GAS Web App の URL は https:// で始まる必要があります。")
+        }
+        return urlStr
+    }
+
+    private fun parseGasOk(responseText: String, fallbackError: String): JSONObject {
+        val json = runCatching { JSONObject(responseText) }.getOrNull()
+            ?: throw IOException("GAS からの応答が不正です。")
+        if (!json.optBoolean("ok", false)) {
+            throw IOException(json.optString("error").ifBlank { fallbackError })
+        }
+        return json
     }
 
     // GAS Web App は POST 実行後に 302 で結果 URL を返すため、リダイレクト先を GET で取得する。

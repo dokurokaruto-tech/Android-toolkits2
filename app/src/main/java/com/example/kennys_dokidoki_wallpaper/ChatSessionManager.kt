@@ -113,6 +113,7 @@ object ChatSessionManager {
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to save session $sessionId", e)
             }
+            DriveBackupSync.scheduleAutoBackupIfEnabled(context)
         }
     }
 

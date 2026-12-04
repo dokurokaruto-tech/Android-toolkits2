@@ -3509,78 +3509,9 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     private fun showDriveBackupMenuDialog() {
-        val autoOn = DriveBackupSync.isAutoBackupEnabled(this)
-        val lastMs = DriveBackupSync.lastSyncedAtMs(this)
-        val lastText = if (lastMs > 0L) {
-            java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(lastMs))
-        } else {
-            "未実行"
-        }
-        val options = arrayOf(
-            "今すぐ Google Drive にバックアップ（最終: $lastText）",
-            "Google Drive から最新バックアップを復元",
-            "自動 Google Drive バックアップ: ${if (autoOn) "ON → OFFにする" else "OFF → ONにする"}",
-            "Google Drive 連携設定 (GAS URL / トークン)"
-        )
-        AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
-            .setTitle("Google Drive バックアップ")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> runDriveBackupNow()
-                    1 -> confirmDriveRestore()
-                    2 -> toggleDriveAutoBackup()
-                    3 -> MusicTrackEditDialog.showDriveConfigDialog(this)
-                }
-            }
-            .setNegativeButton("閉じる", null)
-            .show()
-    }
-
-    private fun runDriveBackupNow() {
-        Toast.makeText(this, "Google Drive へバックアップ中...", Toast.LENGTH_SHORT).show()
-        lifecycleScope.launch {
-            try {
-                val savedName = DriveBackupSync.backupNow(this@MainActivity)
-                Toast.makeText(this@MainActivity, "Drive に保存しました: $savedName", Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, e.message ?: "Drive バックアップに失敗しました", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    private fun confirmDriveRestore() {
-        AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
-            .setTitle("Google Drive から復元")
-            .setMessage("Google Drive の最新バックアップで現在のタグ・画像・プロンプト・プリセットを上書き復元しますか？")
-            .setPositiveButton("復元する") { _, _ ->
-                Toast.makeText(this, "Google Drive から復元中...", Toast.LENGTH_SHORT).show()
-                lifecycleScope.launch {
-                    try {
-                        val ok = DriveBackupSync.restoreLatest(this@MainActivity)
-                        if (ok) {
-                            refreshAllUI()
-                            Toast.makeText(this@MainActivity, "Google Drive から復元しました", Toast.LENGTH_LONG).show()
-                        } else {
-                            Toast.makeText(this@MainActivity, "復元に失敗しました", Toast.LENGTH_LONG).show()
-                        }
-                    } catch (e: Exception) {
-                        Toast.makeText(this@MainActivity, e.message ?: "復元に失敗しました", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-            .setNegativeButton("キャンセル", null)
-            .show()
-    }
-
-    private fun toggleDriveAutoBackup() {
-        val next = if (DriveBackupSync.isAutoBackupEnabled(this)) {
-            DriveAutoBackupMode.DISABLED
-        } else {
-            DriveAutoBackupMode.ENABLED
-        }
-        DriveBackupSync.setAutoBackupMode(this, next)
-        val label = if (next == DriveAutoBackupMode.ENABLED) "ON" else "OFF"
-        Toast.makeText(this, "自動 Google Drive バックアップを $label にしました", Toast.LENGTH_SHORT).show()
+        DriveVaultDialog(this) {
+            refreshAllUI()
+        }.show()
     }
 
     private fun showAutoRestoreDialog() {

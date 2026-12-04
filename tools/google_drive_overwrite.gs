@@ -1,17 +1,18 @@
 /**
- * LunarTune / Android-toolkits Google Drive 連携用 Google Apps Script (GAS)
+ * Android-toolkits / LunarTune クラウド Vault 用 Google Apps Script (GAS)
  *
- * 保存先: マイドライブ / android tool kits / user data
- *   - user_data_latest.json (常に最新)
- *   - history/user_data_YYYYMMDD_HHmmss.json (最大30世代の自動履歴)
- *
- * 対応機能:
- * 1. 音楽ファイルの上書き (action: "overwrite_file" または action 未指定)
- * 2. アプリ全ユーザーデータの保存 (action: "backup_save")
- * 3. アプリ全ユーザーデータの取得 (action: "backup_load")
+ * 保存先: マイドライブ / My digital record / user data
+ * ジャンル別フォルダ構成:
+ *   - snapshots/          (全データ統合最新 + history/ に最大50世代)
+ *   - tags/               (タグ・カテゴリ・プロンプト・継承関係)
+ *   - prompt_builder/     (プロンプトカード・プリセット)
+ *   - images/             (画像メタデータ一覧 + media/ にイラスト本体)
+ *   - thumbnails/         (media/ にカード・プリセット用サムネイル本体)
+ *   - chat/               (AIキャラチャット全セッション・履歴)
+ *   - music/              (音楽ライブラリ・プレイリスト)
  *
  * デプロイ手順:
- * 1. https://script.google.com/ でプロジェクトを作成し、このコードを貼り付ける
+ * 1. https://script.google.com/ でプロジェクトを開き、このコードを貼り付ける
  * 2. 下の SECRET_TOKEN を任意のパスワード文字列に変更する
  * 3. 右上「デプロイ」→「新しいデプロイ」→ 種類:「ウェブアプリ」
  *    - 次のユーザーとして実行: 自分
@@ -20,12 +21,10 @@
  */
 
 const SECRET_TOKEN = "CHANGE_ME_TO_YOUR_SECRET_TOKEN";
-const BACKUP_ROOT_FOLDER = "android tool kits";
-const BACKUP_USER_DATA_FOLDER = "user data";
-const BACKUP_HISTORY_SUBFOLDER = "history";
+const VAULT_ROOT_FOLDER = "My digital record";
+const VAULT_USER_DATA_FOLDER = "user data";
 const BACKUP_LATEST_NAME = "user_data_latest.json";
-const BACKUP_LEGACY_NAME = "backup_latest.json";
-const BACKUP_HISTORY_LIMIT = 30;
+const BACKUP_HISTORY_LIMIT = 50;
 
 function doPost(e) {
   try {
@@ -40,6 +39,15 @@ function doPost(e) {
     }
     if (action === "backup_load") {
       return handleBackupLoad();
+    }
+    if (action === "vault_upload_media") {
+      return handleUploadMedia(body);
+    }
+    if (action === "vault_list_media") {
+      return handleListMedia(body);
+    }
+    if (action === "vault_download_media") {
+      return handleDownloadMedia(body);
     }
     return handleOverwriteFile(body);
   } catch (err) {
@@ -108,42 +116,72 @@ function handleBackupSave(body) {
     return jsonResponse({ ok: false, error: "バックアップデータが空です。" });
   }
 
-  const userDataFolder = getOrCreateUserDataFolder();
-  const existingLatest = userDataFolder.getFilesByName(BACKUP_LATEST_NAME);
-  if (existingLatest.hasNext()) {
-    existingLatest.next().setContent(backupJson);
-  } else {
-    userDataFolder.createFile(BACKUP_LATEST_NAME, backupJson, MimeType.PLAIN_TEXT);
-  }
+  const userData = getOrCreateUserDataFolder();
+  const snapshotsDir = getOrCreateChildFolder(userData, "snapshots");
+  const historyDir = getOrCreateChildFolder(snapshotsDir, "history");
 
-  const historyFolder = getOrCreateChildFolder(userDataFolder, BACKUP_HISTORY_SUBFOLDER);
+  upsertTextFile(snapshotsDir, BACKUP_LATEST_NAME, backupJson);
+
   const stamp = Utilities.formatDate(new Date(), "Asia/Tokyo", "yyyyMMdd_HHmmss");
   const historyName = "user_data_" + stamp + ".json";
-  historyFolder.createFile(historyName, backupJson, MimeType.PLAIN_TEXT);
-  pruneOldBackups(historyFolder);
+  historyDir.createFile(historyName, backupJson, MimeType.PLAIN_TEXT);
+  pruneOldBackups(historyDir);
+
+  // ジャンル別フォルダにも見やすく分割保存する
+  try {
+    const parsed = JSON.parse(backupJson);
+    if (parsed.tag_manager) {
+      const tagsDir = getOrCreateChildFolder(userData, "tags");
+      upsertTextFile(tagsDir, "tags_latest.json", JSON.stringify(parsed.tag_manager, null, 2));
+    }
+    if (parsed.prompt_manager || parsed.preset_manager) {
+      const pbDir = getOrCreateChildFolder(userData, "prompt_builder");
+      if (parsed.prompt_manager) {
+        upsertTextFile(pbDir, "prompt_cards_latest.json", JSON.stringify(parsed.prompt_manager, null, 2));
+      }
+      if (parsed.preset_manager) {
+        upsertTextFile(pbDir, "presets_latest.json", JSON.stringify(parsed.preset_manager, null, 2));
+      }
+    }
+    if (parsed.data_manager) {
+      const imagesDir = getOrCreateChildFolder(userData, "images");
+      upsertTextFile(imagesDir, "images_index_latest.json", JSON.stringify(parsed.data_manager, null, 2));
+    }
+    if (parsed.chat_sessions) {
+      const chatDir = getOrCreateChildFolder(userData, "chat");
+      upsertTextFile(chatDir, "chat_sessions_latest.json", JSON.stringify(parsed.chat_sessions, null, 2));
+    }
+    if (parsed.music_library) {
+      const musicDir = getOrCreateChildFolder(userData, "music");
+      upsertTextFile(musicDir, "music_library_latest.json", JSON.stringify(parsed.music_library, null, 2));
+    }
+  } catch (splitErr) {
+    // 統合スナップショット自体は保存済みなので分割失敗は致命傷にしない
+  }
 
   return jsonResponse({
     ok: true,
-    folder: BACKUP_ROOT_FOLDER + "/" + BACKUP_USER_DATA_FOLDER,
+    folder: VAULT_ROOT_FOLDER + "/" + VAULT_USER_DATA_FOLDER,
     fileName: historyName,
     savedAt: stamp
   });
 }
 
 function handleBackupLoad() {
-  const userDataFolder = getOrCreateUserDataFolder();
-  let targetFile = findFileByName(userDataFolder, BACKUP_LATEST_NAME)
-    || findFileByName(userDataFolder, BACKUP_LEGACY_NAME);
+  const userData = getOrCreateUserDataFolder();
+  const snapshotsDir = getOrCreateChildFolder(userData, "snapshots");
+  let targetFile = findFileByName(snapshotsDir, BACKUP_LATEST_NAME)
+    || findFileByName(userData, BACKUP_LATEST_NAME);
 
   if (!targetFile) {
-    const historyFolder = getOrCreateChildFolder(userDataFolder, BACKUP_HISTORY_SUBFOLDER);
-    const historyFiles = listHistoryFiles(historyFolder);
+    const historyDir = getOrCreateChildFolder(snapshotsDir, "history");
+    const historyFiles = listJsonFilesDesc(historyDir);
     if (historyFiles.length > 0) {
       targetFile = historyFiles[0];
     }
   }
   if (!targetFile) {
-    return jsonResponse({ ok: false, error: "Google Drive の user data フォルダにバックアップが見つかりません。" });
+    return jsonResponse({ ok: false, error: "My digital record/user data にバックアップが見つかりません。" });
   }
 
   return jsonResponse({
@@ -154,10 +192,89 @@ function handleBackupLoad() {
   });
 }
 
+function handleUploadMedia(body) {
+  const category = sanitizeCategory(body.category);
+  const fileName = String(body.fileName || "").trim();
+  const mimeType = String(body.mimeType || "application/octet-stream").trim();
+  const contentBase64 = String(body.contentBase64 || "");
+
+  if (!fileName || !contentBase64) {
+    return jsonResponse({ ok: false, error: "fileName または contentBase64 が不足しています。" });
+  }
+
+  const mediaDir = getOrCreateMediaFolder(category);
+  const existing = findFileByName(mediaDir, fileName);
+  if (existing) {
+    return jsonResponse({ ok: true, id: existing.getId(), fileName: fileName, deduplicated: true });
+  }
+
+  const bytes = Utilities.base64Decode(contentBase64);
+  const blob = Utilities.newBlob(bytes, mimeType, fileName);
+  const created = mediaDir.createFile(blob);
+  return jsonResponse({ ok: true, id: created.getId(), fileName: fileName, deduplicated: false });
+}
+
+function handleListMedia(body) {
+  const category = sanitizeCategory(body.category);
+  const mediaDir = getOrCreateMediaFolder(category);
+  const files = {};
+  const iter = mediaDir.getFiles();
+  while (iter.hasNext()) {
+    const f = iter.next();
+    files[f.getName()] = f.getId();
+  }
+  return jsonResponse({ ok: true, category: category, files: files });
+}
+
+function handleDownloadMedia(body) {
+  const category = sanitizeCategory(body.category);
+  const fileId = String(body.fileId || "").trim();
+  const fileName = String(body.fileName || "").trim();
+
+  let target = null;
+  if (fileId) {
+    try {
+      target = DriveApp.getFileById(fileId);
+    } catch (e) {
+      target = null;
+    }
+  }
+  if (!target && fileName) {
+    const mediaDir = getOrCreateMediaFolder(category);
+    target = findFileByName(mediaDir, fileName);
+  }
+  if (!target) {
+    return jsonResponse({ ok: false, error: "指定されたメディアファイルが見つかりません。" });
+  }
+
+  const blob = target.getBlob();
+  return jsonResponse({
+    ok: true,
+    id: target.getId(),
+    fileName: target.getName(),
+    mimeType: blob.getContentType(),
+    contentBase64: Utilities.base64Encode(blob.getBytes())
+  });
+}
+
+function sanitizeCategory(raw) {
+  const value = String(raw || "images").trim().toLowerCase();
+  if (value === "thumbnails") {
+    return "thumbnails";
+  }
+  return "images";
+}
+
 function getOrCreateUserDataFolder() {
   const root = DriveApp.getRootFolder();
-  const appFolder = getOrCreateChildFolder(root, BACKUP_ROOT_FOLDER);
-  return getOrCreateChildFolder(appFolder, BACKUP_USER_DATA_FOLDER);
+  const recordDir = getOrCreateChildFolder(root, VAULT_ROOT_FOLDER);
+  return getOrCreateChildFolder(recordDir, VAULT_USER_DATA_FOLDER);
+}
+
+function getOrCreateMediaFolder(category) {
+  const userData = getOrCreateUserDataFolder();
+  const genreDir = getOrCreateChildFolder(userData, category);
+  return getOrCreateChildFolder(genreDir, "media");
 }
 
 function getOrCreateChildFolder(parent, name) {
@@ -173,7 +290,16 @@ function findFileByName(folder, name) {
   return iter.hasNext() ? iter.next() : null;
 }
 
-function listHistoryFiles(folder) {
+function upsertTextFile(folder, name, content) {
+  const existing = findFileByName(folder, name);
+  if (existing) {
+    existing.setContent(content);
+  } else {
+    folder.createFile(name, content, MimeType.PLAIN_TEXT);
+  }
+}
+
+function listJsonFilesDesc(folder) {
   const list = [];
   const iter = folder.getFiles();
   while (iter.hasNext()) {
@@ -189,7 +315,7 @@ function listHistoryFiles(folder) {
 }
 
 function pruneOldBackups(folder) {
-  const history = listHistoryFiles(folder);
+  const history = listJsonFilesDesc(folder);
   for (let i = BACKUP_HISTORY_LIMIT; i < history.length; i++) {
     history[i].setTrashed(true);
   }

@@ -154,6 +154,29 @@ object BackupManager {
                 runCatching { root.put("music_library", JSONObject(musicRaw)) }
             }
 
+            // --- Chat Sessions JSON (all files under filesDir/chat_sessions) ---
+            val chatDir = File(context.filesDir, "chat_sessions")
+            if (chatDir.isDirectory) {
+                val chatObj = JSONObject()
+                chatDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".json")) {
+                        val content = AtomicFiles.readUtf8(f)
+                        if (content != null) {
+                            chatObj.put(f.name, content)
+                        }
+                    }
+                }
+                if (chatObj.length() > 0) {
+                    root.put("chat_sessions", chatObj)
+                }
+            }
+
+            // --- Cloud Media Vault Manifest ---
+            val manifestJson = DriveBackupSync.exportManifestJson(context)
+            if (manifestJson.length() > 0) {
+                root.put("media_vault_manifest", manifestJson)
+            }
+
             outputStream.use { it.write(root.toString(2).toByteArray()) }
             true
         } catch (e: Exception) {
@@ -346,6 +369,45 @@ object BackupManager {
                 
                 PresetManager.savePresets(context)
             }
+
+            // --- Restore Chat Sessions ---
+            if (root.has("chat_sessions")) {
+                val chatObj = root.optJSONObject("chat_sessions")
+                if (chatObj != null) {
+                    val chatDir = File(context.filesDir, "chat_sessions")
+                    if (!chatDir.exists()) {
+                        chatDir.mkdirs()
+                    }
+                    chatObj.keys().forEach { fileName ->
+                        if (!fileName.contains("/") && !fileName.contains("\\") && fileName.endsWith(".json")) {
+                            val content = chatObj.optString(fileName)
+                            if (content.isNotBlank()) {
+                                AtomicFiles.writeUtf8(File(chatDir, fileName), content)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- Restore Music Library ---
+            if (root.has("music_library")) {
+                val musicObj = root.optJSONObject("music_library")
+                if (musicObj != null) {
+                    val musicDir = File(context.filesDir, "music")
+                    if (!musicDir.exists()) {
+                        musicDir.mkdirs()
+                    }
+                    AtomicFiles.writeUtf8(File(musicDir, "library.json"), musicObj.toString())
+                }
+            }
+
+            // --- Restore Cloud Media Vault Manifest ---
+            if (root.has("media_vault_manifest")) {
+                root.optJSONObject("media_vault_manifest")?.let {
+                    DriveBackupSync.importManifestJson(context, it)
+                }
+            }
+
             true
         } catch (e: Exception) {
             Log.e("BackupManager", "Import failed", e)

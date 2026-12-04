@@ -296,6 +296,7 @@ object MusicLibraryStore {
             _snapshot.value = next
             AtomicFiles.writeUtf8(libraryFile(app), serializeSnapshot(next))
         }
+        DriveBackupSync.scheduleAutoBackupIfEnabled(app)
     }
 
     private fun musicRoot(context: Context): File = File(context.filesDir, DIR_MUSIC)
