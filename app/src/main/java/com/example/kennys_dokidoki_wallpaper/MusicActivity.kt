@@ -535,14 +535,9 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun openDriveDialog(folderId: String?) {
-        MusicDriveDialog(
+        MusicSmartImportDialog(
             context = this,
             initialFolderId = folderId,
-            onPlayTrack = { track ->
-                val all = MusicLibraryStore.snapshot.value.tracks
-                val idx = all.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                MusicPlayerController.playQueue(this, all.ifEmpty { listOf(track) }, idx)
-            },
             onRequestLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) }
         ).show()
     }
