@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDialog
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -57,6 +58,9 @@ internal class TagBulkAiGeneratorDialog(
     private var presets: List<BulkPromptPreset> = emptyList()
     private val checkBoxes = mutableListOf<Pair<String, CheckBox>>()
 
+    private lateinit var tvPolicy: TextView
+    private lateinit var llTopStatusCard: LinearLayout
+    private lateinit var switchGoogleSearch: SwitchMaterial
     private lateinit var etApiKey: EditText
     private lateinit var spinnerModel: Spinner
     private lateinit var btnRefreshModels: MaterialButton
@@ -106,6 +110,9 @@ internal class TagBulkAiGeneratorDialog(
 
     private fun bindViews(view: View, tags: List<String>) {
         view.findViewById<TextView>(R.id.tv_bulk_ai_title).text = "AI召喚用文章を一括生成（$categoryName）"
+        tvPolicy = view.findViewById(R.id.tv_bulk_ai_policy)
+        llTopStatusCard = view.findViewById(R.id.ll_top_status_card)
+        switchGoogleSearch = view.findViewById(R.id.switch_google_search)
         etApiKey = view.findViewById(R.id.et_gemini_api_key)
         spinnerModel = view.findViewById(R.id.spinner_gemini_model)
         btnRefreshModels = view.findViewById(R.id.btn_refresh_gemini_models)
@@ -131,6 +138,15 @@ internal class TagBulkAiGeneratorDialog(
         etApiKey.setText(GeminiApiClient.loadApiKey(activity))
         etVariantName.setText(TagBulkPromptStore.loadLastVariantName(activity))
         etPrefix.setText(loadCategoryPrefix())
+
+        val initialSearchMode = TagBulkPromptStore.loadSearchMode(activity)
+        switchGoogleSearch.isChecked = initialSearchMode == GoogleSearchMode.ENABLED_FORCE
+        updatePolicySubtitle(initialSearchMode)
+        switchGoogleSearch.setOnCheckedChangeListener { _, isChecked ->
+            val mode = if (isChecked) GoogleSearchMode.ENABLED_FORCE else GoogleSearchMode.DISABLED
+            TagBulkPromptStore.saveSearchMode(activity, mode)
+            updatePolicySubtitle(mode)
+        }
 
         bindModelSpinner(GeminiApiClient.loadCachedModels(activity), GeminiApiClient.loadSelectedModel(activity))
         bindPromptPresets(TagBulkPromptStore.loadPresets(activity), TagBulkPromptStore.loadSelectedPresetId(activity))
@@ -385,17 +401,21 @@ internal class TagBulkAiGeneratorDialog(
         val prefix = etPrefix.text.toString().trim()
         val variantName = etVariantName.text.toString().trim()
         val modelId = selectedModelId()
+        val searchMode = currentSearchMode()
         GeminiApiClient.saveApiKey(activity, apiKey)
         GeminiApiClient.saveSelectedModel(activity, modelId)
         TagBulkPromptStore.saveLastVariantName(activity, variantName)
+        TagBulkPromptStore.saveSearchMode(activity, searchMode)
         saveCategoryPrefix(prefix)
 
         setUiState(BatchUiState.RUNNING)
-        tvProgress.visibility = View.VISIBLE
-        tvSearchHeader.visibility = View.VISIBLE
-        tvSearchLog.visibility = View.VISIBLE
+        llTopStatusCard.visibility = View.VISIBLE
         val searchLogBuilder = StringBuilder()
-        tvSearchLog.text = "Google検索の実行結果を待機中..."
+        tvSearchLog.text = if (searchMode == GoogleSearchMode.ENABLED_FORCE) {
+            "Google検索の実行結果を待機中..."
+        } else {
+            "Google検索OFFで生成中..."
+        }
 
         generationJob = activity.lifecycleScope.launch {
             var succeeded = 0
@@ -406,13 +426,14 @@ internal class TagBulkAiGeneratorDialog(
             try {
                 for ((index, tag) in targets.withIndex()) {
                     val userPrompt = buildUserPrompt(prefix, tag)
-                    tvProgress.text = "生成中 (${index + 1} / ${targets.size}): $userPrompt\nモデル: $modelId"
+                    tvProgress.text = "生成中 (${index + 1} / ${targets.size}): $userPrompt（$modelId）"
                     try {
                         val result = GeminiApiClient.generateWithSearch(
                             apiKey = apiKey,
                             modelId = modelId,
                             systemPrompt = systemPrompt,
-                            userPrompt = userPrompt
+                            userPrompt = userPrompt,
+                            searchMode = searchMode
                         )
                         TagManager.upsertTagPromptVariant(activity, tag, variantName, result.text)
                         succeeded++
@@ -433,7 +454,11 @@ internal class TagBulkAiGeneratorDialog(
                 }
                 onTagsUpdated()
                 val summary = buildString {
-                    append("完了: 成功 ${succeeded}件 / 失敗 ${failed}件（Google検索実行 ${searchUsedCount}/${succeeded}件）")
+                    if (searchMode == GoogleSearchMode.ENABLED_FORCE) {
+                        append("完了: 成功 ${succeeded}件 / 失敗 ${failed}件（Google検索実行 ${searchUsedCount}/${succeeded}件）")
+                    } else {
+                        append("完了: 成功 ${succeeded}件 / 失敗 ${failed}件（Google検索OFF）")
+                    }
                     if (errorLines.isNotEmpty()) {
                         append("\n")
                         append(errorLines.take(3).joinToString("\n"))
@@ -458,8 +483,13 @@ internal class TagBulkAiGeneratorDialog(
     ) {
         val savedAs = variantName.ifBlank { TagVariantPolicy.ORIGINAL_NAME }
         sb.append("#$tag → 「$savedAs」 (${result.text.length}字)\n")
+        if (!result.searchRequested) {
+            sb.append("  ⚪ Google検索OFF（モデル内部知識で生成）\n\n")
+            return
+        }
         if (result.usedGoogleSearch) {
-            sb.append("  ✅ Google検索実行済み（クエリ${result.searchQueries.size}件 / 参照${result.sources.size}件）\n")
+            val retryNote = if (result.retriedForSearch) "・再試行で実行" else ""
+            sb.append("  ✅ Google検索実行済み（クエリ${result.searchQueries.size}件 / 参照${result.sources.size}件$retryNote）\n")
             for (query in result.searchQueries) {
                 sb.append("  🔎 $query\n")
             }
@@ -467,9 +497,17 @@ internal class TagBulkAiGeneratorDialog(
                 sb.append("  🌐 ${src.title}\n")
             }
         } else {
-            sb.append("  ⚠️ Google検索クエリなし（モデル内部知識のみで生成）\n")
+            sb.append("  ⚠️ 再試行後も検索クエリなし（モデル側が検索を省略）\n")
         }
         sb.append("\n")
+    }
+
+    private fun currentSearchMode(): GoogleSearchMode =
+        if (switchGoogleSearch.isChecked) GoogleSearchMode.ENABLED_FORCE else GoogleSearchMode.DISABLED
+
+    private fun updatePolicySubtitle(mode: GoogleSearchMode) {
+        val searchLabel = if (mode == GoogleSearchMode.ENABLED_FORCE) "強制ON" else "OFF"
+        tvPolicy.text = "Gemini API / Effort: LOW / Google検索: $searchLabel"
     }
 
     private fun updateCheckboxLabel(tag: String) {
@@ -487,6 +525,7 @@ internal class TagBulkAiGeneratorDialog(
         btnStart.isEnabled = !running
         btnRefreshModels.isEnabled = !running
         spinnerModel.isEnabled = !running
+        switchGoogleSearch.isEnabled = !running
         etApiKey.isEnabled = !running
         etVariantName.isEnabled = !running
         btnFillVariantTemplate.isEnabled = !running

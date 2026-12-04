@@ -27,10 +27,17 @@ data class GeminiGroundingSource(
     val uri: String
 )
 
+enum class GoogleSearchMode {
+    ENABLED_FORCE,
+    DISABLED
+}
+
 data class GeminiGenerateResult(
     val text: String,
     val searchQueries: List<String>,
-    val sources: List<GeminiGroundingSource>
+    val sources: List<GeminiGroundingSource>,
+    val searchRequested: Boolean,
+    val retriedForSearch: Boolean = false
 ) {
     val usedGoogleSearch: Boolean
         get() = searchQueries.isNotEmpty() || sources.isNotEmpty()
@@ -51,6 +58,11 @@ internal object GeminiApiClient {
     private const val KEY_MODELS_CACHE = "gemini_models_cache_json"
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 180_000
+
+    private const val FORCE_SEARCH_SYSTEM_DIRECTIVE =
+        "【必須ツール実行ルール】回答を書き始める前に、必ず google_search ツールを最低1回以上実行して、" +
+            "対象の公式情報・プロフィール・外見・口調・代表セリフ等をWeb検索で確認すること。" +
+            "内部知識だけで回答することは禁止する。検索結果を確認した上で本題のみを出力すること。"
 
     fun loadApiKey(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -121,26 +133,76 @@ internal object GeminiApiClient {
         }
 
     /**
-     * Google検索グラウンディング有効・Thinking effort=LOW でテキストと検索証跡を生成する。
+     * Thinking effort=LOW でテキストと検索証跡を生成する。
+     * searchMode が ENABLED_FORCE の場合は Google 検索を必須指示し、未実行なら1回自動再試行する。
      */
     suspend fun generateWithSearch(
         apiKey: String,
         modelId: String,
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        searchMode: GoogleSearchMode = GoogleSearchMode.ENABLED_FORCE
     ): GeminiGenerateResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
             throw IOException("Gemini API キーが未設定です。")
         }
         val cleanModel = modelId.trim().removePrefix("models/").ifBlank { DEFAULT_MODEL_ID }
+        val effectiveSystem = if (searchMode == GoogleSearchMode.ENABLED_FORCE) {
+            "$systemPrompt\n\n$FORCE_SEARCH_SYSTEM_DIRECTIVE"
+        } else {
+            systemPrompt
+        }
+        val effectiveUser = if (searchMode == GoogleSearchMode.ENABLED_FORCE) {
+            "「$userPrompt」について、必ず最初に google_search ツールで公式プロフィール・身体的特徴・口調・口癖・代表セリフ・最新情報をWeb検索してから指示書を作成してください。"
+        } else {
+            userPrompt
+        }
+
+        val first = runGenerateWithThinkingFallback(
+            apiKey = trimmedKey,
+            modelId = cleanModel,
+            systemPrompt = effectiveSystem,
+            userPrompt = effectiveUser,
+            searchMode = searchMode
+        )
+        if (searchMode != GoogleSearchMode.ENABLED_FORCE || first.usedGoogleSearch) {
+            return@withContext first
+        }
+
+        // Google検索がスキップされた場合、検索実行を最優先で要求して1回だけ再試行する
+        val retryUser = "先ほどはWeb検索が実行されませんでした。内部知識だけで答えずに、" +
+            "必ず google_search ツールを呼び出して「$userPrompt 公式 プロフィール セリフ 口調」等の最新Web情報を検索し、" +
+            "その検索結果に基づいて指示書を作成してください。"
+        val second = runGenerateWithThinkingFallback(
+            apiKey = trimmedKey,
+            modelId = cleanModel,
+            systemPrompt = effectiveSystem,
+            userPrompt = retryUser,
+            searchMode = searchMode
+        )
+        if (second.usedGoogleSearch) {
+            second.copy(retriedForSearch = true)
+        } else {
+            first.copy(retriedForSearch = true)
+        }
+    }
+
+    private fun runGenerateWithThinkingFallback(
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        searchMode: GoogleSearchMode
+    ): GeminiGenerateResult {
         val payload = buildGenerateRequest(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            thinkingMode = ThinkingMode.LOW
+            thinkingMode = ThinkingMode.LOW,
+            searchMode = searchMode
         )
-        try {
-            executeGenerate(trimmedKey, cleanModel, payload)
+        return try {
+            executeGenerate(apiKey, modelId, payload, searchMode)
         } catch (firstErr: IOException) {
             val msg = firstErr.message.orEmpty().lowercase()
             val thinkingRejected = msg.contains("thinking") && (msg.contains("400") || msg.contains("not supported"))
@@ -151,13 +213,19 @@ internal object GeminiApiClient {
             val fallbackPayload = buildGenerateRequest(
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                thinkingMode = ThinkingMode.OMIT
+                thinkingMode = ThinkingMode.OMIT,
+                searchMode = searchMode
             )
-            executeGenerate(trimmedKey, cleanModel, fallbackPayload)
+            executeGenerate(apiKey, modelId, fallbackPayload, searchMode)
         }
     }
 
-    private fun executeGenerate(apiKey: String, modelId: String, requestJson: String): GeminiGenerateResult {
+    private fun executeGenerate(
+        apiKey: String,
+        modelId: String,
+        requestJson: String,
+        searchMode: GoogleSearchMode
+    ): GeminiGenerateResult {
         val encodedModel = URLEncoder.encode(modelId, "UTF-8")
         val url = "$BASE_URL/models/$encodedModel:generateContent"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -179,7 +247,7 @@ internal object GeminiApiClient {
             if (code !in 200..299) {
                 throw IOException("Gemini API エラー (HTTP $code): ${extractErrorMessage(text)}")
             }
-            return parseGenerateResult(text)
+            return parseGenerateResult(text, searchMode == GoogleSearchMode.ENABLED_FORCE)
         } finally {
             conn.disconnect()
         }
@@ -193,7 +261,8 @@ internal object GeminiApiClient {
     private fun buildGenerateRequest(
         systemPrompt: String,
         userPrompt: String,
-        thinkingMode: ThinkingMode
+        thinkingMode: ThinkingMode,
+        searchMode: GoogleSearchMode
     ): String {
         val root = JSONObject()
         if (systemPrompt.isNotBlank()) {
@@ -213,8 +282,9 @@ internal object GeminiApiClient {
                     .put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
             )
         )
-        // Google 検索グラウンディングを常時有効化する
-        root.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        if (searchMode == GoogleSearchMode.ENABLED_FORCE) {
+            root.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        }
 
         if (thinkingMode == ThinkingMode.LOW) {
             val thinking = JSONObject().put("thinkingLevel", THINKING_LEVEL_LOW)
@@ -223,7 +293,7 @@ internal object GeminiApiClient {
         return root.toString()
     }
 
-    private fun parseGenerateResult(responseText: String): GeminiGenerateResult {
+    private fun parseGenerateResult(responseText: String, searchRequested: Boolean): GeminiGenerateResult {
         val root = runCatching { JSONObject(responseText) }.getOrNull()
             ?: throw IOException("Gemini API の応答を解析できませんでした。")
         val candidates = root.optJSONArray("candidates")
@@ -260,7 +330,8 @@ internal object GeminiApiClient {
         return GeminiGenerateResult(
             text = resultText,
             searchQueries = queries,
-            sources = sources
+            sources = sources,
+            searchRequested = searchRequested
         )
     }
 

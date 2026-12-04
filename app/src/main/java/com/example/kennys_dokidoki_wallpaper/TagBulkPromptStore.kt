@@ -20,6 +20,7 @@ internal object TagBulkPromptStore {
     private const val KEY_PRESETS = "bulk_prompt_presets_json"
     private const val KEY_SELECTED_ID = "bulk_prompt_selected_id"
     private const val KEY_LAST_VARIANT_NAME = "bulk_last_variant_name"
+    private const val KEY_GOOGLE_SEARCH_ENABLED = "bulk_google_search_enabled"
     private const val DEFAULT_PRESET_ID = "default_ai_summon_v1"
     private const val DEFAULT_PRESET_NAME = "デフォルト（AI召喚指示書）"
 
@@ -122,6 +123,20 @@ internal object TagBulkPromptStore {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_LAST_VARIANT_NAME, name.trim())
+            .apply()
+    }
+
+    fun loadSearchMode(context: Context): GoogleSearchMode {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val enabled = prefs.getBoolean(KEY_GOOGLE_SEARCH_ENABLED, true)
+        return if (enabled) GoogleSearchMode.ENABLED_FORCE else GoogleSearchMode.DISABLED
+    }
+
+    fun saveSearchMode(context: Context, mode: GoogleSearchMode) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_GOOGLE_SEARCH_ENABLED, mode == GoogleSearchMode.ENABLED_FORCE)
             .apply()
     }
 

@@ -21,9 +21,53 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="Gemini API / Effort: LOW / Google検索: 常時ON"
+        android:text="Gemini API / Effort: LOW / Google検索: 強制ON"
         android:textColor="#CAC4D0"
         android:textSize="12sp" />
+
+    <LinearLayout
+        android:id="@+id/ll_top_status_card"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:background="#26222B"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tv_bulk_progress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="#E6E1E5"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_search_evidence_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="🔍 Google検索の実行ログ"
+            android:textColor="#D0BCFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="112dp"
+            android:layout_marginTop="4dp"
+            android:nestedScrollingEnabled="true">
+
+            <TextView
+                android:id="@+id/tv_search_evidence_log"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#D6D0DE"
+                android:textSize="11sp"
+                android:textIsSelectable="true" />
+        </ScrollView>
+    </LinearLayout>
 
     <ScrollView
         android:layout_width="match_parent"
@@ -36,9 +80,19 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
+            <com.google.android.material.switchmaterial.SwitchMaterial
+                android:id="@+id/switch_google_search"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:checked="true"
+                android:text="Google検索を必ず実行する"
+                android:textColor="#E6E1E5"
+                android:textSize="13sp" />
+
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
                 android:text="Gemini API キー"
                 android:textColor="#D0BCFF"
                 android:textSize="12sp"
@@ -310,38 +364,6 @@
                 android:background="#26222B"
                 android:orientation="vertical"
                 android:padding="8dp" />
-
-            <TextView
-                android:id="@+id/tv_bulk_progress"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:textColor="#E6E1E5"
-                android:textSize="12sp"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/tv_search_evidence_header"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="🔍 Google検索の実行ログ"
-                android:textColor="#D0BCFF"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/tv_search_evidence_log"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:background="#26222B"
-                android:padding="10dp"
-                android:textColor="#D6D0DE"
-                android:textSize="11sp"
-                android:textIsSelectable="true"
-                android:visibility="gone" />
         </LinearLayout>
     </ScrollView>
 
