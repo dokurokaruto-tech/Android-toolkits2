@@ -676,6 +676,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         lifecycleScope.launch(Dispatchers.IO) {
             BackupManager.createAutoBackup(this@MainActivity)
         }
+        window.decorView.post { maybePromptDriveVaultSyncOnStartup() }
     }
 
     private fun observeGenerationProgress() {
@@ -3512,6 +3513,54 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         DriveVaultDialog(this) {
             refreshAllUI()
         }.show()
+    }
+
+    private fun maybePromptDriveVaultSyncOnStartup() {
+        if (!DriveBackupSync.consumeStartupPromptTicket()) {
+            return
+        }
+        val summary = DriveBackupSync.getStatusSummary(this)
+        if (!summary.configured || summary.backgroundSyncRunning) {
+            return
+        }
+        val pendingTotal = DriveBackupSync.pendingUploadCount(summary)
+        if (pendingTotal <= 0) {
+            return
+        }
+
+        val pendingImages = (summary.totalImages - summary.syncedImages).coerceAtLeast(0)
+        val pendingThumbs = (summary.totalThumbs - summary.syncedThumbs).coerceAtLeast(0)
+        val pendingDiary = (summary.totalDiaryPhotos - summary.syncedDiaryPhotos).coerceAtLeast(0)
+
+        val msg = buildString {
+            appendLine("Google Drive (My digital record/user data) にまだアップロードされていないデータがあります。")
+            appendLine()
+            if (pendingImages > 0) {
+                appendLine("・未アップロードのイラスト: $pendingImages 枚")
+            }
+            if (pendingThumbs > 0) {
+                appendLine("・未アップロードのサムネイル: $pendingThumbs 枚")
+            }
+            if (pendingDiary > 0) {
+                appendLine("・未アップロードの日記写真: $pendingDiary 枚")
+            }
+            append("\nアップロードを開始しますか？")
+        }
+
+        AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
+            .setTitle("☁️ Google Drive 未同期データがあります")
+            .setMessage(msg)
+            .setPositiveButton("画面を見て開始") { _, _ ->
+                DriveVaultDialog(this, VaultLaunchMode.AUTO_START_BACKUP) {
+                    refreshAllUI()
+                }.show()
+            }
+            .setNeutralButton("裏で開始") { _, _ ->
+                DriveBackupSync.startBackgroundMediaSyncNow(this)
+                Toast.makeText(this, "バックグラウンドで Google Drive へアップロードを開始しました", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("あとで", null)
+            .show()
     }
 
     private fun showAutoRestoreDialog() {

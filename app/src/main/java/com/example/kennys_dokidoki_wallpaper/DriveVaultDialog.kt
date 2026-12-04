@@ -19,11 +19,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+enum class VaultLaunchMode {
+    MANUAL,
+    AUTO_START_BACKUP
+}
+
 /**
  * マイドライブ / My digital record / user data へのクラウド Vault 同期・完全復元を管理する専用 GUI。
  */
 internal class DriveVaultDialog(
     private val context: Context,
+    private val launchMode: VaultLaunchMode = VaultLaunchMode.MANUAL,
     private val onRestored: () -> Unit
 ) {
 
@@ -90,6 +96,10 @@ internal class DriveVaultDialog(
         dlg.setOnDismissListener { scope.cancel() }
         dialog = dlg
         dlg.show()
+
+        if (launchMode == VaultLaunchMode.AUTO_START_BACKUP) {
+            runFullBackup()
+        }
     }
 
     private fun refreshStatus() {

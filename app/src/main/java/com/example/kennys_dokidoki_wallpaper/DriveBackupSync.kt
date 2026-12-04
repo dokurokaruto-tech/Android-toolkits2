@@ -101,6 +101,17 @@ internal object DriveBackupSync {
     @Volatile
     private var mediaWorkerJob: Job? = null
 
+    @Volatile
+    private var startupPromptShown = false
+
+    fun consumeStartupPromptTicket(): Boolean {
+        if (startupPromptShown) {
+            return false
+        }
+        startupPromptShown = true
+        return true
+    }
+
     fun isAutoBackupEnabled(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_AUTO_ENABLED, false)
@@ -121,6 +132,21 @@ internal object DriveBackupSync {
     fun lastSyncedAtMs(context: Context): Long {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getLong(KEY_LAST_SYNC_MS, 0L)
+    }
+
+    fun pendingUploadCount(summary: VaultStatusSummary): Int {
+        val pendingImages = (summary.totalImages - summary.syncedImages).coerceAtLeast(0)
+        val pendingThumbs = (summary.totalThumbs - summary.syncedThumbs).coerceAtLeast(0)
+        val pendingDiary = (summary.totalDiaryPhotos - summary.syncedDiaryPhotos).coerceAtLeast(0)
+        return pendingImages + pendingThumbs + pendingDiary
+    }
+
+    fun startBackgroundMediaSyncNow(context: Context) {
+        val app = context.applicationContext
+        if (!isAutoBackupEnabled(app)) {
+            setAutoBackupMode(app, DriveAutoBackupMode.ENABLED)
+        }
+        ensureBackgroundMediaWorker(app)
     }
 
     fun getStatusSummary(context: Context): VaultStatusSummary {
