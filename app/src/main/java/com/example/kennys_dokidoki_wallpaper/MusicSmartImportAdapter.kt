@@ -188,19 +188,19 @@ internal class MusicSmartImportAdapter(
         when {
             downloaded != null -> {
                 holder.tvBadge.visibility = View.VISIBLE
-                holder.tvBadge.text = "✓ 追加済み"
+                holder.tvBadge.text = "✓ Added"
                 holder.tvBadge.background = pillDrawable(0xCC2E7D32.toInt(), dp)
                 holder.itemView.setOnClickListener(null)
             }
             isDownloading -> {
                 holder.tvBadge.visibility = View.VISIBLE
-                holder.tvBadge.text = "取り込み中"
+                holder.tvBadge.text = "Adding"
                 holder.tvBadge.background = pillDrawable(0xCC6750A4.toInt(), dp)
                 holder.itemView.setOnClickListener(null)
             }
             else -> {
                 holder.tvBadge.visibility = View.VISIBLE
-                holder.tvBadge.text = "+ 追加"
+                holder.tvBadge.text = "+ Add"
                 holder.tvBadge.background = pillDrawable(0xB3000000.toInt(), dp)
                 holder.itemView.setOnClickListener { onAddSingle(item) }
             }

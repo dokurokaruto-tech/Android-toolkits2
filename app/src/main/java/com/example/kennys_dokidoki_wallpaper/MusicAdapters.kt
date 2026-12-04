@@ -77,9 +77,9 @@ internal class MusicPlaylistGridAdapter(
 
         holder.title.text = playlist.name
         holder.subtitle.text = if (playlist.subtitle.isNotBlank()) {
-            "${playlist.subtitle} · ${tracks.size}曲"
+            "${playlist.subtitle} · ${tracks.size} songs"
         } else {
-            "${tracks.size}曲"
+            "${tracks.size} songs"
         }
         MusicArtworkBinder.bind(holder.art, holder.placeholder, coverPath)
 
@@ -214,7 +214,7 @@ internal class MusicDriveEntryAdapter(
             holder.checkbox.visibility = View.INVISIBLE
             holder.icon.setImageResource(R.drawable.ic_music_folder_outline)
             holder.icon.setColorFilter(ContextCompat.getColor(ctx, R.color.music_accent))
-            holder.status.text = "フォルダを開く"
+            holder.status.text = "Open folder"
             holder.action.setImageResource(R.drawable.ic_music_chevron_right)
             holder.action.setColorFilter(ContextCompat.getColor(ctx, R.color.music_text_secondary))
             holder.itemView.setOnClickListener { onFolderOpen(entry) }
@@ -239,18 +239,18 @@ internal class MusicDriveEntryAdapter(
         )
 
         if (isDownloading) {
-            holder.status.text = if (activePercent > 0) "ダウンロード中 $activePercent%" else "ダウンロード中..."
+            holder.status.text = if (activePercent > 0) "Downloading $activePercent%" else "Downloading..."
             holder.action.setImageResource(R.drawable.ic_md3_download)
             holder.action.setColorFilter(ContextCompat.getColor(ctx, R.color.music_text_secondary))
             holder.action.isEnabled = false
         } else if (localTrack != null) {
-            holder.status.text = "ダウンロード済 · タップで再生"
+            holder.status.text = "Downloaded · Tap to play"
             holder.action.setImageResource(R.drawable.ic_music_play)
             holder.action.setColorFilter(ContextCompat.getColor(ctx, R.color.music_accent))
             holder.action.isEnabled = true
             holder.action.setOnClickListener { onPlayLocal(localTrack) }
         } else {
-            holder.status.text = "未ダウンロード (${MusicDrivePolicy.extensionOf(entry.name).uppercase()})"
+            holder.status.text = "Not downloaded (${MusicDrivePolicy.extensionOf(entry.name).uppercase()})"
             holder.action.setImageResource(R.drawable.ic_md3_download)
             holder.action.setColorFilter(ContextCompat.getColor(ctx, R.color.music_accent))
             holder.action.isEnabled = true

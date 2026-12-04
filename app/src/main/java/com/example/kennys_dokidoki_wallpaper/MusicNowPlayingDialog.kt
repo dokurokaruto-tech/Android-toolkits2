@@ -205,11 +205,11 @@ internal class MusicNowPlayingDialog(
                 }
                 val startIdx = matching.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                 MusicPlayerController.playQueue(context, matching, startIndex = startIdx)
-                Toast.makeText(context, "#$tag のプレイリストへ切替（${matching.size}曲）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Playing #$tag (${matching.size} songs)", Toast.LENGTH_SHORT).show()
             }
             container.addView(pill)
         }
-        val editPill = buildTagPill("+ タグ編集", dp, PillStyle.ACTION) {
+        val editPill = buildTagPill("+ Edit Tags", dp, PillStyle.ACTION) {
             onEditTags(track)
         }
         container.addView(editPill)

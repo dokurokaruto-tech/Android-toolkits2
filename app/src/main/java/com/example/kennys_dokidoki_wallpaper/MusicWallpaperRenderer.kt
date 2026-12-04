@@ -267,7 +267,7 @@ internal class MusicWallpaperRenderer {
 
         titlePaint.color = theme.foregroundArgb
         titlePaint.textSize = unit * 0.042f
-        val titleText = track?.title?.ifBlank { "No Title" } ?: "再生する曲がありません"
+        val titleText = track?.title?.ifBlank { "No Title" } ?: "No Songs"
         val ellipsizedTitle = TextUtils.ellipsize(
             titleText,
             titlePaint,

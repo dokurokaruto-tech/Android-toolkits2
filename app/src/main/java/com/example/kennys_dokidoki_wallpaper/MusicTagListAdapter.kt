@@ -52,7 +52,7 @@ internal class MusicTagListAdapter(
             setImageResource(R.drawable.ic_music_play)
             setColorFilter(Color.parseColor("#D0BCFF"))
             setBackgroundColor(Color.TRANSPARENT)
-            contentDescription = "タグで再生"
+            contentDescription = "Play tag"
         }
         row.addView(tvName)
         row.addView(tvCount)
@@ -63,7 +63,7 @@ internal class MusicTagListAdapter(
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val (tag, count) = entries[position]
         holder.tvName.text = "#$tag"
-        holder.tvCount.text = "${count}曲"
+        holder.tvCount.text = "$count songs"
         holder.itemView.setOnClickListener { onTagClick(tag) }
         holder.btnPlay.setOnClickListener { onTagPlayClick(tag) }
     }

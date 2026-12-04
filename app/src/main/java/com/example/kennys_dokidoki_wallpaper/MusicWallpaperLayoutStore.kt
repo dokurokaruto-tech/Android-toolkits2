@@ -97,7 +97,7 @@ internal object MusicWallpaperLayoutStore {
         return synchronized(lock) {
             val created = base.copy(
                 id = UUID.randomUUID().toString(),
-                name = name.trim().ifBlank { "プリセット ${cachedPresets.size + 1}" }
+                name = name.trim().ifBlank { "Preset ${cachedPresets.size + 1}" }
             )
             cachedPresets = cachedPresets + created
             _activeLayout.value = created
@@ -121,7 +121,7 @@ internal object MusicWallpaperLayoutStore {
     private fun defaultPresets(): List<MusicWallpaperLayout> = listOf(
         MusicWallpaperLayout(
             id = ID_DEFAULT,
-            name = "デフォルト（中央アイコン回避）",
+            name = "Default",
             artScale = 0.72f,
             artCenterY = 0.37f,
             cornerRadiusDp = 6f,
@@ -135,7 +135,7 @@ internal object MusicWallpaperLayoutStore {
         ),
         MusicWallpaperLayout(
             id = ID_CLASSIC,
-            name = "クラシック（ジャケット大きめ）",
+            name = "Classic Poster",
             artScale = 0.84f,
             artCenterY = 0.45f,
             cornerRadiusDp = 5f,
@@ -149,7 +149,7 @@ internal object MusicWallpaperLayoutStore {
         ),
         MusicWallpaperLayout(
             id = ID_COMPACT_TOP,
-            name = "コンパクト上部",
+            name = "Compact Top",
             artScale = 0.58f,
             artCenterY = 0.28f,
             cornerRadiusDp = 10f,

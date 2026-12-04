@@ -64,7 +64,7 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
             ?: MusicLibraryStore.snapshot.value.tracks.firstOrNull()
 
         if (track == null) {
-            Toast.makeText(this, "対象となる曲が見つかりません", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No song found", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -93,8 +93,8 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
         scroll.addView(root)
 
         val tvInfo = TextView(this).apply {
-            val modeText = if (track.bgColorArgb != null) "手動設定中" else "ジャケットから自動抽出中"
-            text = "${track.title}\n現在: $modeText"
+            val modeText = if (track.bgColorArgb != null) "Custom" else "Auto from artwork"
+            text = "${track.title}\nCurrent: $modeText"
             textSize = 13f
             setTextColor(Color.parseColor("#CAC4D0"))
         }
@@ -134,7 +134,7 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
         }
 
         val tvSwatchLabel = TextView(this).apply {
-            text = "プリセット単色"
+            text = "Preset Colors"
             textSize = 12f
             setTextColor(Color.parseColor("#D0BCFF"))
             setPadding(0, (12 * dp).toInt(), 0, (6 * dp).toInt())
@@ -177,17 +177,17 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
             root.addView(rowLayout)
         }
 
-        seekH = addSlider(root, "色相 (Hue)", 360, hsv[0].toInt().coerceIn(0, 360)) { p ->
+        seekH = addSlider(root, "Hue", 360, hsv[0].toInt().coerceIn(0, 360)) { p ->
             hsv[0] = p.toFloat()
             selectedColor = Color.HSVToColor(hsv)
             updatePreview(syncHex = true)
         }
-        seekS = addSlider(root, "彩度 (Saturation)", 100, (hsv[1] * 100f).toInt().coerceIn(0, 100)) { p ->
+        seekS = addSlider(root, "Saturation", 100, (hsv[1] * 100f).toInt().coerceIn(0, 100)) { p ->
             hsv[1] = p / 100f
             selectedColor = Color.HSVToColor(hsv)
             updatePreview(syncHex = true)
         }
-        seekV = addSlider(root, "明るさ (Brightness)", 100, (hsv[2] * 100f).toInt().coerceIn(0, 100)) { p ->
+        seekV = addSlider(root, "Brightness", 100, (hsv[2] * 100f).toInt().coerceIn(0, 100)) { p ->
             hsv[2] = p / 100f
             selectedColor = Color.HSVToColor(hsv)
             updatePreview(syncHex = true)
@@ -196,7 +196,7 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
         updatePreview(syncHex = true)
 
         val btnAuto = Button(this).apply {
-            text = "ジャケットから自動抽出に戻す"
+            text = "Reset to Auto Artwork Color"
             isAllCaps = false
             setTextColor(Color.parseColor("#D0BCFF"))
             background = GradientDrawable().apply {
@@ -214,9 +214,9 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
         root.addView(btnAuto)
 
         val dlg = AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
-            .setTitle("背景色を設定")
+            .setTitle("Background Color")
             .setView(scroll)
-            .setPositiveButton("この曲に保存") { _, _ ->
+            .setPositiveButton("Save") { _, _ ->
                 val hexText = etHex.text?.toString()?.trim().orEmpty()
                 val parsedHex = runCatching {
                     if (hexText.startsWith("#") && (hexText.length == 7 || hexText.length == 9)) {
@@ -226,16 +226,16 @@ class MusicBgColorPickerActivity : AppCompatActivity() {
                     }
                 }.getOrDefault(selectedColor)
                 MusicLibraryStore.updateTrackBgColor(this, track.id, parsedHex)
-                Toast.makeText(this, "背景色を保存しました", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Background color saved", Toast.LENGTH_SHORT).show()
                 finish()
             }
-            .setNegativeButton("閉じる") { _, _ -> finish() }
+            .setNegativeButton("Close") { _, _ -> finish() }
             .setOnCancelListener { finish() }
             .create()
 
         btnAuto.setOnClickListener {
             MusicLibraryStore.updateTrackBgColor(this, track.id, null)
-            Toast.makeText(this, "自動抽出に戻しました", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Reset to auto color", Toast.LENGTH_SHORT).show()
             dlg.dismiss()
             finish()
         }

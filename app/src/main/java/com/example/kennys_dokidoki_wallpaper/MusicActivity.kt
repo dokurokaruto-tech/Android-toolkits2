@@ -106,7 +106,7 @@ class MusicActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             val count = MusicLocalImporter.importUris(this@MusicActivity, uris)
-            Toast.makeText(this@MusicActivity, "${count}曲を取り込みました", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@MusicActivity, "Imported $count songs", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -121,7 +121,7 @@ class MusicActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val bytes = MusicTrackEditor.readImageBytes(this@MusicActivity, uri)
             if (bytes == null) {
-                Toast.makeText(this@MusicActivity, "画像の読み込みに失敗しました", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MusicActivity, "Failed to load image", Toast.LENGTH_SHORT).show()
                 return@launch
             }
             callback(bytes)
@@ -366,19 +366,19 @@ class MusicActivity : AppCompatActivity() {
             DetailScreen.LocalSongs -> {
                 cardDetailArt.visibility = View.GONE
                 tvDetailTitle.text = getString(R.string.music_local_songs)
-                tvDetailSubtitle.text = "${snap.tracks.size}曲"
+                tvDetailSubtitle.text = "${snap.tracks.size} songs"
                 btnDetailAction.visibility = View.GONE
                 btnDetailKebab.visibility = View.GONE
                 detailPlayButtons.visibility = if (snap.tracks.isEmpty()) View.GONE else View.VISIBLE
-                showTrackDetailList(snap.tracks, currentId, "Google Drive または端末から曲を取り込んでください。")
+                showTrackDetailList(snap.tracks, currentId, "Import songs from Google Drive or device storage.")
             }
             DetailScreen.AllPlaylists -> {
                 cardDetailArt.visibility = View.GONE
                 tvDetailTitle.text = getString(R.string.music_playlists)
-                tvDetailSubtitle.text = "${snap.playlists.size}件"
+                tvDetailSubtitle.text = "${snap.playlists.size} playlists"
                 btnDetailAction.visibility = View.VISIBLE
                 btnDetailKebab.visibility = View.GONE
-                btnDetailAction.text = "+ 作成"
+                btnDetailAction.text = "+ New"
                 btnDetailAction.setOnClickListener { showCreatePlaylistDialog() }
                 detailPlayButtons.visibility = View.GONE
                 if (recyclerDetail.adapter !== detailPlaylistAdapter) {
@@ -387,13 +387,13 @@ class MusicActivity : AppCompatActivity() {
                 }
                 detailPlaylistAdapter.submit(snap)
                 tvDetailEmpty.visibility = if (snap.playlists.isEmpty()) View.VISIBLE else View.GONE
-                tvDetailEmpty.text = "プレイリストがまだありません。"
+                tvDetailEmpty.text = "No playlists yet."
             }
             DetailScreen.AllTags -> {
                 val tags = snap.allTagsWithCount()
                 cardDetailArt.visibility = View.GONE
-                tvDetailTitle.text = "音楽タグ"
-                tvDetailSubtitle.text = "${tags.size}件（歌手・アルバムは自動付与）"
+                tvDetailTitle.text = "Tags"
+                tvDetailSubtitle.text = "${tags.size} tags (artist & album auto-tagged)"
                 btnDetailAction.visibility = View.GONE
                 btnDetailKebab.visibility = View.GONE
                 detailPlayButtons.visibility = View.GONE
@@ -403,19 +403,19 @@ class MusicActivity : AppCompatActivity() {
                 }
                 detailTagAdapter.submit(tags)
                 tvDetailEmpty.visibility = if (tags.isEmpty()) View.VISIBLE else View.GONE
-                tvDetailEmpty.text = "まだ音楽タグがありません。曲メニューからタグを追加できます。"
+                tvDetailEmpty.text = "No tags yet. Add tags from any song menu."
             }
             is DetailScreen.Tag -> {
                 val tracks = snap.tracksWithTag(screen.tagName)
                 cardDetailArt.visibility = View.GONE
                 tvDetailTitle.text = "#${screen.tagName}"
-                tvDetailSubtitle.text = "${tracks.size}曲"
+                tvDetailSubtitle.text = "${tracks.size} songs"
                 btnDetailAction.visibility = View.VISIBLE
                 btnDetailKebab.visibility = View.GONE
-                btnDetailAction.text = "タグ一覧"
+                btnDetailAction.text = "All Tags"
                 btnDetailAction.setOnClickListener { openDetail(DetailScreen.AllTags) }
                 detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
-                showTrackDetailList(tracks, currentId, "このタグが付いた曲はありません。")
+                showTrackDetailList(tracks, currentId, "No songs with this tag.")
             }
             is DetailScreen.Playlist -> {
                 val playlist = snap.playlists.firstOrNull { it.id == screen.playlistId }
@@ -431,15 +431,15 @@ class MusicActivity : AppCompatActivity() {
                 }
                 tvDetailTitle.text = playlist.name
                 tvDetailSubtitle.text = if (playlist.subtitle.isNotBlank()) {
-                    "${playlist.subtitle} · ${tracks.size}曲"
+                    "${playlist.subtitle} · ${tracks.size} songs"
                 } else {
-                    "${tracks.size}曲"
+                    "${tracks.size} songs"
                 }
                 btnDetailAction.visibility = View.GONE
                 btnDetailKebab.visibility = View.VISIBLE
                 btnDetailKebab.setOnClickListener { anchor -> showPlaylistMenu(playlist, anchor) }
                 detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
-                showTrackDetailList(tracks, currentId, "このプレイリストにはまだ曲がありません。")
+                showTrackDetailList(tracks, currentId, "No songs in this playlist yet.")
             }
         }
     }
@@ -537,20 +537,20 @@ class MusicActivity : AppCompatActivity() {
     private fun playTracksForTag(tagName: String, shuffled: Boolean) {
         val tracks = MusicLibraryStore.snapshot.value.tracksWithTag(tagName)
         if (tracks.isEmpty()) {
-            Toast.makeText(this, "#$tagName の曲がありません", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No songs for #$tagName", Toast.LENGTH_SHORT).show()
             return
         }
         MusicPlayerController.playQueue(this, tracks, startIndex = 0, startShuffled = shuffled)
-        Toast.makeText(this, "#$tagName を再生（${tracks.size}曲）", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Playing #$tagName (${tracks.size} songs)", Toast.LENGTH_SHORT).show()
     }
 
     private fun showAddMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 5, 0, "🎨 壁紙プレイヤーをデザイン")
-        popup.menu.add(0, 1, 1, "新しいプレイリストを作成")
-        popup.menu.add(0, 2, 2, "Google Drive フォルダを取り込む")
-        popup.menu.add(0, 3, 3, "端末の音声ファイルを追加")
-        popup.menu.add(0, 4, 4, "Google Drive 上書き設定 (GAS)")
+        popup.menu.add(0, 5, 0, "Wallpaper Designer")
+        popup.menu.add(0, 1, 1, "New Playlist")
+        popup.menu.add(0, 2, 2, "Sync Google Drive")
+        popup.menu.add(0, 3, 3, "Add Local Audio")
+        popup.menu.add(0, 4, 4, "Drive Sync Settings (GAS)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
@@ -566,13 +566,13 @@ class MusicActivity : AppCompatActivity() {
 
     private fun showCreatePlaylistDialog(onCreated: (MusicPlaylist) -> Unit = {}) {
         val input = EditText(this).apply {
-            hint = "プレイリスト名"
+            hint = "Playlist name"
             setSingleLine(true)
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("新しいプレイリスト")
+            .setTitle("New Playlist")
             .setView(input)
-            .setPositiveButton("作成") { _, _ ->
+            .setPositiveButton("Create") { _, _ ->
                 val name = input.text?.toString().orEmpty().trim()
                 if (name.isEmpty()) {
                     return@setPositiveButton
@@ -580,15 +580,15 @@ class MusicActivity : AppCompatActivity() {
                 val pl = MusicLibraryStore.createPlaylist(this, name)
                 onCreated(pl)
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun showPlaylistMenu(playlist: MusicPlaylist, anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "名前を変更")
-        popup.menu.add(0, 2, 1, "曲を追加・編集")
-        popup.menu.add(0, 3, 2, "プレイリストを削除")
+        popup.menu.add(0, 1, 0, "Rename")
+        popup.menu.add(0, 2, 1, "Edit Songs")
+        popup.menu.add(0, 3, 2, "Delete Playlist")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> showRenamePlaylistDialog(playlist)
@@ -606,25 +606,25 @@ class MusicActivity : AppCompatActivity() {
             setSingleLine(true)
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("プレイリスト名を変更")
+            .setTitle("Rename Playlist")
             .setView(input)
-            .setPositiveButton("保存") { _, _ ->
+            .setPositiveButton("Save") { _, _ ->
                 MusicLibraryStore.renamePlaylist(this, playlist.id, input.text?.toString().orEmpty())
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun showTrackMenu(track: MusicTrack, anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 5, 0, "🏷 音楽タグを編集")
-        popup.menu.add(0, 4, 1, "曲情報・ジャケットを編集")
-        popup.menu.add(0, 1, 2, "プレイリストに追加")
+        popup.menu.add(0, 5, 0, "Edit Tags")
+        popup.menu.add(0, 4, 1, "Edit Song Info & Artwork")
+        popup.menu.add(0, 1, 2, "Add to Playlist")
         val currentPlaylist = (detailScreen as? DetailScreen.Playlist)?.playlistId
         if (currentPlaylist != null) {
-            popup.menu.add(0, 2, 3, "このプレイリストから外す")
+            popup.menu.add(0, 2, 3, "Remove from Playlist")
         }
-        popup.menu.add(0, 3, 4, "端末から曲を削除")
+        popup.menu.add(0, 3, 4, "Delete from Device")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> showEditTrackTagsDialog(track)
@@ -650,9 +650,9 @@ class MusicActivity : AppCompatActivity() {
         val autoTags = track.autoTags()
         val tvAuto = TextView(this).apply {
             text = if (autoTags.isNotEmpty()) {
-                "自動タグ（歌手・アルバム）:\n" + autoTags.joinToString(" ") { "#$it" }
+                "Auto tags (Artist & Album):\n" + autoTags.joinToString(" ") { "#$it" }
             } else {
-                "自動タグ: なし"
+                "Auto tags: None"
             }
             textSize = 12f
             setTextColor(android.graphics.Color.parseColor("#A0A6B8"))
@@ -660,7 +660,7 @@ class MusicActivity : AppCompatActivity() {
         container.addView(tvAuto)
 
         val etTags = EditText(this).apply {
-            hint = "例: ポップス, カワイイ系, 作業用"
+            hint = "e.g. Pop, Chill, Focus"
             setText(track.tags.joinToString(", "))
             setSingleLine(false)
         }
@@ -669,14 +669,14 @@ class MusicActivity : AppCompatActivity() {
         val existingCustom = MusicLibraryStore.snapshot.value.allCustomTags()
         if (existingCustom.isNotEmpty()) {
             val tvSuggest = TextView(this).apply {
-                text = "既存タグ（タップで追加）: " + existingCustom.take(12).joinToString(" ") { "#$it" }
+                text = "Existing tags (tap to add): " + existingCustom.take(12).joinToString(" ") { "#$it" }
                 textSize = 11f
                 setTextColor(android.graphics.Color.parseColor("#D0BCFF"))
                 setPadding(0, (8 * dp).toInt(), 0, 0)
             }
             tvSuggest.setOnClickListener {
                 AlertDialog.Builder(this)
-                    .setTitle("既存タグを選択")
+                    .setTitle("Select Existing Tag")
                     .setItems(existingCustom.toTypedArray()) { _, which ->
                         val picked = existingCustom[which]
                         val cur = etTags.text.toString().trim()
@@ -690,17 +690,17 @@ class MusicActivity : AppCompatActivity() {
         }
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("音楽タグを編集: ${track.title}")
+            .setTitle("Edit Tags: ${track.title}")
             .setView(container)
-            .setPositiveButton("保存") { _, _ ->
+            .setPositiveButton("Save") { _, _ ->
                 val custom = etTags.text?.toString().orEmpty()
                     .split(',', '、', '\n')
                     .map { it.trim().removePrefix("#").trim() }
                     .filter { it.isNotEmpty() }
                 MusicLibraryStore.updateTrackTags(this, track.id, custom)
-                Toast.makeText(this, "音楽タグを保存しました（Drive自動同期予約済み）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Tags saved", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -717,19 +717,19 @@ class MusicActivity : AppCompatActivity() {
 
     private fun showAddToPlaylistDialog(track: MusicTrack) {
         val playlists = MusicLibraryStore.snapshot.value.playlists
-        val names = playlists.map { it.name }.toTypedArray() + arrayOf("+ 新しいプレイリストを作成")
+        val names = playlists.map { it.name }.toTypedArray() + arrayOf("+ New Playlist")
         AlertDialog.Builder(this)
-            .setTitle("プレイリストに追加")
+            .setTitle("Add to Playlist")
             .setItems(names) { _, which ->
                 if (which == playlists.size) {
                     showCreatePlaylistDialog { created ->
                         MusicLibraryStore.addTracksToPlaylist(this, created.id, listOf(track.id))
-                        Toast.makeText(this, "「${created.name}」に追加しました", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Added to \"${created.name}\"", Toast.LENGTH_SHORT).show()
                     }
                 } else {
                     val pl = playlists[which]
                     MusicLibraryStore.addTracksToPlaylist(this, pl.id, listOf(track.id))
-                    Toast.makeText(this, "「${pl.name}」に追加しました", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Added to \"${pl.name}\"", Toast.LENGTH_SHORT).show()
                 }
             }
             .show()
@@ -738,34 +738,34 @@ class MusicActivity : AppCompatActivity() {
     private fun showPickTracksDialog(playlist: MusicPlaylist) {
         val allTracks = MusicLibraryStore.snapshot.value.tracks
         if (allTracks.isEmpty()) {
-            Toast.makeText(this, "追加できる曲がありません", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No songs available", Toast.LENGTH_SHORT).show()
             return
         }
         val labels = allTracks.map { "${it.title} - ${it.artist}" }.toTypedArray()
         val checked = BooleanArray(allTracks.size) { allTracks[it].id in playlist.trackIds }
         AlertDialog.Builder(this)
-            .setTitle("曲を選択")
+            .setTitle("Select Songs")
             .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
                 checked[which] = isChecked
             }
-            .setPositiveButton("保存") { _, _ ->
+            .setPositiveButton("Save") { _, _ ->
                 val selectedIds = allTracks.filterIndexed { i, _ -> checked[i] }.map { it.id }
                 val removedIds = playlist.trackIds.filterNot { it in selectedIds }
                 removedIds.forEach { MusicLibraryStore.removeTrackFromPlaylist(this, playlist.id, it) }
                 MusicLibraryStore.addTracksToPlaylist(this, playlist.id, selectedIds)
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun confirmDeleteTrack(track: MusicTrack) {
         MaterialAlertDialogBuilder(this)
-            .setTitle("曲を削除")
-            .setMessage("「${track.title}」のダウンロード済みファイルを削除しますか？")
-            .setPositiveButton("削除") { _, _ ->
+            .setTitle("Delete Song")
+            .setMessage("Delete downloaded file for \"${track.title}\"?")
+            .setPositiveButton("Delete") { _, _ ->
                 MusicLibraryStore.deleteTrack(this, track.id)
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 }

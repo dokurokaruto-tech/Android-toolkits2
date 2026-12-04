@@ -163,9 +163,9 @@ internal class MusicSmartImportDialog(
                     adapter.submit(missingTracks, if (dl.active) dl.activeFileIds else emptySet(), byDriveId)
                     btnAddAll.isEnabled = !dl.active && remaining > 0
                     btnAddAll.text = when {
-                        dl.active -> "取り込み中..."
-                        remaining == 0 -> "✓ すべて取り込み完了"
-                        else -> "すべて追加（${remaining} 曲）"
+                        dl.active -> "Adding..."
+                        remaining == 0 -> "✓ All Added"
+                        else -> "Add All ($remaining)"
                     }
                 }
             }
@@ -190,7 +190,7 @@ internal class MusicSmartImportDialog(
         }
 
         setUiState(SmartUiState.SCANNING)
-        tvScanMsg.text = "クラウドの楽曲を確認しています..."
+        tvScanMsg.text = "Checking cloud library..."
         missingTracks = emptyList()
         totalRemoteAudioCount = 0
 
@@ -210,7 +210,7 @@ internal class MusicSmartImportDialog(
             } catch (_: CancellationException) {
                 Unit
             } catch (e: Exception) {
-                showErrorState(e.message ?: "クラウドの確認に失敗しました")
+                showErrorState(e.message ?: "Failed to check cloud library")
             }
         }
     }
@@ -338,20 +338,20 @@ internal class MusicSmartImportDialog(
             setHintTextColor(Color.GRAY)
         }
         MaterialAlertDialogBuilder(context)
-            .setTitle("Google Drive フォルダを登録")
-            .setMessage("共有リンクを貼るだけで、以降は自動で新しい曲を見つけます。")
+            .setTitle("Add Google Drive Folder")
+            .setMessage("Paste a shared folder link to automatically detect new songs.")
             .setView(input)
-            .setPositiveButton("登録して確認") { _, _ ->
+            .setPositiveButton("Add & Check") { _, _ ->
                 val raw = input.text?.toString().orEmpty().trim()
                 val folderId = MusicDrivePolicy.extractFolderId(raw)
                 if (folderId == null) {
-                    Toast.makeText(context, "有効な Google Drive フォルダURLを入力してください", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Enter a valid Google Drive folder URL", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 MusicLibraryStore.saveDriveFolder(context, folderId, raw, "Google Drive")
                 startAutoScan()
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -359,9 +359,9 @@ internal class MusicSmartImportDialog(
         setUiState(SmartUiState.EMPTY_OR_UP_TO_DATE)
         tvEmptyIcon.text = "☁"
         tvEmptyIcon.setTextColor(Color.parseColor("#D0BCFF"))
-        tvEmptyTitle.text = "クラウド音楽フォルダを登録"
-        tvEmptySub.text = "下の「Driveフォルダを追加」から共有リンクを一度登録すると、以降は開くだけで未取り込みの曲だけを自動表示します。"
-        btnRescan.text = "Driveフォルダを登録"
+        tvEmptyTitle.text = "Connect Cloud Folder"
+        tvEmptySub.text = "Add a Google Drive folder link once, and new songs will appear here automatically."
+        btnRescan.text = "Add Drive Folder"
         btnRescan.setOnClickListener { showAddDriveFolderDialog() }
     }
 
@@ -369,9 +369,9 @@ internal class MusicSmartImportDialog(
         setUiState(SmartUiState.EMPTY_OR_UP_TO_DATE)
         tvEmptyIcon.text = "✓"
         tvEmptyIcon.setTextColor(Color.parseColor("#86EFAC"))
-        tvEmptyTitle.text = "すべて最新です"
-        tvEmptySub.text = "クラウドの ${totalRemote} 曲はすべて端末に入っています。"
-        btnRescan.text = "もう一度確認する"
+        tvEmptyTitle.text = "Up to Date"
+        tvEmptySub.text = "All $totalRemote cloud songs are already in your library."
+        btnRescan.text = "Check Again"
         btnRescan.setOnClickListener { startAutoScan() }
     }
 
@@ -379,17 +379,17 @@ internal class MusicSmartImportDialog(
         setUiState(SmartUiState.EMPTY_OR_UP_TO_DATE)
         tvEmptyIcon.text = "!"
         tvEmptyIcon.setTextColor(Color.parseColor("#FCA5A5"))
-        tvEmptyTitle.text = "確認できませんでした"
+        tvEmptyTitle.text = "Unable to Check"
         tvEmptySub.text = message
-        btnRescan.text = "再試行"
+        btnRescan.text = "Retry"
         btnRescan.setOnClickListener { startAutoScan() }
     }
 
     private fun showMissingState(found: List<MissingRemoteTrack>) {
         setUiState(SmartUiState.MISSING_FOUND)
-        tvFoundTitle.text = "${found.size} 曲の新しい楽曲"
-        tvFoundSub.text = "まだ端末に入っていない曲だけを見つけました"
-        btnAddAll.text = "すべて追加（${found.size} 曲）"
+        tvFoundTitle.text = "${found.size} New Songs"
+        tvFoundSub.text = "Songs not yet downloaded to this device"
+        btnAddAll.text = "Add All (${found.size})"
         btnAddAll.isEnabled = true
 
         val snap = MusicLibraryStore.snapshot.value

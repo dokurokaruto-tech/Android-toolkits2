@@ -76,7 +76,7 @@ object MusicDownloadManager {
                 active = true,
                 totalCount = total,
                 completedCount = 0,
-                statusMessage = "高速接続を準備中 (最大${MAX_PARALLEL_DOWNLOADS}並列)..."
+                statusMessage = "Preparing fast sync (${MAX_PARALLEL_DOWNLOADS}x parallel)..."
             )
 
             // GAS 直接セッションが使える場合は Drive API v3 OAuth トークンを1回だけ取得
@@ -88,7 +88,7 @@ object MusicDownloadManager {
             } else {
                 null
             }
-            val modeLabel = if (!accessToken.isNullOrBlank()) "${MAX_PARALLEL_DOWNLOADS}並列ダイレクト" else "${MAX_PARALLEL_DOWNLOADS}並列"
+            val modeLabel = if (!accessToken.isNullOrBlank()) "${MAX_PARALLEL_DOWNLOADS}x Direct" else "${MAX_PARALLEL_DOWNLOADS}x Parallel"
 
             if (syncPlaylist && coverEntry != null) {
                 val coverFile = MusicLibraryStore.artFileFor(app, "folder_$folderId")
@@ -168,9 +168,9 @@ object MusicDownloadManager {
                 }
 
                 val summary = if (failedNames.isEmpty()) {
-                    "${downloadedIds.size} 曲のダウンロードが完了しました"
+                    "Downloaded ${downloadedIds.size} songs"
                 } else {
-                    "${downloadedIds.size} 曲完了 / ${failedNames.size} 曲失敗"
+                    "${downloadedIds.size} downloaded / ${failedNames.size} failed"
                 }
                 _state.value = MusicDownloadState(
                     active = false,
@@ -191,7 +191,7 @@ object MusicDownloadManager {
                 }
                 _state.value = MusicDownloadState(
                     active = false,
-                    statusMessage = "ダウンロードをキャンセルしました"
+                    statusMessage = "Download cancelled"
                 )
             }
         }

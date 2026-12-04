@@ -78,16 +78,16 @@ internal class MusicTrackEditDialog(
         etTags.setText(track.tags.joinToString(", "))
         val autoTags = track.autoTags()
         tvAutoTags.text = if (autoTags.isNotEmpty()) {
-            "自動タグ: " + autoTags.joinToString(" ") { "#$it" }
+            "Auto tags: " + autoTags.joinToString(" ") { "#$it" }
         } else {
-            "自動タグ: なし"
+            "Auto tags: None"
         }
         MusicArtworkBinder.bind(ivArt, ivPlaceholder, track.artPath, track.thumbPath)
 
         val hasDriveId = !track.driveFileId.isNullOrBlank()
         btnSaveDrive.isEnabled = hasDriveId
         if (!hasDriveId) {
-            btnSaveDrive.text = "Drive 未紐づけのため上書き不可"
+            btnSaveDrive.text = "Not linked to Google Drive"
         }
 
         btnPickArt.setOnClickListener {
@@ -114,9 +114,9 @@ internal class MusicTrackEditDialog(
         }
 
         val dlg = MaterialAlertDialogBuilder(context)
-            .setTitle("曲情報・ジャケット編集")
+            .setTitle("Edit Song Info & Artwork")
             .setView(view)
-            .setNegativeButton("閉じる", null)
+            .setNegativeButton("Close", null)
             .create()
         dlg.setOnDismissListener { scope.cancel() }
         dialog = dlg
@@ -140,11 +140,11 @@ internal class MusicTrackEditDialog(
             .filter { it.isNotEmpty() }
             .distinct()
         if (title.isEmpty()) {
-            Toast.makeText(context, "曲名を入力してください", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Enter a song title", Toast.LENGTH_SHORT).show()
             return
         }
 
-        setUiState(EditUiState.BUSY, "端末へ保存中...")
+        setUiState(EditUiState.BUSY, "Saving to device...")
         scope.launch {
             try {
                 val result = MusicTrackEditor.saveEdits(
@@ -158,22 +158,22 @@ internal class MusicTrackEditDialog(
                 MusicLibraryStore.updateTrackTags(context, result.track.id, customTags)
                 if (action == SaveAction.LOCAL_ONLY) {
                     val msg = if (result.embeddedInAudio) {
-                        "音声ファイルとライブラリを保存しました"
+                        "Saved to audio file & library"
                     } else {
-                        "ライブラリ情報を保存しました"
+                        "Saved to library"
                     }
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     dialog?.dismiss()
                     return@launch
                 }
 
-                setUiState(EditUiState.BUSY, "Google Drive へ上書きアップロード中...")
+                setUiState(EditUiState.BUSY, "Uploading to Google Drive...")
                 val remoteName = MusicTrackEditor.overwriteOnDrive(context, result.track)
-                Toast.makeText(context, "Drive に上書きしました: $remoteName", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "Updated on Drive: $remoteName", Toast.LENGTH_LONG).show()
                 dialog?.dismiss()
             } catch (e: Exception) {
                 setUiState(EditUiState.IDLE, "")
-                Toast.makeText(context, e.message ?: "保存に失敗しました", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, e.message ?: "Failed to save", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -198,12 +198,12 @@ internal class MusicTrackEditDialog(
                 setPadding(pad, pad / 2, pad, 0)
             }
             val etUrl = EditText(context).apply {
-                hint = "GAS ウェブアプリ URL (https://script.google.com/...)"
+                hint = "GAS Web App URL (https://script.google.com/...)"
                 setSingleLine(true)
                 setText(currentUrl)
             }
             val etToken = EditText(context).apply {
-                hint = "シークレットトークン"
+                hint = "Secret Token"
                 setSingleLine(true)
                 setText(currentToken)
             }
@@ -211,22 +211,22 @@ internal class MusicTrackEditDialog(
             container.addView(etToken)
 
             MaterialAlertDialogBuilder(context)
-                .setTitle("Google Drive 上書き設定 (GAS)")
-                .setMessage("tools/google_drive_overwrite.gs をデプロイした URL とトークンを設定します。")
+                .setTitle("Drive Sync Settings (GAS)")
+                .setMessage("Enter the deployed Web App URL and token for tools/google_drive_overwrite.gs.")
                 .setView(container)
-                .setPositiveButton("保存") { _, _ ->
+                .setPositiveButton("Save") { _, _ ->
                     val url = etUrl.text?.toString().orEmpty().trim()
                     val token = etToken.text?.toString().orEmpty().trim()
                     MusicLibraryStore.saveDriveSyncConfig(context, url, token)
                     if (url.isNotEmpty() && token.isNotEmpty()) {
                         DriveBackupSync.enableAndSyncAfterConfig(context)
-                        Toast.makeText(context, "Drive 連携を保存し、自動バックアップを有効にしました", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Drive sync saved & auto-backup enabled", Toast.LENGTH_LONG).show()
                         onSaved()
                     } else {
-                        Toast.makeText(context, "Drive 連携設定を保存しました", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Drive sync settings saved", Toast.LENGTH_SHORT).show()
                     }
                 }
-                .setNegativeButton("キャンセル", null)
+                .setNegativeButton("Cancel", null)
                 .show()
         }
     }

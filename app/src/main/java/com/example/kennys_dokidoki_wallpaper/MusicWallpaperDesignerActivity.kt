@@ -66,9 +66,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         updateAudioPermissionUi()
         if (granted) {
             MusicPlayerController.refreshVisualizer(this)
-            Toast.makeText(this, "音連動ビジュアライザーを有効化しました", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Audio visualizer enabled", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(this, "マイク権限が拒否されたため音連動はオフになります", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Microphone permission denied; visualizer disabled", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -94,6 +94,11 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         observeLivePreview()
     }
 
+    override fun onPause() {
+        MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft)
+        super.onPause()
+    }
+
     override fun onDestroy() {
         previewView.releaseRenderer()
         super.onDestroy()
@@ -113,13 +118,13 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
         }
         val tvTitle = TextView(this).apply {
-            text = "壁紙プレイヤー デザイナー"
+            text = "Wallpaper Designer"
             textSize = 18f
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnClose = MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
-            text = "閉じる"
+            text = "Done"
             setOnClickListener { finish() }
         }
         topBar.addView(tvTitle)
@@ -162,7 +167,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         root.addView(scroll)
 
         // プリセット選択＆管理
-        panel.addView(sectionLabel("配置プリセット", dp))
+        panel.addView(sectionLabel("Layout Preset", dp))
         spinnerPreset = Spinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -179,19 +184,19 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = (6 * dp).toInt() }
         }
-        presetBtns.addView(smallTextBtn("上書き保存") {
+        presetBtns.addView(smallTextBtn("Save") {
             presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft)
-            Toast.makeText(this, "『${draft.name}』を保存しました", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Saved \"${draft.name}\"", Toast.LENGTH_SHORT).show()
         })
-        presetBtns.addView(smallTextBtn("新規プリセット") { showAddPresetDialog() })
-        presetBtns.addView(smallTextBtn("名前変更") { showRenamePresetDialog() })
-        presetBtns.addView(smallTextBtn("削除") { confirmDeletePreset() })
+        presetBtns.addView(smallTextBtn("New") { showAddPresetDialog() })
+        presetBtns.addView(smallTextBtn("Rename") { showRenamePresetDialog() })
+        presetBtns.addView(smallTextBtn("Delete") { confirmDeletePreset() })
         panel.addView(presetBtns)
 
         // ビジュアライザー設定
-        panel.addView(sectionLabel("音連動ビジュアライザー", dp))
+        panel.addView(sectionLabel("Audio Visualizer", dp))
         switchVisualizer = SwitchMaterial(this).apply {
-            text = "ビジュアライザーを表示する"
+            text = "Show Visualizer"
             setTextColor(Color.WHITE)
             setOnCheckedChangeListener { _, checked ->
                 if (bindingUi) {
@@ -206,48 +211,48 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         panel.addView(switchVisualizer)
 
         btnRequestAudioPerm = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "🎤 音に合わせて動かす権限を許可する"
+            text = "Allow Audio Visualizer Permission"
             setOnClickListener {
                 audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
         panel.addView(btnRequestAudioPerm)
 
-        seekVizHeight = addLabeledSlider(panel, "ビジュアライザーの高さ", 180, dp) { p ->
+        seekVizHeight = addLabeledSlider(panel, "Visualizer Height", 180, dp) { p ->
             updateDraft(draft.copy(visualizerHeight = 0.4f + p / 100f))
         }
 
         // ジャケット設定
-        panel.addView(sectionLabel("ジャケット配置", dp))
-        seekArtScale = addLabeledSlider(panel, "ジャケットサイズ", 56, dp) { p ->
+        panel.addView(sectionLabel("Artwork", dp))
+        seekArtScale = addLabeledSlider(panel, "Size", 56, dp) { p ->
             updateDraft(draft.copy(artScale = 0.40f + p / 100f))
         }
-        seekArtX = addLabeledSlider(panel, "ジャケット左右位置 (X)", 70, dp) { p ->
+        seekArtX = addLabeledSlider(panel, "Position X", 70, dp) { p ->
             updateDraft(draft.copy(artCenterX = 0.15f + p / 100f))
         }
-        seekArtY = addLabeledSlider(panel, "ジャケット上下位置 (Y)", 57, dp) { p ->
+        seekArtY = addLabeledSlider(panel, "Position Y", 57, dp) { p ->
             updateDraft(draft.copy(artCenterY = 0.18f + p / 100f))
         }
-        seekCorner = addLabeledSlider(panel, "ジャケット角丸", 32, dp) { p ->
+        seekCorner = addLabeledSlider(panel, "Corner Radius", 32, dp) { p ->
             updateDraft(draft.copy(cornerRadiusDp = p.toFloat()))
         }
 
         // 操作パネル設定
-        panel.addView(sectionLabel("操作パネル配置", dp))
-        seekControlsX = addLabeledSlider(panel, "操作パネル左右位置 (X)", 60, dp) { p ->
+        panel.addView(sectionLabel("Controls", dp))
+        seekControlsX = addLabeledSlider(panel, "Position X", 60, dp) { p ->
             updateDraft(draft.copy(controlsCenterX = 0.20f + p / 100f))
         }
-        seekControlsY = addLabeledSlider(panel, "操作パネル上下位置 (Y)", 75, dp) { p ->
+        seekControlsY = addLabeledSlider(panel, "Position Y", 75, dp) { p ->
             updateDraft(draft.copy(controlsY = 0.20f + p / 100f))
         }
-        seekControlsMarginX = addLabeledSlider(panel, "左右の安全余白（中央寄せ）", 26, dp) { p ->
+        seekControlsMarginX = addLabeledSlider(panel, "Horizontal Margin", 26, dp) { p ->
             updateDraft(draft.copy(controlsMarginX = 0.04f + p / 100f))
         }
 
         // 背景色パレットアイコン設定
-        panel.addView(sectionLabel("背景色＆パレットアイコン", dp))
+        panel.addView(sectionLabel("Background Color Icon", dp))
         switchPaletteIcon = SwitchMaterial(this).apply {
-            text = "壁紙に背景色アイコンを表示する"
+            text = "Show Color Icon on Wallpaper"
             setTextColor(Color.WHITE)
             setOnCheckedChangeListener { _, checked ->
                 if (!bindingUi) {
@@ -257,15 +262,15 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         }
         panel.addView(switchPaletteIcon)
 
-        seekPaletteX = addLabeledSlider(panel, "アイコン横位置 (X)", 80, dp) { p ->
+        seekPaletteX = addLabeledSlider(panel, "Icon Position X", 80, dp) { p ->
             updateDraft(draft.copy(paletteX = 0.10f + p / 100f))
         }
-        seekPaletteY = addLabeledSlider(panel, "アイコン縦位置 (Y)", 89, dp) { p ->
+        seekPaletteY = addLabeledSlider(panel, "Icon Position Y", 89, dp) { p ->
             updateDraft(draft.copy(paletteY = 0.05f + p / 100f))
         }
 
         val btnBgColor = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "🎨 再生中の曲の背景色を設定"
+            text = "Edit Track Background Color"
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -274,7 +279,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                 val track = MusicPlayerController.state.value.currentTrack
                     ?: MusicLibraryStore.snapshot.value.tracks.firstOrNull()
                 if (track == null) {
-                    Toast.makeText(this@MusicWallpaperDesignerActivity, "曲がありません", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MusicWallpaperDesignerActivity, "No songs available", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 startActivity(MusicBgColorPickerActivity.createIntent(this@MusicWallpaperDesignerActivity, track.id))
@@ -296,7 +301,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
 
     private fun updateDraft(next: MusicWallpaperLayout) {
         draft = next
-        MusicWallpaperLayoutStore.applyLiveLayout(next)
+        presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, next)
         previewView.invalidate()
     }
 
@@ -347,27 +352,27 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
     }
 
     private fun showAddPresetDialog() {
-        val input = EditText(this).apply { hint = "新しいプリセット名" }
+        val input = EditText(this).apply { hint = "Preset name" }
         AlertDialog.Builder(this)
-            .setTitle("新規配置プリセットを作成")
+            .setTitle("New Layout Preset")
             .setView(input)
-            .setPositiveButton("作成") { _, _ ->
+            .setPositiveButton("Create") { _, _ ->
                 val created = MusicWallpaperLayoutStore.addPreset(this, input.text.toString(), draft)
                 presets = MusicWallpaperLayoutStore.getPresets(this)
                 draft = created
                 bindPresetSpinner(created.id)
-                Toast.makeText(this, "『${created.name}』を作成しました", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Created \"${created.name}\"", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun showRenamePresetDialog() {
         val input = EditText(this).apply { setText(draft.name) }
         AlertDialog.Builder(this)
-            .setTitle("プリセット名の変更")
+            .setTitle("Rename Preset")
             .setView(input)
-            .setPositiveButton("保存") { _, _ ->
+            .setPositiveButton("Save") { _, _ ->
                 val newName = input.text.toString().trim()
                 if (newName.isEmpty()) {
                     return@setPositiveButton
@@ -376,21 +381,21 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                 presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft)
                 bindPresetSpinner(draft.id)
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun confirmDeletePreset() {
         AlertDialog.Builder(this)
-            .setTitle("プリセットを削除")
-            .setMessage("『${draft.name}』を削除しますか？")
-            .setPositiveButton("削除") { _, _ ->
+            .setTitle("Delete Preset")
+            .setMessage("Delete \"${draft.name}\"?")
+            .setPositiveButton("Delete") { _, _ ->
                 presets = MusicWallpaperLayoutStore.deletePreset(this, draft.id)
                 draft = MusicWallpaperLayoutStore.activeLayout.value
                 bindPresetSpinner(draft.id)
                 syncControlsFromDraft()
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 

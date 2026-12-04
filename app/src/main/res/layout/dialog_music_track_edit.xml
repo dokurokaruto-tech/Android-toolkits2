@@ -54,7 +54,7 @@
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="ジャケット画像を変更"
+                    android:text="Change Artwork"
                     android:textColor="@color/music_text_primary"
                     app:strokeColor="@color/music_accent"
                     tools:ignore="HardcodedText" />
@@ -64,7 +64,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="OGG はファイル本体にもタグと画像を保存します"
+                    android:text="OGG files embed tags and artwork directly"
                     android:textColor="@color/music_text_secondary"
                     android:textSize="11sp"
                     tools:ignore="HardcodedText" />
@@ -75,7 +75,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="曲名"
+            android:text="Title"
             android:textColor="@color/music_text_secondary"
             android:textSize="12sp"
             tools:ignore="HardcodedText" />
@@ -84,7 +84,7 @@
             android:id="@+id/et_edit_track_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="曲名"
+            android:hint="Title"
             android:inputType="text"
             android:singleLine="true"
             android:textColor="@color/music_text_primary"
@@ -95,7 +95,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="アーティスト"
+            android:text="Artist"
             android:textColor="@color/music_text_secondary"
             android:textSize="12sp"
             tools:ignore="HardcodedText" />
@@ -104,7 +104,7 @@
             android:id="@+id/et_edit_track_artist"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="アーティスト"
+            android:hint="Artist"
             android:inputType="text"
             android:singleLine="true"
             android:textColor="@color/music_text_primary"
@@ -115,7 +115,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="アルバム"
+            android:text="Album"
             android:textColor="@color/music_text_secondary"
             android:textSize="12sp"
             tools:ignore="HardcodedText" />
@@ -124,7 +124,7 @@
             android:id="@+id/et_edit_track_album"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="アルバム名"
+            android:hint="Album"
             android:inputType="text"
             android:singleLine="true"
             android:textColor="@color/music_text_primary"
@@ -135,7 +135,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="音楽タグ（カンマ区切り・歌手/アルバムは自動付与）"
+            android:text="Tags (comma-separated; artist &amp; album auto-added)"
             android:textColor="@color/music_text_secondary"
             android:textSize="12sp"
             tools:ignore="HardcodedText" />
@@ -144,7 +144,7 @@
             android:id="@+id/et_edit_track_tags"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="例: ポップス, カワイイ系, 作業用"
+            android:hint="e.g. Pop, Chill, Focus"
             android:inputType="text"
             android:singleLine="true"
             android:textColor="@color/music_text_primary"
@@ -177,7 +177,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
-                android:text="保存中..."
+                android:text="Saving..."
                 android:textColor="@color/music_text_primary"
                 android:textSize="13sp"
                 tools:ignore="HardcodedText" />
@@ -188,7 +188,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="端末に保存"
+            android:text="Save to Device"
             tools:ignore="HardcodedText" />
 
         <com.google.android.material.button.MaterialButton
@@ -197,7 +197,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="保存して Google Drive に上書き"
+            android:text="Save &amp; Overwrite on Google Drive"
             android:textColor="@color/music_accent"
             app:strokeColor="@color/music_accent"
             tools:ignore="HardcodedText" />
@@ -209,7 +209,7 @@
             android:layout_gravity="end"
             android:layout_marginTop="8dp"
             android:padding="6dp"
-            android:text="Drive 上書き設定 (GAS) を変更"
+            android:text="Drive Sync Settings (GAS)"
             android:textColor="@color/music_text_secondary"
             android:textSize="12sp"
             tools:ignore="HardcodedText" />
