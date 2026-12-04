@@ -151,6 +151,15 @@ internal object DriveBackupSync {
 
     fun getStatusSummary(context: Context): VaultStatusSummary {
         val app = context.applicationContext
+        if (!DataManager.isLoaded) {
+            DataManager.loadData(app)
+        }
+        if (PromptCardManager.promptCards.isEmpty()) {
+            PromptCardManager.loadCards(app)
+        }
+        if (PresetManager.presets.isEmpty()) {
+            PresetManager.loadPresets(app)
+        }
         val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
         val manifest = loadManifest(app)
 

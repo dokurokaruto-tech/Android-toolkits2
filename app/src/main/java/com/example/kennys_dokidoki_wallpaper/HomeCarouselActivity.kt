@@ -53,6 +53,9 @@ class HomeCarouselActivity : AppCompatActivity() {
         setupCharacterPicker()
         setupCarousel()
         applyOrder(HomeSectionOrder.load(this))
+        window.decorView.post {
+            DriveVaultDialog.showStartupPromptIfNeeded(this)
+        }
     }
 
     private fun setupCharacterPicker() {
