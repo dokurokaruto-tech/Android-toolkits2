@@ -525,6 +525,16 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         runRelinkFromTree(uri)
     }
 
+    private val relinkMediaPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.values.any { it }) {
+            executeMediaStoreRelink()
+        } else {
+            Toast.makeText(this, "画像へのアクセス権限が必要です。", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private val pickDbJsonLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
@@ -3368,16 +3378,16 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
 
     private fun showImageRelinkDialog() {
         val options = arrayOf(
-            "フォルダを選んで再紐づけ（Download / SDカード等）",
-            "端末メディア（MediaStore）から自動再紐づけ"
+            "端末メディアから自動再紐づけ（Download / SDカード一括・推奨）",
+            "フォルダを選んで再紐づけ（SD card/picture/Android-toolkits 等）"
         )
         AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
             .setTitle("画像の再紐づけ（サムネイル修復）")
             .setItems(options) { _, which ->
                 if (which == 0) {
-                    pickRelinkFolderLauncher.launch(null)
-                } else {
                     runRelinkFromMediaStore()
+                } else {
+                    pickRelinkFolderLauncher.launch(null)
                 }
             }
             .setNegativeButton("キャンセル", null)
@@ -3393,6 +3403,22 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     private fun runRelinkFromMediaStore() {
+        val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES)
+        } else {
+            arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            relinkMediaPermissionLauncher.launch(missing.toTypedArray())
+            return
+        }
+        executeMediaStoreRelink()
+    }
+
+    private fun executeMediaStoreRelink() {
         Toast.makeText(this, "端末メディアから再紐づけ中...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val report = ImageRelinkManager.relinkFromMediaStore(this@MainActivity)

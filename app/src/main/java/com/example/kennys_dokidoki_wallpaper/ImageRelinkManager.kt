@@ -44,22 +44,32 @@ internal object ImageRelinkManager {
 
     suspend fun relinkFromMediaStore(context: Context): ImageRelinkReport = withContext(Dispatchers.IO) {
         val indexed = mutableListOf<IndexedFile>()
+        queryMediaCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, indexed)
+        queryMediaCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, indexed)
+        applyRelink(context, indexed)
+    }
+
+    private fun queryMediaCollection(
+        context: Context,
+        collectionUri: Uri,
+        out: MutableList<IndexedFile>
+    ) {
         val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.RELATIVE_PATH
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.RELATIVE_PATH
         )
         runCatching {
             context.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                collectionUri,
                 projection,
                 null,
                 null,
                 null
             )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                val relCol = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol).orEmpty().trim()
@@ -68,12 +78,11 @@ internal object ImageRelinkManager {
                     }
                     val relDir = if (relCol >= 0) cursor.getString(relCol).orEmpty().trim() else ""
                     val relPath = normalizeRelPath(if (relDir.isNotEmpty()) "$relDir/$name" else name)
-                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    indexed.add(IndexedFile(uri, relPath, name.lowercase()))
+                    val uri = ContentUris.withAppendedId(collectionUri, id)
+                    out.add(IndexedFile(uri, relPath, name.lowercase()))
                 }
             }
         }
-        applyRelink(context, indexed)
     }
 
     private fun collectDocuments(dir: DocumentFile, prefix: String, out: MutableList<IndexedFile>) {
