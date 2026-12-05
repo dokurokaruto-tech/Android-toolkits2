@@ -38,11 +38,12 @@ internal object MusicColorExtractor {
 
     private const val FLUID_GRID = 32
     private const val FLUID_HUE_BUCKETS = 36
-    private const val MIN_DISTINCT_HUE_DEG = 55f
-    private const val RELAXED_DISTINCT_HUE_DEG = 35f
-    private const val MIN_SECONDARY_RATIO = 0.06f
-    private const val LOW_CONTRAST_HUE_DEG = 50f
+    private const val MIN_DISTINCT_HUE_DEG = 30f
+    private const val RELAXED_DISTINCT_HUE_DEG = 20f
+    private const val MIN_SECONDARY_RATIO = 0.08f
+    private const val LOW_CONTRAST_HUE_DEG = 28f
     private const val SIGNIFICANT_NEUTRAL_RATIO = 0.18f
+    private const val MONO_HUE_SHIFT_DEG = 16f
 
     private enum class FluidRole {
         BASE,
@@ -167,9 +168,9 @@ internal object MusicColorExtractor {
             if (distDeg < minDeg) {
                 continue
             }
-            // 色相の遠さと面積バランスを掛け合わせ、最も対照的な第2の支配色を選ぶ
+            // 面積の大きさを重視しつつ適度な色相差のある第2の支配色を選ぶ（QQ音楽実測準拠）
             val distNorm = distDeg / 180f
-            val score = kotlin.math.sqrt(w.toDouble()).toFloat() * (0.20f + 0.80f * distNorm * distNorm)
+            val score = kotlin.math.sqrt(w.toDouble()).toFloat() * (0.45f + 0.55f * distNorm)
             if (score > bestScore) {
                 bestScore = score
                 bestIdx = i
@@ -198,21 +199,21 @@ internal object MusicColorExtractor {
         val avgVal = if (wTotal > 0f) (valSum[prev] + valSum[idx] + valSum[next]) / wTotal else 0.5f
 
         val hue = (idx + 0.5f) * (360f / FLUID_HUE_BUCKETS)
-        // ベースは少し深く、オーブはやや明るく鮮やかに整えて立体感と視認性を両立する
+        // QQ音楽実測準拠: 2色とも対等な落ち着いた明度 (V≈0.44..0.50) と上品な彩度 (S≈0.36..0.52) に揃える
         val tunedSat = if (role == FluidRole.BASE) {
-            (avgSat * 0.80f).coerceIn(0.38f, 0.64f)
+            (avgSat * 0.85f).coerceIn(0.34f, 0.52f)
         } else {
-            (avgSat * 0.88f).coerceIn(0.44f, 0.70f)
+            (avgSat * 0.88f).coerceIn(0.38f, 0.54f)
         }
         val tunedVal = if (role == FluidRole.BASE) {
-            (0.32f + avgVal * 0.14f).coerceIn(0.32f, 0.44f)
+            (0.43f + avgVal * 0.06f).coerceIn(0.43f, 0.49f)
         } else {
-            (0.42f + avgVal * 0.16f).coerceIn(0.44f, 0.56f)
+            (0.44f + avgVal * 0.06f).coerceIn(0.44f, 0.50f)
         }
         return Color.HSVToColor(floatArrayOf(hue, tunedSat, tunedVal))
     }
 
-    /** 単色＋白/黒系ジャケット向け: ジャケットに無い色は作らず、同系色の落ち着いたベースと鮮やかなオーブを組む */
+    /** 単色＋白/黒系ジャケット向け: 同系色の落ち着いた2トーン（わずかな色相＋明度差）で自然にうねらせる */
     private fun buildMonochromeFluidPalette(
         primaryIdx: Int,
         weights: FloatArray,
@@ -225,19 +226,20 @@ internal object MusicColorExtractor {
         val wTotal = weights[prev] + weights[primaryIdx] + weights[next]
         val avgSat = if (wTotal > 0f) (satSum[prev] + satSum[primaryIdx] + satSum[next]) / wTotal else 0.5f
         val hue = (primaryIdx + 0.5f) * (360f / FLUID_HUE_BUCKETS)
+        val shiftedHue = (hue + MONO_HUE_SHIFT_DEG) % 360f
 
         val baseSat = if (neutralRatio >= SIGNIFICANT_NEUTRAL_RATIO) {
-            (avgSat * 0.34f).coerceIn(0.18f, 0.32f)
+            (avgSat * 0.48f).coerceIn(0.24f, 0.38f)
         } else {
-            (avgSat * 0.48f).coerceIn(0.26f, 0.42f)
+            (avgSat * 0.68f).coerceIn(0.32f, 0.46f)
         }
-        val baseColor = Color.HSVToColor(floatArrayOf(hue, baseSat, 0.34f))
-        val orbSat = (avgSat * 0.72f).coerceIn(0.46f, 0.64f)
-        val orbColor = Color.HSVToColor(floatArrayOf(hue, orbSat, 0.50f))
+        val baseColor = Color.HSVToColor(floatArrayOf(hue, baseSat, 0.41f))
+        val orbSat = (avgSat * 0.86f).coerceIn(0.42f, 0.54f)
+        val orbColor = Color.HSVToColor(floatArrayOf(shiftedHue, orbSat, 0.49f))
         return MusicFluidPalette(baseArgb = baseColor, orbArgb = orbColor)
     }
 
-    /** 2色の色相が近い場合、オーブ側に明度・彩度差を追加して動きを明瞭にする */
+    /** 2色の色相が非常に近い場合、わずかな明度差を加えて動きを視認しやすくする */
     private fun ensureDistinctOrbContrast(baseArgb: Int, orbArgb: Int, hueDistDeg: Float): Int {
         if (hueDistDeg >= LOW_CONTRAST_HUE_DEG) {
             return orbArgb
@@ -246,8 +248,8 @@ internal object MusicColorExtractor {
         val orbHsv = FloatArray(3)
         Color.colorToHSV(baseArgb, baseHsv)
         Color.colorToHSV(orbArgb, orbHsv)
-        orbHsv[2] = max(orbHsv[2], baseHsv[2] + 0.14f).coerceIn(0.48f, 0.60f)
-        orbHsv[1] = (orbHsv[1] * 1.12f).coerceIn(0.46f, 0.74f)
+        orbHsv[2] = max(orbHsv[2], baseHsv[2] + 0.06f).coerceIn(0.46f, 0.52f)
+        orbHsv[1] = (orbHsv[1] * 1.06f).coerceIn(0.40f, 0.56f)
         return Color.HSVToColor(orbHsv)
     }
 

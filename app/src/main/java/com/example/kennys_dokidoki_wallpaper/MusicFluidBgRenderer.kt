@@ -14,33 +14,31 @@ import java.nio.ShortBuffer
 import kotlin.math.PI
 import kotlin.math.cbrt
 import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * QQ音楽風の2色流体グラデーション背景レンダラー。
+ * QQ音楽風の4極2色流体グラデーション背景レンダラー。
  *
- * 高画質化＋高速化アーキテクチャ:
- *   [曲切替時1回]  base/orb を OKLab 知覚均等色空間で 512 段階補間 → F16/8bit LUT 生成
- *                  (補色同士の中間色が灰色に濁らず透明感のあるグラデーションになる)
- *   [毎フレーム]   2D ガウスを X/Y の 1D 配列へ分離計算 (exp 呼び出しを約 70 倍削減)
- *                  → 42x96 の RGBA_F16 フィールドへ LUT 引きのみで高速書き込み
+ * 画面外周の楕円軌道上に色A×2極（180°対向）と色B×2極（90°位相ずれ・180°対向）を配置し、
+ * ピクセル等方空間の逆二乗重み (1 / (d^2 + eps)) で対等にブレンドしながら反時計回りに回転させる。
+ *
+ *   [曲切替時1回]  colorA / colorB を OKLab 知覚均等色空間で 512 段階補間 → F16/8bit LUT 生成
+ *   [毎フレーム]   X/Y の 1D 二乗距離配列を事前計算 → 4極 IDW で LUT 引きし RGBA_F16 へ書き込み
  *   [GPU描画]      BitmapShader + drawRect のバイリニア拡大 + ハードウェアディザで段差ゼロ出力
  */
 internal class MusicFluidBgRenderer {
 
     private companion object {
-        const val REVOLUTION_SECONDS = 16.0
-        const val ORBIT_RADIUS_X_RATIO = 0.50f
-        const val ORBIT_RADIUS_Y_RATIO = 0.44f
-        const val ORB_SIGMA_RATIO = 0.30f
-        const val ORB_STRENGTH = 0.94f
-        const val SCRIM_FACTOR = 0.93f
+        const val REVOLUTION_SECONDS = 12.6
+        const val ORBIT_RADIUS_X_RATIO = 0.52f
+        const val ORBIT_RADIUS_Y_RATIO = 0.48f
+        const val POLE_EPSILON_RATIO = 0.008f
+        const val SCRIM_FACTOR = 0.94f
 
-        // 低周波ガウス場は長辺 96 セルでナイキスト余裕十分（160比で帯域・CPU負荷 2.8 倍削減）
+        // 低周波フィールドは長辺 96 セルでナイキスト余裕十分
         const val FIELD_LONG_CELLS = 96
         const val LUT_SIZE = 512
         const val LUT_MAX_INDEX = LUT_SIZE - 1
@@ -60,11 +58,15 @@ internal class MusicFluidBgRenderer {
     private var halfBuffer: ShortBuffer = ShortBuffer.wrap(halfPixels)
     private var bytePixels = IntArray(0)
 
-    // 分離ガウス用 1D 作業配列（毎フレームのアロケーションゼロ）
-    private var expAx = FloatArray(0)
-    private var expBx = FloatArray(0)
-    private var expAy = FloatArray(0)
-    private var expBy = FloatArray(0)
+    // 4極 (A1, A2, B1, B2) 用の 1D 二乗距離キャッシュ（毎フレームのアロケーションゼロ）
+    private var dx2A1 = FloatArray(0)
+    private var dx2A2 = FloatArray(0)
+    private var dx2B1 = FloatArray(0)
+    private var dx2B2 = FloatArray(0)
+    private var dy2A1 = FloatArray(0)
+    private var dy2A2 = FloatArray(0)
+    private var dy2B1 = FloatArray(0)
+    private var dy2B2 = FloatArray(0)
 
     // OKLab 補間済み 512 段階カラー LUT（曲変更時のみ再構築）
     private var cachedBase = 0
@@ -89,15 +91,23 @@ internal class MusicFluidBgRenderer {
         rebuildLutIfNeeded(palette)
         val bmp = ensureField(w, h) ?: return
 
-        // 画面座標 (+Y が下) で角度が増えると反時計回りになるよう y 成分を反転
+        // 画面座標 (+Y が下) で反時計回りに回転するよう y 成分を反転。
+        // 色Bの極を angle / angle+π、色Aの極を 90° ずらした angle+π/2 / angle+3π/2 に配置する。
         val t = SystemClock.uptimeMillis() / 1000.0
         val angle = (t / REVOLUTION_SECONDS) * (2.0 * PI)
-        val dx = w * ORBIT_RADIUS_X_RATIO * cos(angle).toFloat()
-        val dy = -h * ORBIT_RADIUS_Y_RATIO * sin(angle).toFloat()
+        val cosA = cos(angle).toFloat()
+        val sinA = sin(angle).toFloat()
+        val rx = w * ORBIT_RADIUS_X_RATIO
+        val ry = h * ORBIT_RADIUS_Y_RATIO
         val cx = w * 0.5f
         val cy = h * 0.5f
 
-        fillField(w, h, cx + dx, cy + dy, cx - dx, cy - dy)
+        val bx = rx * cosA
+        val by = -ry * sinA
+        val ax = -rx * sinA
+        val ay = -ry * cosA
+
+        fillField(w, h, cx + ax, cy + ay, cx - ax, cy - ay, cx + bx, cy + by, cx - bx, cy - by)
         uploadField(bmp)
 
         val shader = fieldShader ?: return
@@ -115,45 +125,65 @@ internal class MusicFluidBgRenderer {
         fieldH = 0
     }
 
-    /** 分離 1D ガウス + 事前計算 OKLab LUT で毎フレーム超高速にカラー場を生成する */
-    private fun fillField(w: Float, h: Float, ax: Float, ay: Float, bx: Float, by: Float) {
-        val sigma = max(w, h) * ORB_SIGMA_RATIO
-        val inv2Sigma2 = 1f / (2f * sigma * sigma)
+    /** 4極 (色A×2, 色B×2) の逆二乗重み (1 / (d^2 + eps)) + 事前計算 OKLab LUT で流体場を生成する */
+    private fun fillField(
+        w: Float,
+        h: Float,
+        a1x: Float,
+        a1y: Float,
+        a2x: Float,
+        a2y: Float,
+        b1x: Float,
+        b1y: Float,
+        b2x: Float,
+        b2y: Float
+    ) {
+        val shortSide = if (w < h) w else h
+        val eps = shortSide * shortSide * POLE_EPSILON_RATIO
         val cellW = w / fieldW
         val cellH = h / fieldH
 
         for (i in 0 until fieldW) {
             val px = (i + 0.5f) * cellW
-            val dax = px - ax
-            val dbx = px - bx
-            expAx[i] = exp(-(dax * dax) * inv2Sigma2)
-            expBx[i] = exp(-(dbx * dbx) * inv2Sigma2)
+            val da1 = px - a1x
+            val da2 = px - a2x
+            val db1 = px - b1x
+            val db2 = px - b2x
+            dx2A1[i] = da1 * da1 + eps
+            dx2A2[i] = da2 * da2 + eps
+            dx2B1[i] = db1 * db1 + eps
+            dx2B2[i] = db2 * db2 + eps
         }
         for (j in 0 until fieldH) {
             val py = (j + 0.5f) * cellH
-            val day = py - ay
-            val dby = py - by
-            expAy[j] = exp(-(day * day) * inv2Sigma2)
-            expBy[j] = exp(-(dby * dby) * inv2Sigma2)
+            val da1 = py - a1y
+            val da2 = py - a2y
+            val db1 = py - b1y
+            val db2 = py - b2y
+            dy2A1[j] = da1 * da1
+            dy2A2[j] = da2 * da2
+            dy2B1[j] = db1 * db1
+            dy2B2[j] = db2 * db2
         }
 
-        val scale = ORB_STRENGTH * LUT_MAX_INDEX
         if (fieldFormat == FieldFormat.HALF_FLOAT) {
-            fillHalfPixels(scale)
+            fillHalfPixels()
             return
         }
-        fillBytePixels(scale)
+        fillBytePixels()
     }
 
-    private fun fillHalfPixels(scale: Float) {
+    private fun fillHalfPixels() {
         var o = 0
         for (j in 0 until fieldH) {
-            val eyA = expAy[j]
-            val eyB = expBy[j]
+            val ya1 = dy2A1[j]
+            val ya2 = dy2A2[j]
+            val yb1 = dy2B1[j]
+            val yb2 = dy2B2[j]
             for (i in 0 until fieldW) {
-                val wa = expAx[i] * eyA
-                val wb = expBx[i] * eyB
-                val k = ((1f - (1f - wa) * (1f - wb)) * scale).toInt().coerceIn(0, LUT_MAX_INDEX)
+                val wa = 1f / (dx2A1[i] + ya1) + 1f / (dx2A2[i] + ya2)
+                val wb = 1f / (dx2B1[i] + yb1) + 1f / (dx2B2[i] + yb2)
+                val k = ((wb / (wa + wb)) * LUT_MAX_INDEX).toInt().coerceIn(0, LUT_MAX_INDEX)
                 halfPixels[o] = lutHalfR[k]
                 halfPixels[o + 1] = lutHalfG[k]
                 halfPixels[o + 2] = lutHalfB[k]
@@ -163,15 +193,17 @@ internal class MusicFluidBgRenderer {
         }
     }
 
-    private fun fillBytePixels(scale: Float) {
+    private fun fillBytePixels() {
         var idx = 0
         for (j in 0 until fieldH) {
-            val eyA = expAy[j]
-            val eyB = expBy[j]
+            val ya1 = dy2A1[j]
+            val ya2 = dy2A2[j]
+            val yb1 = dy2B1[j]
+            val yb2 = dy2B2[j]
             for (i in 0 until fieldW) {
-                val wa = expAx[i] * eyA
-                val wb = expBx[i] * eyB
-                val k = ((1f - (1f - wa) * (1f - wb)) * scale).toInt().coerceIn(0, LUT_MAX_INDEX)
+                val wa = 1f / (dx2A1[i] + ya1) + 1f / (dx2A2[i] + ya2)
+                val wb = 1f / (dx2B1[i] + yb1) + 1f / (dx2B2[i] + yb2)
+                val k = ((wb / (wa + wb)) * LUT_MAX_INDEX).toInt().coerceIn(0, LUT_MAX_INDEX)
                 bytePixels[idx++] = lutByte[k]
             }
         }
@@ -197,10 +229,14 @@ internal class MusicFluidBgRenderer {
         existing?.recycle()
         fieldW = fw
         fieldH = fh
-        expAx = FloatArray(fw)
-        expBx = FloatArray(fw)
-        expAy = FloatArray(fh)
-        expBy = FloatArray(fh)
+        dx2A1 = FloatArray(fw)
+        dx2A2 = FloatArray(fw)
+        dx2B1 = FloatArray(fw)
+        dx2B2 = FloatArray(fw)
+        dy2A1 = FloatArray(fh)
+        dy2A2 = FloatArray(fh)
+        dy2B1 = FloatArray(fh)
+        dy2B2 = FloatArray(fh)
 
         val half = runCatching {
             Bitmap.createBitmap(
