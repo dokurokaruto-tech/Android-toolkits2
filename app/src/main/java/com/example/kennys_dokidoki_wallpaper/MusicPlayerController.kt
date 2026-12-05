@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,6 +32,8 @@ import kotlin.random.Random
 object MusicPlayerController {
 
     private const val PROGRESS_POLL_MS = 400L
+    private const val LOOP_POLL_MS = 20L
+    private const val LOOP_UI_EMIT_INTERVAL_MS = 200L
     private const val RESTART_THRESHOLD_MS = 3_000L
     private const val MAX_HISTORY_SIZE = 200
     private const val FADE_OUT_STEPS = 6
@@ -123,8 +126,20 @@ object MusicPlayerController {
     fun seekTo(positionMs: Long) {
         val mp = player ?: return
         val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(0L))
-        runCatching { mp.seekTo(clamped.toInt()) }
+        seekPlayerExact(mp, clamped)
         _state.value = _state.value.copy(positionMs = clamped)
+    }
+
+    fun setPlaybackMode(mode: PlaybackMode) {
+        if (_state.value.playbackMode != mode) {
+            applyPlaybackMode(mode)
+        }
+    }
+
+    fun getLivePositionMs(): Long {
+        val mp = player ?: return _state.value.positionMs
+        return runCatching { mp.currentPosition.toLong().coerceAtLeast(0L) }
+            .getOrDefault(_state.value.positionMs)
     }
 
     fun next(context: Context) {
@@ -364,6 +379,15 @@ object MusicPlayerController {
             return
         }
         if (fromCompletion && currentState.playbackMode == PlaybackMode.REPEAT_ONE) {
+            val activeTrack = currentState.currentTrack
+            val mp = player
+            if (activeTrack != null && activeTrack.hasValidCustomLoop() && mp != null) {
+                seekPlayerExact(mp, activeTrack.loopStartMs)
+                runCatching { mp.start() }
+                _state.value = currentState.copy(positionMs = activeTrack.loopStartMs, isPlaying = true)
+                startTicker()
+                return
+            }
             startTrackAt(currentState.queueIndex, HistoryMode.SKIP)
             return
         }
@@ -464,16 +488,44 @@ object MusicPlayerController {
     private fun startTicker() {
         tickerJob?.cancel()
         tickerJob = scope.launch {
+            var lastUiEmitMs = 0L
             while (true) {
                 val mp = player ?: break
                 val playing = runCatching { mp.isPlaying }.getOrDefault(false)
                 if (!playing) {
                     break
                 }
-                val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
-                val dur = runCatching { mp.duration.toLong() }.getOrDefault(_state.value.durationMs)
-                _state.value = _state.value.copy(positionMs = pos, durationMs = dur.coerceAtLeast(0L))
-                delay(PROGRESS_POLL_MS)
+                val st = _state.value
+                val track = st.currentTrack
+                val customLoopActive = st.playbackMode == PlaybackMode.REPEAT_ONE &&
+                    track != null &&
+                    track.hasValidCustomLoop()
+
+                var pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                if (customLoopActive && track != null && pos >= track.loopEndMs) {
+                    seekPlayerExact(mp, track.loopStartMs)
+                    pos = track.loopStartMs
+                    lastUiEmitMs = 0L
+                }
+
+                val now = System.currentTimeMillis()
+                val emitInterval = if (customLoopActive) LOOP_UI_EMIT_INTERVAL_MS else PROGRESS_POLL_MS
+                if (now - lastUiEmitMs >= emitInterval) {
+                    val dur = runCatching { mp.duration.toLong() }.getOrDefault(st.durationMs)
+                    _state.value = _state.value.copy(positionMs = pos, durationMs = dur.coerceAtLeast(0L))
+                    lastUiEmitMs = now
+                }
+                delay(if (customLoopActive) LOOP_POLL_MS else PROGRESS_POLL_MS)
+            }
+        }
+    }
+
+    private fun seekPlayerExact(mp: MediaPlayer, targetMs: Long) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                mp.seekTo(targetMs, MediaPlayer.SEEK_CLOSEST)
+            } else {
+                mp.seekTo(targetMs.toInt())
             }
         }
     }

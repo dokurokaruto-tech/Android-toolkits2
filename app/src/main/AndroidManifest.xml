@@ -165,6 +165,12 @@
             android:exported="false" />
 
         <activity
+            android:name=".MusicTrackDetailActivity"
+            android:theme="@style/Theme.Kennys.Music"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="false" />
+
+        <activity
             android:name=".GenerationLivePreviewActivity"
             android:theme="@style/Theme.AppCompat.NoActionBar"
             android:exported="false" />

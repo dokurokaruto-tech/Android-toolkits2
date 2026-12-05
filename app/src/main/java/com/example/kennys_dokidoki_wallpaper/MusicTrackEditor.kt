@@ -95,19 +95,22 @@ internal object MusicTrackEditor {
         TrackEditResult(track = saved, embeddedInAudio = embeddedInAudio)
     }
 
-    suspend fun overwriteOnDrive(context: Context, track: MusicTrack): String = withContext(Dispatchers.IO) {
-        val fileId = track.driveFileId?.trim()
-        if (fileId.isNullOrEmpty()) {
-            throw IOException("この曲は Google Drive に紐づいていません。")
-        }
+    suspend fun overwriteOnDrive(
+        context: Context,
+        track: MusicTrack,
+        previousTitle: String? = null
+    ): String = withContext(Dispatchers.IO) {
         val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(context)
         if (webAppUrl.isBlank() || token.isBlank()) {
-            throw IOException("Google Drive 上書き設定（GAS URL とトークン）を先に登録してください。")
+            throw IOException("Configure Drive Sync Settings (GAS URL & Token) first.")
         }
         val audioFile = File(track.localPath)
         if (!audioFile.isFile) {
-            throw IOException("端末内の音声ファイルが見つかりません。")
+            throw IOException("Audio file not found on device.")
         }
+        val fileId = resolveDriveFileId(context, track, previousTitle)
+            ?: throw IOException("No matching file found on Google Drive.")
+
         val ext = MusicDrivePolicy.extensionOf(audioFile.name).ifEmpty { EXT_OGG }
         val remoteFileName = "${sanitizeFileName(track.title)}.$ext"
         GoogleDriveClient.overwriteFile(
@@ -119,6 +122,63 @@ internal object MusicTrackEditor {
             mimeType = mimeTypeFor(ext)
         )
     }
+
+    /**
+     * 曲名変更後も確実に上書きできるよう、まず不変の driveFileId を使い、
+     * 未紐づけの場合のみ登録済み Drive フォルダから変更前・変更後の曲名で自動検索して紐づける。
+     */
+    private suspend fun resolveDriveFileId(
+        context: Context,
+        track: MusicTrack,
+        previousTitle: String?
+    ): String? {
+        val directId = track.driveFileId?.trim()
+        if (!directId.isNullOrEmpty()) {
+            return directId
+        }
+        val candidates = listOfNotNull(previousTitle, track.title)
+            .map { normalizeMatchKey(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (candidates.isEmpty()) {
+            return null
+        }
+        val folders = MusicLibraryStore.snapshot.value.driveFolders
+        for (folder in folders) {
+            val listing = runCatching { GoogleDriveClient.fetchFolderListing(folder.folderId) }.getOrNull()
+                ?: continue
+            val matched = findMatchingEntry(listing.audioEntries(), candidates)
+            if (matched != null) {
+                MusicLibraryStore.updateTrackDriveId(context, track.id, matched.id)
+                return matched.id
+            }
+            for (sub in listing.folderEntries()) {
+                val subListing = runCatching { GoogleDriveClient.fetchFolderListing(sub.id) }.getOrNull()
+                    ?: continue
+                val subMatched = findMatchingEntry(subListing.audioEntries(), candidates)
+                if (subMatched != null) {
+                    MusicLibraryStore.updateTrackDriveId(context, track.id, subMatched.id)
+                    return subMatched.id
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findMatchingEntry(
+        entries: List<DriveRemoteEntry>,
+        candidateKeys: List<String>
+    ): DriveRemoteEntry? {
+        return entries.firstOrNull { entry ->
+            val raw = entry.name.trim()
+            val dot = raw.lastIndexOf('.')
+            val base = if (dot > 0) raw.substring(0, dot) else raw
+            normalizeMatchKey(base) in candidateKeys
+        }
+    }
+
+    private fun normalizeMatchKey(raw: String): String =
+        raw.trim().lowercase().replace(Regex("""[\s_\-]+"""), "")
 
     suspend fun readImageBytes(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
         runCatching {

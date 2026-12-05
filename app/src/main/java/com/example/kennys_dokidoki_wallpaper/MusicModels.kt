@@ -70,8 +70,13 @@ data class MusicTrack(
     val addedAtMs: Long = 0L,
     val lastPlayedAtMs: Long = 0L,
     val tags: List<String> = emptyList(),
-    val bgColorArgb: Int? = null
+    val bgColorArgb: Int? = null,
+    val loopEnabled: Boolean = false,
+    val loopStartMs: Long = 0L,
+    val loopEndMs: Long = 0L
 ) {
+    fun hasValidCustomLoop(): Boolean =
+        loopEnabled && loopStartMs >= 0L && loopEndMs > loopStartMs + 200L
     /** 歌手名・アルバム名から自動付与される音楽タグ（曲名と同一のものは除外） */
     fun autoTags(): List<String> {
         val result = ArrayList<String>(2)

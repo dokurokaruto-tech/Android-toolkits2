@@ -126,7 +126,10 @@ object MusicLibraryStore {
                     addedAtMs = if (existing.addedAtMs > 0L) existing.addedAtMs else track.addedAtMs,
                     lastPlayedAtMs = existing.lastPlayedAtMs,
                     tags = mergedTags,
-                    bgColorArgb = track.bgColorArgb ?: existing.bgColorArgb
+                    bgColorArgb = track.bgColorArgb ?: existing.bgColorArgb,
+                    loopEnabled = track.loopEnabled || existing.loopEnabled,
+                    loopStartMs = if (track.loopEndMs > 0L) track.loopStartMs else existing.loopStartMs,
+                    loopEndMs = if (track.loopEndMs > 0L) track.loopEndMs else existing.loopEndMs
                 )
             } else {
                 track
@@ -158,7 +161,10 @@ object MusicLibraryStore {
                         addedAtMs = if (existing.addedAtMs > 0L) existing.addedAtMs else track.addedAtMs,
                         lastPlayedAtMs = existing.lastPlayedAtMs,
                         tags = mergedTags,
-                        bgColorArgb = track.bgColorArgb ?: existing.bgColorArgb
+                        bgColorArgb = track.bgColorArgb ?: existing.bgColorArgb,
+                        loopEnabled = existing.loopEnabled,
+                        loopStartMs = existing.loopStartMs,
+                        loopEndMs = existing.loopEndMs
                     )
                 } else {
                     track
@@ -170,6 +176,42 @@ object MusicLibraryStore {
             current.copy(tracks = added + byId.values)
         }
         return savedList
+    }
+
+    fun updateTrackLoop(
+        context: Context,
+        trackId: String,
+        enabled: Boolean,
+        startMs: Long,
+        endMs: Long
+    ) {
+        val safeStart = startMs.coerceAtLeast(0L)
+        val safeEnd = endMs.coerceAtLeast(0L)
+        update(context) { current ->
+            current.copy(
+                tracks = current.tracks.map { track ->
+                    if (track.id == trackId) {
+                        track.copy(
+                            loopEnabled = enabled,
+                            loopStartMs = safeStart,
+                            loopEndMs = safeEnd
+                        )
+                    } else {
+                        track
+                    }
+                }
+            )
+        }
+    }
+
+    fun updateTrackDriveId(context: Context, trackId: String, driveFileId: String) {
+        update(context) { current ->
+            current.copy(
+                tracks = current.tracks.map { track ->
+                    if (track.id == trackId) track.copy(driveFileId = driveFileId) else track
+                }
+            )
+        }
     }
 
     fun toggleFavorite(context: Context, trackId: String) {
@@ -391,6 +433,9 @@ object MusicLibraryStore {
                     put("lastPlayedAtMs", t.lastPlayedAtMs)
                     put("tags", JSONArray(t.tags))
                     put("bgColorArgb", t.bgColorArgb ?: JSONObject.NULL)
+                    put("loopEnabled", t.loopEnabled)
+                    put("loopStartMs", t.loopStartMs)
+                    put("loopEndMs", t.loopEndMs)
                 })
             }
         })
@@ -456,7 +501,10 @@ object MusicLibraryStore {
                             addedAtMs = o.optLong("addedAtMs", 0L),
                             lastPlayedAtMs = o.optLong("lastPlayedAtMs", 0L),
                             tags = parsedTags,
-                            bgColorArgb = parsedBgColor
+                            bgColorArgb = parsedBgColor,
+                            loopEnabled = o.optBoolean("loopEnabled", false),
+                            loopStartMs = o.optLong("loopStartMs", 0L),
+                            loopEndMs = o.optLong("loopEndMs", 0L)
                         )
                     )
                 }

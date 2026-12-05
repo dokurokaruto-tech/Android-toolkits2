@@ -208,7 +208,7 @@ internal class MusicNowPlayingDialog(
             }
             container.addView(pill)
         }
-        val editPill = buildTagPill("+ Edit Tags", dp, PillStyle.ACTION) {
+        val editPill = buildTagPill("Song Info", dp, PillStyle.ACTION) {
             onEditTags(track)
         }
         container.addView(editPill)

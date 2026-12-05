@@ -1,0 +1,775 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.switchmaterial.SwitchMaterial
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+/**
+ * 楽曲単位の統合管理画面（Apple Music 風）。
+ * 曲名・アーティスト・アルバム・ジャケット・タグ・Google Drive 上書き同期、
+ * および一曲リピート時の任意区間シームレスループ（Jump At → Rewind To）を一画面で管理する。
+ */
+class MusicTrackDetailActivity : AppCompatActivity() {
+
+    companion object {
+        private const val EXTRA_TRACK_ID = "extra_music_track_id"
+        private const val SEEK_MAX = 1000
+        private const val TEST_LEAD_MS = 3_000L
+        private const val FINE_STEP_MS = 100L
+        private const val COARSE_STEP_MS = 500L
+
+        fun createIntent(context: Context, trackId: String): Intent =
+            Intent(context, MusicTrackDetailActivity::class.java).apply {
+                putExtra(EXTRA_TRACK_ID, trackId)
+            }
+    }
+
+    private enum class SaveMode {
+        LOCAL_ONLY,
+        LOCAL_AND_DRIVE
+    }
+
+    private enum class UiBusyState {
+        IDLE,
+        BUSY
+    }
+
+    private lateinit var originalTrack: MusicTrack
+    private var pendingCoverBytes: ByteArray? = null
+    private var loopEnabled: Boolean = false
+    private var loopStartMs: Long = 0L
+    private var loopEndMs: Long = 0L
+    private var draggingSeek = false
+
+    private lateinit var ivArt: ImageView
+    private lateinit var ivPlaceholder: ImageView
+    private lateinit var etTitle: EditText
+    private lateinit var etArtist: EditText
+    private lateinit var etAlbum: EditText
+    private lateinit var etTags: EditText
+    private lateinit var tvAutoTags: TextView
+    private lateinit var switchLoop: SwitchMaterial
+    private lateinit var loopControlsContainer: View
+    private lateinit var btnPreviewPlay: ImageButton
+    private lateinit var seekPreview: SeekBar
+    private lateinit var tvPreviewTime: TextView
+    private lateinit var tvLoopEndVal: TextView
+    private lateinit var tvLoopStartVal: TextView
+    private lateinit var layoutBusy: View
+    private lateinit var tvBusyMsg: TextView
+    private lateinit var btnSaveTop: TextView
+    private lateinit var btnSaveLocal: MaterialButton
+    private lateinit var btnSyncDrive: MaterialButton
+
+    private val coverPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) {
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            val bytes = MusicTrackEditor.readImageBytes(this@MusicTrackDetailActivity, uri)
+            if (bytes == null) {
+                Toast.makeText(this@MusicTrackDetailActivity, "Failed to load image", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            pendingCoverBytes = bytes
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@launch
+            ivPlaceholder.visibility = View.GONE
+            ivArt.visibility = View.VISIBLE
+            ivArt.setImageBitmap(bmp)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        MusicLibraryStore.ensureLoaded(this)
+
+        val trackId = intent.getStringExtra(EXTRA_TRACK_ID)
+        val found = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == trackId }
+        if (found == null) {
+            Toast.makeText(this, "Song not found", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        originalTrack = found
+        loopEnabled = found.loopEnabled
+        loopStartMs = found.loopStartMs.coerceAtLeast(0L)
+        loopEndMs = if (found.loopEndMs > 0L) {
+            found.loopEndMs
+        } else {
+            found.durationMs.coerceAtLeast(0L)
+        }
+
+        val root = buildUi()
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        bindInitialData()
+        observePlayback()
+    }
+
+    private fun buildUi(): View {
+        val dp = resources.displayMetrics.density
+        val accent = ContextCompat.getColor(this, R.color.music_accent)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF0E0D12.toInt())
+        }
+
+        // トップバー
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
+        }
+        val btnCancel = TextView(this).apply {
+            text = "Cancel"
+            textSize = 15.5f
+            setTextColor(Color.parseColor("#9A96A8"))
+            setPadding((6 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+            setOnClickListener { finish() }
+        }
+        val tvHeader = TextView(this).apply {
+            text = "Song Info"
+            textSize = 17.5f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        btnSaveTop = TextView(this).apply {
+            text = "Save"
+            textSize = 15.5f
+            setTextColor(accent)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt())
+            setOnClickListener { executeSave(SaveMode.LOCAL_ONLY) }
+        }
+        topBar.addView(btnCancel)
+        topBar.addView(tvHeader)
+        topBar.addView(btnSaveTop)
+        root.addView(topBar)
+
+        root.addView(divider(dp))
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * dp).toInt(), (16 * dp).toInt(), (18 * dp).toInt(), (36 * dp).toInt())
+        }
+        scroll.addView(content)
+        root.addView(scroll)
+
+        // ジャケットヒーロー
+        val artSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val artBox = FrameLayout(this).apply {
+            val s = (148 * dp).toInt()
+            layoutParams = LinearLayout.LayoutParams(s, s)
+            background = GradientDrawable().apply {
+                cornerRadius = 14 * dp
+                setColor(0xFF1F1D28.toInt())
+            }
+            clipToOutline = true
+        }
+        ivPlaceholder = ImageView(this).apply {
+            val s = (52 * dp).toInt()
+            layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
+            setImageResource(R.drawable.ic_home_music)
+            setColorFilter(Color.parseColor("#8E8A9B"))
+        }
+        ivArt = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        artBox.addView(ivPlaceholder)
+        artBox.addView(ivArt)
+        artSection.addView(artBox)
+
+        val btnPickArt = MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+            text = "Change Artwork"
+            setTextColor(accent)
+            textSize = 13.5f
+            isAllCaps = false
+            setOnClickListener { coverPicker.launch("image/*") }
+        }
+        artSection.addView(btnPickArt)
+        content.addView(artSection)
+
+        // メタデータカード
+        content.addView(sectionHeader("INFO", dp))
+        val infoCard = cardBox(dp)
+        etTitle = addField(infoCard, "Title", "Song title", dp)
+        etArtist = addField(infoCard, "Artist", "Artist name", dp)
+        etAlbum = addField(infoCard, "Album", "Album name", dp)
+        content.addView(infoCard)
+
+        // タグカード
+        content.addView(sectionHeader("TAGS", dp))
+        val tagCard = cardBox(dp)
+        etTags = addField(tagCard, "Custom Tags (comma-separated)", "e.g. Pop, Chill, Focus", dp)
+        tvAutoTags = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#8E8A9B"))
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+        }
+        tagCard.addView(tvAutoTags)
+
+        val existingCustom = MusicLibraryStore.snapshot.value.allCustomTags()
+        if (existingCustom.isNotEmpty()) {
+            val tvPickTag = TextView(this).apply {
+                text = "+ Pick Existing Tag"
+                textSize = 12.5f
+                setTextColor(accent)
+                setPadding(0, (10 * dp).toInt(), 0, (2 * dp).toInt())
+                setOnClickListener { showExistingTagPicker(existingCustom) }
+            }
+            tagCard.addView(tvPickTag)
+        }
+        content.addView(tagCard)
+
+        // シームレスループカード (Repeat One)
+        content.addView(sectionHeader("SEAMLESS LOOP (REPEAT ONE)", dp))
+        val loopCard = cardBox(dp)
+        switchLoop = SwitchMaterial(this).apply {
+            text = "Enable Custom Loop"
+            setTextColor(Color.WHITE)
+            textSize = 14.5f
+            setOnCheckedChangeListener { _, checked ->
+                loopEnabled = checked
+                loopControlsContainer.visibility = if (checked) View.VISIBLE else View.GONE
+            }
+        }
+        loopCard.addView(switchLoop)
+
+        val loopContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (8 * dp).toInt(), 0, 0)
+        }
+        loopControlsContainer = loopContainer
+        loopCard.addView(loopContainer)
+
+        // 試聴ミニプレイヤー
+        val auditionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = 10 * dp
+                setColor(0xFF252330.toInt())
+            }
+            setPadding((8 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+        }
+        btnPreviewPlay = ImageButton(this).apply {
+            val s = (40 * dp).toInt()
+            layoutParams = LinearLayout.LayoutParams(s, s)
+            setBackgroundColor(Color.TRANSPARENT)
+            setImageResource(R.drawable.ic_music_play)
+            setColorFilter(accent)
+            contentDescription = "Play or pause"
+            setOnClickListener { toggleAuditionTrack() }
+        }
+        seekPreview = SeekBar(this).apply {
+            max = SEEK_MAX
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) {
+                        return
+                    }
+                    val dur = resolveTrackDurationMs()
+                    val ms = (dur * progress) / SEEK_MAX
+                    tvPreviewTime.text = "${formatMs(ms)} / ${formatMs(dur)}"
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    draggingSeek = true
+                }
+
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    draggingSeek = false
+                    val dur = resolveTrackDurationMs()
+                    val ms = (dur * (sb?.progress ?: 0)) / SEEK_MAX
+                    if (isAuditioningThisTrack()) {
+                        MusicPlayerController.seekTo(ms)
+                    }
+                }
+            })
+        }
+        tvPreviewTime = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#CAC4D0"))
+            text = "0:00.0 / 0:00.0"
+        }
+        auditionRow.addView(btnPreviewPlay)
+        auditionRow.addView(seekPreview)
+        auditionRow.addView(tvPreviewTime)
+        loopContainer.addView(auditionRow)
+
+        // Jump At (Loop End) コントロール
+        tvLoopEndVal = addLoopPointRow(
+            parent = loopContainer,
+            label = "Jump At (Loop End)",
+            accent = accent,
+            dp = dp,
+            onDelta = { delta -> adjustLoopEnd(delta) },
+            onCaptureNow = { captureCurrentForEnd() }
+        )
+
+        // Rewind To (Loop Start) コントロール
+        tvLoopStartVal = addLoopPointRow(
+            parent = loopContainer,
+            label = "Rewind To (Loop Start)",
+            accent = accent,
+            dp = dp,
+            onDelta = { delta -> adjustLoopStart(delta) },
+            onCaptureNow = { captureCurrentForStart() }
+        )
+
+        val btnTestLoop = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Test Loop (-3s)"
+            isAllCaps = false
+            setTextColor(accent)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (12 * dp).toInt() }
+            setOnClickListener { testCustomLoop() }
+        }
+        loopContainer.addView(btnTestLoop)
+        content.addView(loopCard)
+
+        // 進捗表示
+        val busyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (14 * dp).toInt(), 0, 0)
+            visibility = View.GONE
+        }
+        busyRow.addView(ProgressBar(this).apply {
+            val s = (20 * dp).toInt()
+            layoutParams = LinearLayout.LayoutParams(s, s)
+        })
+        tvBusyMsg = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding((10 * dp).toInt(), 0, 0, 0)
+        }
+        busyRow.addView(tvBusyMsg)
+        layoutBusy = busyRow
+        content.addView(busyRow)
+
+        // 保存 & Drive 同期ボタン
+        btnSaveLocal = MaterialButton(this).apply {
+            text = "Save to Device"
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (50 * dp).toInt()
+            ).apply { topMargin = (18 * dp).toInt() }
+            setOnClickListener { executeSave(SaveMode.LOCAL_ONLY) }
+        }
+        content.addView(btnSaveLocal)
+
+        btnSyncDrive = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Save & Sync to Google Drive"
+            isAllCaps = false
+            setTextColor(accent)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (50 * dp).toInt()
+            ).apply { topMargin = (10 * dp).toInt() }
+            setOnClickListener {
+                val (url, token) = MusicLibraryStore.loadDriveSyncConfig(this@MusicTrackDetailActivity)
+                if (url.isBlank() || token.isBlank()) {
+                    MusicTrackEditDialog.showDriveConfigDialog(this@MusicTrackDetailActivity) {
+                        executeSave(SaveMode.LOCAL_AND_DRIVE)
+                    }
+                    return@setOnClickListener
+                }
+                executeSave(SaveMode.LOCAL_AND_DRIVE)
+            }
+        }
+        content.addView(btnSyncDrive)
+
+        val tvGasConfig = TextView(this).apply {
+            text = "Drive Sync Settings (GAS)"
+            textSize = 12f
+            setTextColor(Color.parseColor("#8E8A9B"))
+            gravity = Gravity.END
+            setPadding((6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
+            setOnClickListener { MusicTrackEditDialog.showDriveConfigDialog(this@MusicTrackDetailActivity) }
+        }
+        content.addView(tvGasConfig)
+
+        return root
+    }
+
+    private fun bindInitialData() {
+        MusicArtworkBinder.bind(ivArt, ivPlaceholder, originalTrack.artPath, originalTrack.thumbPath)
+        etTitle.setText(originalTrack.title)
+        etArtist.setText(originalTrack.artist)
+        etAlbum.setText(originalTrack.album)
+        etTags.setText(originalTrack.tags.joinToString(", "))
+
+        val autoTags = originalTrack.autoTags()
+        tvAutoTags.text = if (autoTags.isNotEmpty()) {
+            "Auto tags: " + autoTags.joinToString(" ") { "#$it" }
+        } else {
+            "Auto tags: None"
+        }
+
+        switchLoop.isChecked = loopEnabled
+        loopControlsContainer.visibility = if (loopEnabled) View.VISIBLE else View.GONE
+        refreshLoopLabels()
+    }
+
+    private fun observePlayback() {
+        lifecycleScope.launch {
+            MusicPlayerController.state.collect { st ->
+                val isThis = st.currentTrack?.id == originalTrack.id
+                btnPreviewPlay.setImageResource(
+                    if (isThis && st.isPlaying) R.drawable.ic_music_pause else R.drawable.ic_music_play
+                )
+                val dur = if (isThis && st.durationMs > 0L) st.durationMs else originalTrack.durationMs
+                val pos = if (isThis) st.positionMs else 0L
+                if (!draggingSeek) {
+                    tvPreviewTime.text = "${formatMs(pos)} / ${formatMs(dur)}"
+                    seekPreview.progress = if (dur > 0L) {
+                        ((pos * SEEK_MAX) / dur).toInt().coerceIn(0, SEEK_MAX)
+                    } else {
+                        0
+                    }
+                }
+            }
+        }
+    }
+
+    private fun toggleAuditionTrack() {
+        if (isAuditioningThisTrack()) {
+            MusicPlayerController.togglePlayPause(this)
+            return
+        }
+        val latest = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
+            ?: originalTrack
+        MusicPlayerController.playQueue(this, listOf(latest), startIndex = 0)
+    }
+
+    private fun testCustomLoop() {
+        if (loopEndMs <= loopStartMs + 200L) {
+            Toast.makeText(this, "Loop End must be after Loop Start", Toast.LENGTH_SHORT).show()
+            return
+        }
+        loopEnabled = true
+        switchLoop.isChecked = true
+        MusicLibraryStore.updateTrackLoop(this, originalTrack.id, true, loopStartMs, loopEndMs)
+
+        val latest = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
+            ?: originalTrack.copy(loopEnabled = true, loopStartMs = loopStartMs, loopEndMs = loopEndMs)
+        if (!isAuditioningThisTrack()) {
+            MusicPlayerController.playQueue(this, listOf(latest), startIndex = 0)
+        } else if (!MusicPlayerController.state.value.isPlaying) {
+            MusicPlayerController.togglePlayPause(this)
+        }
+        MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        val previewStart = (loopEndMs - TEST_LEAD_MS).coerceAtLeast(0L)
+        MusicPlayerController.seekTo(previewStart)
+    }
+
+    private fun adjustLoopStart(deltaMs: Long) {
+        val dur = resolveTrackDurationMs().coerceAtLeast(1000L)
+        loopStartMs = (loopStartMs + deltaMs).coerceIn(0L, (loopEndMs - 200L).coerceAtLeast(0L))
+        if (loopEndMs > dur && dur > 0L) {
+            loopEndMs = dur
+        }
+        refreshLoopLabels()
+    }
+
+    private fun adjustLoopEnd(deltaMs: Long) {
+        val dur = resolveTrackDurationMs().coerceAtLeast(loopStartMs + 500L)
+        loopEndMs = (loopEndMs + deltaMs).coerceIn(loopStartMs + 200L, dur)
+        refreshLoopLabels()
+    }
+
+    private fun captureCurrentForStart() {
+        if (!isAuditioningThisTrack()) {
+            Toast.makeText(this, "Play the song to capture position", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pos = MusicPlayerController.getLivePositionMs()
+        loopStartMs = pos
+        if (loopEndMs <= loopStartMs + 200L) {
+            loopEndMs = resolveTrackDurationMs().coerceAtLeast(loopStartMs + 1000L)
+        }
+        refreshLoopLabels()
+    }
+
+    private fun captureCurrentForEnd() {
+        if (!isAuditioningThisTrack()) {
+            Toast.makeText(this, "Play the song to capture position", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pos = MusicPlayerController.getLivePositionMs()
+        loopEndMs = pos.coerceAtLeast(loopStartMs + 200L)
+        refreshLoopLabels()
+    }
+
+    private fun refreshLoopLabels() {
+        tvLoopEndVal.text = formatMs(loopEndMs)
+        tvLoopStartVal.text = formatMs(loopStartMs)
+    }
+
+    private fun executeSave(mode: SaveMode) {
+        val title = etTitle.text?.toString().orEmpty().trim()
+        val artist = etArtist.text?.toString().orEmpty().trim()
+        val album = etAlbum.text?.toString().orEmpty().trim()
+        val customTags = etTags.text?.toString().orEmpty()
+            .split(',', '、', '\n')
+            .map { it.trim().removePrefix("#").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        if (title.isEmpty()) {
+            Toast.makeText(this, "Enter a song title", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (loopEnabled && loopEndMs <= loopStartMs + 200L) {
+            Toast.makeText(this, "Loop End must be after Loop Start", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val previousTitle = originalTrack.title
+        setBusy(UiBusyState.BUSY, "Saving to device...")
+        lifecycleScope.launch {
+            try {
+                val result = MusicTrackEditor.saveEdits(
+                    context = this@MusicTrackDetailActivity,
+                    track = originalTrack,
+                    newTitle = title,
+                    newArtist = artist,
+                    newAlbum = album,
+                    newCoverRawBytes = pendingCoverBytes
+                )
+                MusicLibraryStore.updateTrackTags(this@MusicTrackDetailActivity, result.track.id, customTags)
+                MusicLibraryStore.updateTrackLoop(
+                    this@MusicTrackDetailActivity,
+                    result.track.id,
+                    loopEnabled,
+                    loopStartMs,
+                    loopEndMs
+                )
+                MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
+
+                if (mode == SaveMode.LOCAL_ONLY) {
+                    val msg = if (result.embeddedInAudio) {
+                        "Saved to audio file & library"
+                    } else {
+                        "Saved to library"
+                    }
+                    Toast.makeText(this@MusicTrackDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                    finish()
+                    return@launch
+                }
+
+                setBusy(UiBusyState.BUSY, "Syncing to Google Drive...")
+                val latestTrack = MusicLibraryStore.snapshot.value.tracks
+                    .firstOrNull { it.id == result.track.id } ?: result.track
+                val remoteName = MusicTrackEditor.overwriteOnDrive(
+                    context = this@MusicTrackDetailActivity,
+                    track = latestTrack,
+                    previousTitle = previousTitle
+                )
+                Toast.makeText(this@MusicTrackDetailActivity, "Synced on Drive: $remoteName", Toast.LENGTH_LONG).show()
+                finish()
+            } catch (e: Exception) {
+                setBusy(UiBusyState.IDLE, "")
+                Toast.makeText(this@MusicTrackDetailActivity, e.message ?: "Failed to save", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun setBusy(state: UiBusyState, message: String) {
+        val busy = state == UiBusyState.BUSY
+        layoutBusy.visibility = if (busy) View.VISIBLE else View.GONE
+        tvBusyMsg.text = message
+        btnSaveTop.isEnabled = !busy
+        btnSaveLocal.isEnabled = !busy
+        btnSyncDrive.isEnabled = !busy
+    }
+
+    private fun showExistingTagPicker(tags: List<String>) {
+        AlertDialog.Builder(this)
+            .setTitle("Select Existing Tag")
+            .setItems(tags.toTypedArray()) { _, which ->
+                val picked = tags[which]
+                val cur = etTags.text.toString().trim()
+                val next = if (cur.isEmpty()) picked else "$cur, $picked"
+                etTags.setText(next)
+                etTags.setSelection(next.length)
+            }
+            .show()
+    }
+
+    private fun isAuditioningThisTrack(): Boolean =
+        MusicPlayerController.state.value.currentTrack?.id == originalTrack.id
+
+    private fun resolveTrackDurationMs(): Long {
+        val st = MusicPlayerController.state.value
+        if (st.currentTrack?.id == originalTrack.id && st.durationMs > 0L) {
+            return st.durationMs
+        }
+        return originalTrack.durationMs
+    }
+
+    private fun formatMs(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        val totalSec = safe / 1000L
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        val tenths = (safe % 1000L) / 100L
+        return String.format(Locale.US, "%d:%02d.%d", min, sec, tenths)
+    }
+
+    private fun sectionHeader(title: String, dp: Float): TextView = TextView(this).apply {
+        text = title
+        textSize = 11.5f
+        setTextColor(Color.parseColor("#8E8A9B"))
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding((4 * dp).toInt(), (18 * dp).toInt(), 0, (6 * dp).toInt())
+    }
+
+    private fun cardBox(dp: Float): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply {
+            cornerRadius = 14 * dp
+            setColor(0xFF1A1922.toInt())
+        }
+        setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+    }
+
+    private fun addField(parent: LinearLayout, label: String, hintText: String, dp: Float): EditText {
+        parent.addView(TextView(this).apply {
+            text = label
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#9A96A8"))
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+        })
+        val et = EditText(this).apply {
+            hint = hintText
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#676473"))
+            textSize = 15f
+            setSingleLine(true)
+        }
+        parent.addView(et)
+        return et
+    }
+
+    private fun addLoopPointRow(
+        parent: LinearLayout,
+        label: String,
+        accent: Int,
+        dp: Float,
+        onDelta: (Long) -> Unit,
+        onCaptureNow: () -> Unit
+    ): TextView {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (12 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        val tvLabel = TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#CAC4D0"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val tvVal = TextView(this).apply {
+            text = "0:00.0"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        header.addView(tvLabel)
+        header.addView(tvVal)
+        parent.addView(header)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun chipBtn(text: String, highlight: Boolean, onClick: () -> Unit): TextView = TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(if (highlight) Color.WHITE else Color.parseColor("#E6E1E5"))
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(if (highlight) accent else 0xFF2B2838.toInt())
+            }
+            setPadding((8 * dp).toInt(), (7 * dp).toInt(), (8 * dp).toInt(), (7 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (5 * dp).toInt()
+            }
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener { onClick() }
+        }
+        btnRow.addView(chipBtn("-0.5s", false) { onDelta(-COARSE_STEP_MS) })
+        btnRow.addView(chipBtn("-0.1s", false) { onDelta(-FINE_STEP_MS) })
+        btnRow.addView(chipBtn("+0.1s", false) { onDelta(FINE_STEP_MS) })
+        btnRow.addView(chipBtn("+0.5s", false) { onDelta(COARSE_STEP_MS) })
+        btnRow.addView(chipBtn("Now", true, onCaptureNow))
+        parent.addView(btnRow)
+        return tvVal
+    }
+
+    private fun divider(dp: Float): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            (1 * dp).toInt().coerceAtLeast(1)
+        )
+        setBackgroundColor(0x22FFFFFF)
+    }
+}

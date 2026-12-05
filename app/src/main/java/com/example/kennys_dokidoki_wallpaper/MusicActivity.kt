@@ -53,7 +53,6 @@ class MusicActivity : AppCompatActivity() {
     private var activeTabId: Int = R.id.music_nav_library
     private var detailScreen: DetailScreen? = null
     private var lastMiniArtPath: String? = null
-    private var pendingCoverCallback: ((ByteArray) -> Unit)? = null
 
     private lateinit var tabHome: View
     private lateinit var tabLibrary: View
@@ -107,24 +106,6 @@ class MusicActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val count = MusicLocalImporter.importUris(this@MusicActivity, uris)
             Toast.makeText(this@MusicActivity, "Imported $count songs", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private val coverImagePicker = registerForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri ->
-        val callback = pendingCoverCallback
-        pendingCoverCallback = null
-        if (uri == null || callback == null) {
-            return@registerForActivityResult
-        }
-        lifecycleScope.launch {
-            val bytes = MusicTrackEditor.readImageBytes(this@MusicActivity, uri)
-            if (bytes == null) {
-                Toast.makeText(this@MusicActivity, "Failed to load image", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            callback(bytes)
         }
     }
 
@@ -532,7 +513,7 @@ class MusicActivity : AppCompatActivity() {
         MusicNowPlayingDialog(
             context = this,
             onAddToPlaylist = { track -> showAddToPlaylistDialog(track) },
-            onEditTags = { track -> showEditTrackTagsDialog(track) }
+            onEditTags = { track -> openTrackDetail(track) }
         ).show()
     }
 
@@ -619,18 +600,16 @@ class MusicActivity : AppCompatActivity() {
 
     private fun showTrackMenu(track: MusicTrack, anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 5, 0, "Edit Tags")
-        popup.menu.add(0, 4, 1, "Edit Song Info & Artwork")
-        popup.menu.add(0, 1, 2, "Add to Playlist")
+        popup.menu.add(0, 4, 0, "Song Info")
+        popup.menu.add(0, 1, 1, "Add to Playlist")
         val currentPlaylist = (detailScreen as? DetailScreen.Playlist)?.playlistId
         if (currentPlaylist != null) {
-            popup.menu.add(0, 2, 3, "Remove from Playlist")
+            popup.menu.add(0, 2, 2, "Remove from Playlist")
         }
-        popup.menu.add(0, 3, 4, "Delete from Device")
+        popup.menu.add(0, 3, 3, "Delete from Device")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                5 -> showEditTrackTagsDialog(track)
-                4 -> openTrackEditor(track)
+                4 -> openTrackDetail(track)
                 1 -> showAddToPlaylistDialog(track)
                 2 -> if (currentPlaylist != null) {
                     MusicLibraryStore.removeTrackFromPlaylist(this, currentPlaylist, track.id)
@@ -642,79 +621,8 @@ class MusicActivity : AppCompatActivity() {
         popup.show()
     }
 
-    private fun showEditTrackTagsDialog(track: MusicTrack) {
-        val dp = resources.displayMetrics.density
-        val pad = (18 * dp).toInt()
-        val container = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-        }
-        val autoTags = track.autoTags()
-        val tvAuto = TextView(this).apply {
-            text = if (autoTags.isNotEmpty()) {
-                "Auto tags (Artist & Album):\n" + autoTags.joinToString(" ") { "#$it" }
-            } else {
-                "Auto tags: None"
-            }
-            textSize = 12f
-            setTextColor(android.graphics.Color.parseColor("#A0A6B8"))
-        }
-        container.addView(tvAuto)
-
-        val etTags = EditText(this).apply {
-            hint = "e.g. Pop, Chill, Focus"
-            setText(track.tags.joinToString(", "))
-            setSingleLine(false)
-        }
-        container.addView(etTags)
-
-        val existingCustom = MusicLibraryStore.snapshot.value.allCustomTags()
-        if (existingCustom.isNotEmpty()) {
-            val tvSuggest = TextView(this).apply {
-                text = "Existing tags (tap to add): " + existingCustom.take(12).joinToString(" ") { "#$it" }
-                textSize = 11f
-                setTextColor(android.graphics.Color.parseColor("#D0BCFF"))
-                setPadding(0, (8 * dp).toInt(), 0, 0)
-            }
-            tvSuggest.setOnClickListener {
-                AlertDialog.Builder(this)
-                    .setTitle("Select Existing Tag")
-                    .setItems(existingCustom.toTypedArray()) { _, which ->
-                        val picked = existingCustom[which]
-                        val cur = etTags.text.toString().trim()
-                        val next = if (cur.isEmpty()) picked else "$cur, $picked"
-                        etTags.setText(next)
-                        etTags.setSelection(next.length)
-                    }
-                    .show()
-            }
-            container.addView(tvSuggest)
-        }
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Edit Tags: ${track.title}")
-            .setView(container)
-            .setPositiveButton("Save") { _, _ ->
-                val custom = etTags.text?.toString().orEmpty()
-                    .split(',', '、', '\n')
-                    .map { it.trim().removePrefix("#").trim() }
-                    .filter { it.isNotEmpty() }
-                MusicLibraryStore.updateTrackTags(this, track.id, custom)
-                Toast.makeText(this, "Tags saved", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun openTrackEditor(track: MusicTrack) {
-        MusicTrackEditDialog(
-            context = this,
-            track = track,
-            onPickImage = { onPicked ->
-                pendingCoverCallback = onPicked
-                coverImagePicker.launch("image/*")
-            }
-        ).show()
+    private fun openTrackDetail(track: MusicTrack) {
+        startActivity(MusicTrackDetailActivity.createIntent(this, track.id))
     }
 
     private fun showAddToPlaylistDialog(track: MusicTrack) {
