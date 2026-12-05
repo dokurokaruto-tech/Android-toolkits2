@@ -57,6 +57,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
     private lateinit var btnTabHome: TextView
     private lateinit var btnTabLock: TextView
     private lateinit var spinnerPreset: Spinner
+    private lateinit var spinBgStyle: Spinner
+    private lateinit var bgColorIconSection: LinearLayout
+    private lateinit var btnBgColor: MaterialButton
     private lateinit var switchVisualizer: SwitchMaterial
     private lateinit var btnRequestAudioPerm: MaterialButton
     private lateinit var seekVizHeight: SeekBar
@@ -251,6 +254,26 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         presetBtns.addView(smallTextBtn("Delete") { confirmDeletePreset() })
         panel.addView(presetBtns)
 
+        // 背景描写スタイル選択（単色 / Fluid Gradient）
+        panel.addView(sectionLabel("Background Style", dp))
+        spinBgStyle = addBgStyleSelector(
+            parent = panel,
+            dp = dp,
+            onSelect = { style ->
+                val next = if (style == MusicBackgroundStyle.FLUID_GRADIENT) {
+                    draft.copy(backgroundStyle = style, showPaletteIcon = false)
+                } else {
+                    draft.copy(backgroundStyle = style)
+                }
+                updateDraft(next)
+                updateBgStyleUi()
+            },
+            onReset = {
+                updateDraft(draft.copy(backgroundStyle = defaults.backgroundStyle))
+                syncControlsFromDraft()
+            }
+        )
+
         // ビジュアライザー設定
         panel.addView(sectionLabel("Audio Visualizer", dp))
         switchVisualizer = addLabeledSwitch(
@@ -372,10 +395,13 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             }
         )
 
-        // 背景色パレットアイコン設定
-        panel.addView(sectionLabel("Background Color Icon", dp))
+        // 背景色パレットアイコン設定（Fluid Gradient 時は自動非表示）
+        bgColorIconSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        bgColorIconSection.addView(sectionLabel("Background Color Icon", dp))
         switchPaletteIcon = addLabeledSwitch(
-            parent = panel,
+            parent = bgColorIconSection,
             label = "Show Color Icon on Wallpaper",
             dp = dp,
             onToggle = { checked -> updateDraft(draft.copy(showPaletteIcon = checked)) },
@@ -386,7 +412,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         )
 
         seekPaletteX = addLabeledSlider(
-            parent = panel,
+            parent = bgColorIconSection,
             label = "Icon Position X",
             max = 80,
             dp = dp,
@@ -397,7 +423,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             }
         )
         seekPaletteY = addLabeledSlider(
-            parent = panel,
+            parent = bgColorIconSection,
             label = "Icon Position Y",
             max = 89,
             dp = dp,
@@ -407,6 +433,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                 syncControlsFromDraft()
             }
         )
+        panel.addView(bgColorIconSection)
 
         // ボタンタップ効果音設定（プリセットごとに保存・音量は全ボタン共通）
         panel.addView(sectionLabel("Button Tap Sounds", dp))
@@ -482,7 +509,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             }
         )
 
-        val btnBgColor = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        btnBgColor = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Edit Track Background Color"
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -606,6 +633,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
 
     private fun syncControlsFromDraft() {
         bindingUi = true
+        spinBgStyle.setSelection(MusicBackgroundStyle.entries.indexOf(draft.backgroundStyle).coerceAtLeast(0))
         switchVisualizer.isChecked = draft.showVisualizer
         seekVizHeight.progress = ((draft.visualizerHeight - 0.4f) * 100f).toInt().coerceIn(0, 180)
         seekArtScale.progress = ((draft.artScale - 0.40f) * 100f).toInt().coerceIn(0, 56)
@@ -626,6 +654,18 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         spinSfxQueueItem.setSelection(MusicTapSound.entries.indexOf(draft.sfxQueueItem).coerceAtLeast(0))
         spinSfxPalette.setSelection(MusicTapSound.entries.indexOf(draft.sfxPalette).coerceAtLeast(0))
         bindingUi = false
+        updateBgStyleUi()
+    }
+
+    private fun updateBgStyleUi() {
+        val isFluid = draft.backgroundStyle == MusicBackgroundStyle.FLUID_GRADIENT
+        bgColorIconSection.visibility = if (isFluid) View.GONE else View.VISIBLE
+        btnBgColor.visibility = if (isFluid) View.GONE else View.VISIBLE
+        if (isFluid && switchPaletteIcon.isChecked) {
+            bindingUi = true
+            switchPaletteIcon.isChecked = false
+            bindingUi = false
+        }
     }
 
     private fun updateAudioPermissionUi() {
@@ -751,6 +791,46 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         return sw
     }
 
+    private fun addBgStyleSelector(
+        parent: LinearLayout,
+        dp: Float,
+        onSelect: (MusicBackgroundStyle) -> Unit,
+        onReset: () -> Unit
+    ): Spinner {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        val options = MusicBackgroundStyle.entries
+        val spinner = Spinner(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, (42 * dp).toInt(), 1f)
+            setBackgroundColor(Color.parseColor("#25212B"))
+            adapter = ArrayAdapter(
+                this@MusicWallpaperDesignerActivity,
+                android.R.layout.simple_spinner_item,
+                options.map { it.label }
+            ).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    if (bindingUi) {
+                        return
+                    }
+                    val chosen = options.getOrNull(pos) ?: return
+                    onSelect(chosen)
+                }
+
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        row.addView(spinner)
+        row.addView(resetChipButton(dp, onReset))
+        parent.addView(row)
+        return spinner
+    }
+
     private fun addSoundSelector(
         parent: LinearLayout,
         label: String,
@@ -866,7 +946,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                 visualizerBands = previewBands,
                 renderMode = if (morphPreviewLayout != null) RenderCacheMode.DIRECT else RenderCacheMode.CACHED
             )
-            if (keepGoing) {
+            if (keepGoing || active.backgroundStyle == MusicBackgroundStyle.FLUID_GRADIENT) {
                 postInvalidateOnAnimation()
             }
         }

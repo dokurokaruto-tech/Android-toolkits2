@@ -13,6 +13,14 @@ data class MusicThemeColors(
     val mutedForegroundArgb: Int
 )
 
+data class MusicFluidPalette(
+    val baseArgb: Int,
+    val orb1Argb: Int,
+    val orb2Argb: Int,
+    val orb3Argb: Int,
+    val orb4Argb: Int
+)
+
 /**
  * ジャケット画像から洗練された単色背景・アクセント色・文字コントラスト色を自動抽出する。
  * 外周ピクセルの重みを高めることで、枠色や支配的なテーマカラーを自然に拾う。
@@ -29,6 +37,85 @@ internal object MusicColorExtractor {
     private const val LIGHT_LUMA_THRESHOLD = 0.62f
 
     private val cache = ConcurrentHashMap<String, Pair<Int, Int>>()
+    private val fluidCache = ConcurrentHashMap<String, MusicFluidPalette>()
+
+    /** QQ音楽風の動くグラデーション用に、ジャケットの4象限＋代表色から調和する4〜5色を抽出する */
+    fun extractFluidPalette(cacheKey: String?, bitmap: Bitmap?): MusicFluidPalette {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return MusicFluidPalette(
+                baseArgb = 0xFF161322.toInt(),
+                orb1Argb = 0xFF3A2C5E.toInt(),
+                orb2Argb = 0xFF224258.toInt(),
+                orb3Argb = 0xFF5A2A48.toInt(),
+                orb4Argb = 0xFF28345C.toInt()
+            )
+        }
+        if (!cacheKey.isNullOrBlank()) {
+            fluidCache[cacheKey]?.let { return it }
+        }
+
+        val w = bitmap.width
+        val h = bitmap.height
+        val q1 = sampleRegionColor(bitmap, 0, 0, w / 2, h / 2)
+        val q2 = sampleRegionColor(bitmap, w / 2, 0, w, h / 2)
+        val q3 = sampleRegionColor(bitmap, 0, h / 2, w / 2, h)
+        val q4 = sampleRegionColor(bitmap, w / 2, h / 2, w, h)
+
+        val base = tuneFluidColor(q1, minVal = 0.16f, maxVal = 0.26f, satBoost = 0.95f)
+        val orb1 = tuneFluidColor(q1, minVal = 0.34f, maxVal = 0.54f, satBoost = 1.25f)
+        val orb2 = tuneFluidColor(q2, minVal = 0.32f, maxVal = 0.52f, satBoost = 1.25f)
+        val orb3 = tuneFluidColor(q3, minVal = 0.30f, maxVal = 0.50f, satBoost = 1.20f)
+        val orb4 = tuneFluidColor(q4, minVal = 0.34f, maxVal = 0.54f, satBoost = 1.25f)
+
+        val palette = MusicFluidPalette(base, orb1, orb2, orb3, orb4)
+        if (!cacheKey.isNullOrBlank()) {
+            fluidCache[cacheKey] = palette
+        }
+        return palette
+    }
+
+    private fun sampleRegionColor(bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int): Int {
+        val rw = (right - left).coerceAtLeast(1)
+        val rh = (bottom - top).coerceAtLeast(1)
+        val stepX = max(1, rw / 12)
+        val stepY = max(1, rh / 12)
+        var rSum = 0L
+        var gSum = 0L
+        var bSum = 0L
+        var wSum = 0L
+        val hsv = FloatArray(3)
+
+        var y = top
+        while (y < bottom) {
+            var x = left
+            while (x < right) {
+                val pixel = bitmap.getPixel(x, y)
+                val r = Color.red(pixel)
+                val g = Color.green(pixel)
+                val b = Color.blue(pixel)
+                Color.RGBToHSV(r, g, b, hsv)
+                val satWeight = (1 + (hsv[1] * 4f).toInt()).toLong()
+                rSum += r * satWeight
+                gSum += g * satWeight
+                bSum += b * satWeight
+                wSum += satWeight
+                x += stepX
+            }
+            y += stepY
+        }
+        if (wSum <= 0L) {
+            return DEFAULT_BG
+        }
+        return Color.rgb((rSum / wSum).toInt(), (gSum / wSum).toInt(), (bSum / wSum).toInt())
+    }
+
+    private fun tuneFluidColor(argb: Int, minVal: Float, maxVal: Float, satBoost: Float): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(argb, hsv)
+        hsv[1] = (hsv[1] * satBoost).coerceIn(0.22f, 0.72f)
+        hsv[2] = hsv[2].coerceIn(minVal, maxVal)
+        return Color.HSVToColor(hsv)
+    }
 
     fun resolve(track: MusicTrack?, artBitmap: Bitmap?): MusicThemeColors {
         val manual = track?.bgColorArgb

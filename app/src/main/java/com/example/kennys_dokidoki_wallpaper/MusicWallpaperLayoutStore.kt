@@ -16,6 +16,18 @@ enum class WallpaperLayoutTarget {
     LOCK
 }
 
+enum class MusicBackgroundStyle(val key: String, val label: String) {
+    SOLID("solid", "Solid Color"),
+    FLUID_GRADIENT("fluid_gradient", "Fluid Gradient");
+
+    companion object {
+        fun fromKey(raw: String?): MusicBackgroundStyle {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.key.equals(clean, ignoreCase = true) } ?: SOLID
+        }
+    }
+}
+
 data class MusicWallpaperLayout(
     val id: String,
     val name: String,
@@ -31,6 +43,7 @@ data class MusicWallpaperLayout(
     val showPaletteIcon: Boolean = true,
     val showVisualizer: Boolean = true,
     val visualizerHeight: Float = 1.0f,
+    val backgroundStyle: MusicBackgroundStyle = MusicBackgroundStyle.SOLID,
     val sfxPlayPause: MusicTapSound = MusicTapSound.NONE,
     val sfxPrevNext: MusicTapSound = MusicTapSound.NONE,
     val sfxMode: MusicTapSound = MusicTapSound.NONE,
@@ -63,7 +76,8 @@ data class MusicWallpaperLayout(
                 paletteY = lerpFloat(from.paletteY, to.paletteY, f),
                 showPaletteIcon = if (f < 0.5f) from.showPaletteIcon else to.showPaletteIcon,
                 showVisualizer = from.showVisualizer || to.showVisualizer,
-                visualizerHeight = lerpFloat(from.visualizerHeight, to.visualizerHeight, f)
+                visualizerHeight = lerpFloat(from.visualizerHeight, to.visualizerHeight, f),
+                backgroundStyle = if (f < 0.5f) from.backgroundStyle else to.backgroundStyle
             )
         }
 
@@ -314,6 +328,7 @@ internal object MusicWallpaperLayoutStore {
                     .put("showPaletteIcon", p.showPaletteIcon)
                     .put("showVisualizer", p.showVisualizer)
                     .put("visualizerHeight", p.visualizerHeight.toDouble())
+                    .put("backgroundStyle", p.backgroundStyle.key)
                     .put("sfxPlayPause", p.sfxPlayPause.key)
                     .put("sfxPrevNext", p.sfxPrevNext.key)
                     .put("sfxMode", p.sfxMode.key)
@@ -358,6 +373,7 @@ internal object MusicWallpaperLayoutStore {
                     showPaletteIcon = o.optBoolean("showPaletteIcon", true),
                     showVisualizer = o.optBoolean("showVisualizer", true),
                     visualizerHeight = o.optDouble("visualizerHeight", 1.0).toFloat().coerceIn(0.4f, 2.2f),
+                    backgroundStyle = MusicBackgroundStyle.fromKey(o.optString("backgroundStyle")),
                     sfxPlayPause = MusicTapSound.fromKey(o.optString("sfxPlayPause")),
                     sfxPrevNext = MusicTapSound.fromKey(o.optString("sfxPrevNext")),
                     sfxMode = MusicTapSound.fromKey(o.optString("sfxMode")),

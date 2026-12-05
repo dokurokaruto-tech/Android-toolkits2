@@ -4,11 +4,13 @@ import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import java.io.File
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -48,11 +50,31 @@ internal class MusicNowPlayingDialog(
     private var lastThemeKey: String? = null
 
     fun show() {
-        val view = LayoutInflater.from(context).inflate(R.layout.dialog_music_now_playing, null)
+        val contentView = LayoutInflater.from(context).inflate(R.layout.dialog_music_now_playing, null)
+        val fluidBgView = FluidBgView(context).apply {
+            visibility = View.GONE
+        }
+        val wrapper = FrameLayout(context).apply {
+            addView(
+                fluidBgView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            addView(
+                contentView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
         val dlg = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        dlg.setContentView(view)
+        dlg.setContentView(wrapper)
         dlg.setOnDismissListener { scope.cancel() }
 
+        val view = contentView
         val root = view.findViewById<View>(R.id.now_playing_root)
         val baseTop = root.paddingTop
         val baseBottom = root.paddingBottom
@@ -142,26 +164,51 @@ internal class MusicNowPlayingDialog(
                     MusicArtworkBinder.bind(ivArt, ivPlaceholder, track.artPath)
                 }
 
-                val themeKey = "${track.id}:${track.artPath}:${track.bgColorArgb}"
+                val bgStyle = MusicWallpaperLayoutStore.activeLayout.value.backgroundStyle
+                val themeKey = "${track.id}:${track.artPath}:${track.bgColorArgb}:$bgStyle"
                 if (lastThemeKey != themeKey) {
                     lastThemeKey = themeKey
                     val bmp = (track.artPath ?: track.thumbPath)?.let { path ->
                         val f = File(path)
                         if (f.isFile) runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull() else null
                     }
-                    val theme = MusicColorExtractor.resolve(track, bmp)
-                    bmp?.recycle()
-                    root.setBackgroundColor(theme.backgroundArgb)
-                    tvTitle.setTextColor(theme.foregroundArgb)
-                    tvArtist.setTextColor(theme.mutedForegroundArgb)
-                    tvElapsed.setTextColor(theme.mutedForegroundArgb)
-                    tvDuration.setTextColor(theme.mutedForegroundArgb)
-                    btnDismiss.setColorFilter(theme.foregroundArgb)
-                    btnPrev.setColorFilter(theme.foregroundArgb)
-                    btnNext.setColorFilter(theme.foregroundArgb)
-                    btnQueue.setColorFilter(theme.foregroundArgb)
-                    seekBar.progressTintList = ColorStateList.valueOf(theme.accentArgb)
-                    seekBar.thumbTintList = ColorStateList.valueOf(theme.accentArgb)
+                    if (bgStyle == MusicBackgroundStyle.FLUID_GRADIENT) {
+                        val palette = MusicColorExtractor.extractFluidPalette(
+                            "${track.id}:${track.artPath ?: track.thumbPath ?: "none"}",
+                            bmp
+                        )
+                        bmp?.recycle()
+                        fluidBgView.setPalette(palette)
+                        fluidBgView.visibility = View.VISIBLE
+                        root.setBackgroundColor(Color.TRANSPARENT)
+                        val fg = Color.WHITE
+                        val muted = 0xB8FFFFFF.toInt()
+                        tvTitle.setTextColor(fg)
+                        tvArtist.setTextColor(muted)
+                        tvElapsed.setTextColor(muted)
+                        tvDuration.setTextColor(muted)
+                        btnDismiss.setColorFilter(fg)
+                        btnPrev.setColorFilter(fg)
+                        btnNext.setColorFilter(fg)
+                        btnQueue.setColorFilter(fg)
+                        seekBar.progressTintList = ColorStateList.valueOf(fg)
+                        seekBar.thumbTintList = ColorStateList.valueOf(fg)
+                    } else {
+                        val theme = MusicColorExtractor.resolve(track, bmp)
+                        bmp?.recycle()
+                        fluidBgView.visibility = View.GONE
+                        root.setBackgroundColor(theme.backgroundArgb)
+                        tvTitle.setTextColor(theme.foregroundArgb)
+                        tvArtist.setTextColor(theme.mutedForegroundArgb)
+                        tvElapsed.setTextColor(theme.mutedForegroundArgb)
+                        tvDuration.setTextColor(theme.mutedForegroundArgb)
+                        btnDismiss.setColorFilter(theme.foregroundArgb)
+                        btnPrev.setColorFilter(theme.foregroundArgb)
+                        btnNext.setColorFilter(theme.foregroundArgb)
+                        btnQueue.setColorFilter(theme.foregroundArgb)
+                        seekBar.progressTintList = ColorStateList.valueOf(theme.accentArgb)
+                        seekBar.thumbTintList = ColorStateList.valueOf(theme.accentArgb)
+                    }
                 }
 
                 val tagKey = "${track.id}:${track.effectiveTags().joinToString("|")}"
@@ -252,6 +299,24 @@ internal class MusicNowPlayingDialog(
                 marginEnd = (6 * dp).toInt()
             }
             setOnClickListener { onClick() }
+        }
+    }
+
+    private class FluidBgView(context: Context) : View(context) {
+        private val renderer = MusicFluidBgRenderer()
+        private var palette: MusicFluidPalette = MusicColorExtractor.extractFluidPalette("default", null)
+
+        fun setPalette(next: MusicFluidPalette) {
+            palette = next
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            renderer.draw(canvas, width.toFloat(), height.toFloat(), palette)
+            if (visibility == View.VISIBLE) {
+                postInvalidateOnAnimation()
+            }
         }
     }
 }

@@ -106,15 +106,17 @@ class MyWallpaperService : WallpaperService() {
         private var musicVizScheduled = false
         private val musicVizFrameCallback = android.view.Choreographer.FrameCallback {
             musicVizScheduled = false
-            if (!engineVisible ||
-                activeSourceKind != WallpaperSourceKind.MUSIC ||
-                !MusicWallpaperLayoutStore.activeLayout.value.showVisualizer
-            ) {
+            if (!engineVisible || activeSourceKind != WallpaperSourceKind.MUSIC) {
                 return@FrameCallback
             }
-            val keepGoing = MusicAudioVisualizer.sampleInto(musicVizBands)
+            val vizKeepGoing = if (MusicWallpaperLayoutStore.activeLayout.value.showVisualizer) {
+                MusicAudioVisualizer.sampleInto(musicVizBands)
+            } else {
+                musicVizBands.fill(0f)
+                false
+            }
             draw()
-            if (keepGoing) {
+            if (vizKeepGoing || isCurrentMusicLayoutFluid()) {
                 scheduleMusicVizFrame()
             }
         }
@@ -963,6 +965,9 @@ class MyWallpaperService : WallpaperService() {
                     if (activeSourceKind == WallpaperSourceKind.THREE_JS) {
                         resetHomeIdleTimer()
                     }
+                    if (needsMusicAnimationLoop()) {
+                        scheduleMusicVizFrame()
+                    }
                     draw()
                 }
             } else {
@@ -1696,6 +1701,9 @@ class MyWallpaperService : WallpaperService() {
                         MusicWallpaperLayoutStore.activeLayout.collect {
                             if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
                                 draw()
+                                if (needsMusicAnimationLoop()) {
+                                    scheduleMusicVizFrame()
+                                }
                             }
                         }
                     }
@@ -1703,6 +1711,9 @@ class MyWallpaperService : WallpaperService() {
                         MusicWallpaperLayoutStore.activeLockLayout.collect {
                             if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
                                 draw()
+                                if (needsMusicAnimationLoop()) {
+                                    scheduleMusicVizFrame()
+                                }
                             }
                         }
                     }
@@ -1726,10 +1737,25 @@ class MyWallpaperService : WallpaperService() {
                     }
                 }
             }
-            if (MusicAudioVisualizer.isAnimating() && MusicWallpaperLayoutStore.activeLayout.value.showVisualizer) {
+            if (needsMusicAnimationLoop()) {
                 scheduleMusicVizFrame()
             }
             draw()
+        }
+
+        private fun isCurrentMusicLayoutFluid(): Boolean {
+            val homeFluid = MusicWallpaperLayoutStore.activeLayout.value.backgroundStyle == MusicBackgroundStyle.FLUID_GRADIENT
+            val lockFluid = MusicWallpaperLayoutStore.activeLockLayout.value.backgroundStyle == MusicBackgroundStyle.FLUID_GRADIENT
+            return if (lockMorphProgress >= 0.5f) lockFluid else homeFluid
+        }
+
+        private fun needsMusicAnimationLoop(): Boolean {
+            if (!engineVisible || activeSourceKind != WallpaperSourceKind.MUSIC) {
+                return false
+            }
+            val vizActive = MusicWallpaperLayoutStore.activeLayout.value.showVisualizer &&
+                MusicAudioVisualizer.isAnimating()
+            return vizActive || isCurrentMusicLayoutFluid()
         }
 
         private fun scheduleMusicVizFrame() {
@@ -1772,6 +1798,9 @@ class MyWallpaperService : WallpaperService() {
                     lockMorphProgress = anim.animatedValue as Float
                     if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
                         draw()
+                        if (needsMusicAnimationLoop()) {
+                            scheduleMusicVizFrame()
+                        }
                     }
                 }
                 start()

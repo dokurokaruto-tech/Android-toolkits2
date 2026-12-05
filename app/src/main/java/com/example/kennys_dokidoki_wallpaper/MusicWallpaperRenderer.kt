@@ -53,7 +53,7 @@ internal class MusicWallpaperRenderer {
             }
             val unit = min(w, h)
 
-            if (layout.showPaletteIcon) {
+            if (layout.showPaletteIcon && layout.backgroundStyle == MusicBackgroundStyle.SOLID) {
                 val pSize = unit * 0.092f
                 val px = w * layout.paletteX.coerceIn(0.10f, 0.90f)
                 val py = h * layout.paletteY.coerceIn(0.05f, 0.94f)
@@ -149,6 +149,8 @@ internal class MusicWallpaperRenderer {
     private var staticCacheKey: String? = null
     private var staticCacheBitmap: Bitmap? = null
     private var staticCacheTheme: MusicThemeColors? = null
+    private var cachedFluidPalette: MusicFluidPalette? = null
+    private val fluidBgRenderer = MusicFluidBgRenderer()
     private val reusablePath = Path()
     private val reusableOval = RectF()
     private val reusableShadowRect = RectF()
@@ -210,12 +212,13 @@ internal class MusicWallpaperRenderer {
         val h = ch.toFloat()
         val unit = min(w, h)
         val track = state.currentTrack ?: library.tracks.firstOrNull()
+        val isFluid = layout.backgroundStyle == MusicBackgroundStyle.FLUID_GRADIENT
 
-        // 1. 静的レイヤー（トランジション中は直接描画、通常時はキャッシュブリット）
+        // 1. 動くグラデーション背景（FLUID_GRADIENT 時のみ先に描画）
         val theme = if (renderMode == RenderCacheMode.DIRECT) {
-            drawStaticDirect(canvas, w, h, unit, track, layout)
+            drawStaticDirect(canvas, w, h, unit, track, layout, isFluid)
         } else {
-            drawOrReuseStaticLayer(canvas, cw, ch, unit, track, layout)
+            drawOrReuseStaticLayer(canvas, cw, ch, unit, track, layout, isFluid)
         }
 
         // 2. 実音声FFT連動ビジュアライザー（ONかつ残存バーがある間のみ描画）
@@ -233,7 +236,8 @@ internal class MusicWallpaperRenderer {
         h: Float,
         unit: Float,
         track: MusicTrack?,
-        layout: MusicWallpaperLayout
+        layout: MusicWallpaperLayout,
+        isFluid: Boolean
     ): MusicThemeColors {
         val artSize = w * layout.artScale.coerceIn(0.40f, 0.96f)
         val artCenterX = w * layout.artCenterX.coerceIn(0.15f, 0.85f)
@@ -242,9 +246,19 @@ internal class MusicWallpaperRenderer {
         val artTop = artCenterY - artSize / 2f
         artRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
 
-        val art = resolveArtBitmap(track?.artPath ?: track?.thumbPath)
-        val theme = MusicColorExtractor.resolve(track, art)
-        renderStaticElements(canvas, w, h, unit, track, art, layout, theme)
+        val artKey = track?.artPath ?: track?.thumbPath
+        val art = resolveArtBitmap(artKey)
+        val baseTheme = MusicColorExtractor.resolve(track, art)
+        val theme = if (isFluid) {
+            baseTheme.copy(foregroundArgb = 0xFFFFFFFF.toInt(), mutedForegroundArgb = 0xB8FFFFFF.toInt())
+        } else {
+            baseTheme
+        }
+        if (isFluid) {
+            val palette = MusicColorExtractor.extractFluidPalette(artKey, art)
+            fluidBgRenderer.draw(canvas, w, h, palette)
+        }
+        renderStaticElements(canvas, w, h, unit, track, art, layout, theme, drawSolidBg = !isFluid)
         return theme
     }
 
@@ -254,7 +268,8 @@ internal class MusicWallpaperRenderer {
         ch: Int,
         unit: Float,
         track: MusicTrack?,
-        layout: MusicWallpaperLayout
+        layout: MusicWallpaperLayout,
+        isFluid: Boolean
     ): MusicThemeColors {
         val w = cw.toFloat()
         val h = ch.toFloat()
@@ -269,27 +284,46 @@ internal class MusicWallpaperRenderer {
         val existingBmp = staticCacheBitmap
         val existingTheme = staticCacheTheme
         if (key == staticCacheKey && existingBmp != null && !existingBmp.isRecycled && existingTheme != null) {
+            if (isFluid) {
+                cachedFluidPalette?.let { fluidBgRenderer.draw(canvas, w, h, it) }
+            }
             canvas.drawBitmap(existingBmp, 0f, 0f, null)
             return existingTheme
         }
 
-        val art = resolveArtBitmap(track?.artPath ?: track?.thumbPath)
-        val theme = MusicColorExtractor.resolve(track, art)
+        val artKey = track?.artPath ?: track?.thumbPath
+        val art = resolveArtBitmap(artKey)
+        val baseTheme = MusicColorExtractor.resolve(track, art)
+        val theme = if (isFluid) {
+            baseTheme.copy(foregroundArgb = 0xFFFFFFFF.toInt(), mutedForegroundArgb = 0xB8FFFFFF.toInt())
+        } else {
+            baseTheme
+        }
+        val fluidPalette = if (isFluid) {
+            MusicColorExtractor.extractFluidPalette(artKey, art)
+        } else {
+            null
+        }
+        cachedFluidPalette = fluidPalette
 
         val targetBmp = if (existingBmp != null && !existingBmp.isRecycled && existingBmp.width == cw && existingBmp.height == ch) {
+            existingBmp.eraseColor(0)
             existingBmp
         } else {
             existingBmp?.recycle()
             runCatching { Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888) }.getOrNull()
         }
 
+        if (isFluid && fluidPalette != null) {
+            fluidBgRenderer.draw(canvas, w, h, fluidPalette)
+        }
         if (targetBmp == null) {
-            renderStaticElements(canvas, w, h, unit, track, art, layout, theme)
+            renderStaticElements(canvas, w, h, unit, track, art, layout, theme, drawSolidBg = !isFluid)
             return theme
         }
 
         val cacheCanvas = Canvas(targetBmp)
-        renderStaticElements(cacheCanvas, w, h, unit, track, art, layout, theme)
+        renderStaticElements(cacheCanvas, w, h, unit, track, art, layout, theme, drawSolidBg = !isFluid)
         staticCacheBitmap = targetBmp
         staticCacheKey = key
         staticCacheTheme = theme
@@ -306,10 +340,13 @@ internal class MusicWallpaperRenderer {
         track: MusicTrack?,
         art: Bitmap?,
         layout: MusicWallpaperLayout,
-        theme: MusicThemeColors
+        theme: MusicThemeColors,
+        drawSolidBg: Boolean
     ) {
-        canvas.drawColor(theme.backgroundArgb)
-        if (layout.showPaletteIcon) {
+        if (drawSolidBg) {
+            canvas.drawColor(theme.backgroundArgb)
+        }
+        if (layout.showPaletteIcon && layout.backgroundStyle == MusicBackgroundStyle.SOLID) {
             drawPaletteButton(canvas, w, h, unit, layout, theme)
         } else {
             paletteRect.setEmpty()
