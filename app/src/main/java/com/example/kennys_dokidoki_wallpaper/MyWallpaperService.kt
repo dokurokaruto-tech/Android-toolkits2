@@ -104,7 +104,9 @@ class MyWallpaperService : WallpaperService() {
         private var lockMorphAnimator: ValueAnimator? = null
         private val musicVizBands = FloatArray(MusicAudioVisualizer.BAND_COUNT)
         private var musicVizScheduled = false
-        private val musicVizFrameCallback = android.view.Choreographer.FrameCallback {
+        private var lastFluidDrawNanos = 0L
+        private val fluidOnlyIntervalNanos = 30_000_000L
+        private val musicVizFrameCallback = android.view.Choreographer.FrameCallback { frameTimeNanos ->
             musicVizScheduled = false
             if (!engineVisible || activeSourceKind != WallpaperSourceKind.MUSIC) {
                 return@FrameCallback
@@ -115,8 +117,16 @@ class MyWallpaperService : WallpaperService() {
                 musicVizBands.fill(0f)
                 false
             }
-            draw()
-            if (vizKeepGoing || isCurrentMusicLayoutFluid()) {
+            val fluidActive = isCurrentMusicLayoutFluid()
+            if (vizKeepGoing) {
+                lastFluidDrawNanos = frameTimeNanos
+                draw()
+            } else if (fluidActive && (frameTimeNanos - lastFluidDrawNanos) >= fluidOnlyIntervalNanos) {
+                // ビジュアライザー非動作時の背景アニメーションは 30fps に間引いて省電力化する
+                lastFluidDrawNanos = frameTimeNanos
+                draw()
+            }
+            if (vizKeepGoing || fluidActive) {
                 scheduleMusicVizFrame()
             }
         }

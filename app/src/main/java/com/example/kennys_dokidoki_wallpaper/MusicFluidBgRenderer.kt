@@ -12,28 +12,23 @@ import android.os.SystemClock
 import android.util.Half
 import java.nio.ShortBuffer
 import kotlin.math.PI
+import kotlin.math.cbrt
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
  * QQ音楽風の2色流体グラデーション背景レンダラー。
  *
- * RadialGradient は「区分線形補間（傾きの折れ目＝マッハバンド）」と
- * 「8bit乗算済みアルファの量子化（同心円の段差）」で輪郭が出るため使わない。
- * 代わりに低解像度の半精度浮動小数 (RGBA_F16) カラーフィールドを毎フレーム数式で直接計算し、
- * GPU のバイリニア補間で全画面に引き伸ばす。
- *
- *   [CPU: ~70x160 の連続ガウス場を float で計算]
- *            │  (F16 = 8bit の約8倍の階調)
- *            ▼
- *   [GPU: BitmapShader でバイリニア拡大 + 出力時ディザ] ──▶ 8bit 画面
- *
- * drawBitmap の高速テクスチャ経路はディザを無視するため、必ずシェーダー経路 (drawRect) で描く。
- *
- * 色は全て不透明で合成済みのため、アルファ由来の量子化は発生しない。
+ * 高画質化＋高速化アーキテクチャ:
+ *   [曲切替時1回]  base/orb を OKLab 知覚均等色空間で 512 段階補間 → F16/8bit LUT 生成
+ *                  (補色同士の中間色が灰色に濁らず透明感のあるグラデーションになる)
+ *   [毎フレーム]   2D ガウスを X/Y の 1D 配列へ分離計算 (exp 呼び出しを約 70 倍削減)
+ *                  → 42x96 の RGBA_F16 フィールドへ LUT 引きのみで高速書き込み
+ *   [GPU描画]      BitmapShader + drawRect のバイリニア拡大 + ハードウェアディザで段差ゼロ出力
  */
 internal class MusicFluidBgRenderer {
 
@@ -41,16 +36,14 @@ internal class MusicFluidBgRenderer {
         const val REVOLUTION_SECONDS = 16.0
         const val ORBIT_RADIUS_X_RATIO = 0.50f
         const val ORBIT_RADIUS_Y_RATIO = 0.44f
-
-        // オーブの柔らかさ（画面長辺に対するガウス σ）
         const val ORB_SIGMA_RATIO = 0.30f
-        const val ORB_STRENGTH = 0.92f
-
-        // 白文字の視認性を保つための明度係数（旧スクリム相当）
+        const val ORB_STRENGTH = 0.94f
         const val SCRIM_FACTOR = 0.93f
 
-        // フィールドの長辺セル数。滑らかな低周波場なので 160 で十分
-        const val FIELD_LONG_CELLS = 160
+        // 低周波ガウス場は長辺 96 セルでナイキスト余裕十分（160比で帯域・CPU負荷 2.8 倍削減）
+        const val FIELD_LONG_CELLS = 96
+        const val LUT_SIZE = 512
+        const val LUT_MAX_INDEX = LUT_SIZE - 1
         const val CHANNELS = 4
     }
 
@@ -67,16 +60,20 @@ internal class MusicFluidBgRenderer {
     private var halfBuffer: ShortBuffer = ShortBuffer.wrap(halfPixels)
     private var bytePixels = IntArray(0)
 
-    // パレットを 0..1 の float に展開したキャッシュ
+    // 分離ガウス用 1D 作業配列（毎フレームのアロケーションゼロ）
+    private var expAx = FloatArray(0)
+    private var expBx = FloatArray(0)
+    private var expAy = FloatArray(0)
+    private var expBy = FloatArray(0)
+
+    // OKLab 補間済み 512 段階カラー LUT（曲変更時のみ再構築）
     private var cachedBase = 0
     private var cachedOrb = 0
     private var hasPalette = false
-    private var baseR = 0f
-    private var baseG = 0f
-    private var baseB = 0f
-    private var diffR = 0f
-    private var diffG = 0f
-    private var diffB = 0f
+    private val lutHalfR = ShortArray(LUT_SIZE)
+    private val lutHalfG = ShortArray(LUT_SIZE)
+    private val lutHalfB = ShortArray(LUT_SIZE)
+    private val lutByte = IntArray(LUT_SIZE)
 
     private val shaderMatrix = Matrix()
     private var fieldShader: BitmapShader? = null
@@ -89,10 +86,10 @@ internal class MusicFluidBgRenderer {
         if (w <= 0f || h <= 0f) {
             return
         }
-        updatePalette(palette)
+        rebuildLutIfNeeded(palette)
         val bmp = ensureField(w, h) ?: return
 
-        // 反時計回り（画面座標は +Y が下なので y 成分を反転）に周回する対角2オーブ
+        // 画面座標 (+Y が下) で角度が増えると反時計回りになるよう y 成分を反転
         val t = SystemClock.uptimeMillis() / 1000.0
         val angle = (t / REVOLUTION_SECONDS) * (2.0 * PI)
         val dx = w * ORBIT_RADIUS_X_RATIO * cos(angle).toFloat()
@@ -118,49 +115,66 @@ internal class MusicFluidBgRenderer {
         fieldH = 0
     }
 
-    /** 各セル中心で2オーブのガウス重みを合成し、ベース色→オーブ色を連続的に補間する */
+    /** 分離 1D ガウス + 事前計算 OKLab LUT で毎フレーム超高速にカラー場を生成する */
     private fun fillField(w: Float, h: Float, ax: Float, ay: Float, bx: Float, by: Float) {
         val sigma = max(w, h) * ORB_SIGMA_RATIO
         val inv2Sigma2 = 1f / (2f * sigma * sigma)
         val cellW = w / fieldW
         val cellH = h / fieldH
 
-        var idx = 0
+        for (i in 0 until fieldW) {
+            val px = (i + 0.5f) * cellW
+            val dax = px - ax
+            val dbx = px - bx
+            expAx[i] = exp(-(dax * dax) * inv2Sigma2)
+            expBx[i] = exp(-(dbx * dbx) * inv2Sigma2)
+        }
         for (j in 0 until fieldH) {
             val py = (j + 0.5f) * cellH
-            val ay2 = (py - ay) * (py - ay)
-            val by2 = (py - by) * (py - by)
+            val day = py - ay
+            val dby = py - by
+            expAy[j] = exp(-(day * day) * inv2Sigma2)
+            expBy[j] = exp(-(dby * dby) * inv2Sigma2)
+        }
+
+        val scale = ORB_STRENGTH * LUT_MAX_INDEX
+        if (fieldFormat == FieldFormat.HALF_FLOAT) {
+            fillHalfPixels(scale)
+            return
+        }
+        fillBytePixels(scale)
+    }
+
+    private fun fillHalfPixels(scale: Float) {
+        var o = 0
+        for (j in 0 until fieldH) {
+            val eyA = expAy[j]
+            val eyB = expBy[j]
             for (i in 0 until fieldW) {
-                val px = (i + 0.5f) * cellW
-
-                // 2つのオーブを「スクリーン合成」で結合: 重なっても飽和せず滑らか
-                val wa = exp(-((px - ax) * (px - ax) + ay2) * inv2Sigma2)
-                val wb = exp(-((px - bx) * (px - bx) + by2) * inv2Sigma2)
-                val mix = (1f - (1f - wa) * (1f - wb)) * ORB_STRENGTH
-
-                val r = (baseR + diffR * mix) * SCRIM_FACTOR
-                val g = (baseG + diffG * mix) * SCRIM_FACTOR
-                val b = (baseB + diffB * mix) * SCRIM_FACTOR
-                writePixel(idx, r, g, b)
-                idx++
+                val wa = expAx[i] * eyA
+                val wb = expBx[i] * eyB
+                val k = ((1f - (1f - wa) * (1f - wb)) * scale).toInt().coerceIn(0, LUT_MAX_INDEX)
+                halfPixels[o] = lutHalfR[k]
+                halfPixels[o + 1] = lutHalfG[k]
+                halfPixels[o + 2] = lutHalfB[k]
+                halfPixels[o + 3] = HALF_ONE
+                o += CHANNELS
             }
         }
     }
 
-    private fun writePixel(idx: Int, r: Float, g: Float, b: Float) {
-        if (fieldFormat == FieldFormat.HALF_FLOAT) {
-            val o = idx * CHANNELS
-            halfPixels[o] = Half.toHalf(r)
-            halfPixels[o + 1] = Half.toHalf(g)
-            halfPixels[o + 2] = Half.toHalf(b)
-            halfPixels[o + 3] = HALF_ONE
-            return
+    private fun fillBytePixels(scale: Float) {
+        var idx = 0
+        for (j in 0 until fieldH) {
+            val eyA = expAy[j]
+            val eyB = expBy[j]
+            for (i in 0 until fieldW) {
+                val wa = expAx[i] * eyA
+                val wb = expBx[i] * eyB
+                val k = ((1f - (1f - wa) * (1f - wb)) * scale).toInt().coerceIn(0, LUT_MAX_INDEX)
+                bytePixels[idx++] = lutByte[k]
+            }
         }
-        bytePixels[idx] = Color.rgb(
-            (r * 255f).roundToInt().coerceIn(0, 255),
-            (g * 255f).roundToInt().coerceIn(0, 255),
-            (b * 255f).roundToInt().coerceIn(0, 255)
-        )
     }
 
     private fun uploadField(bmp: Bitmap) {
@@ -172,7 +186,6 @@ internal class MusicFluidBgRenderer {
         bmp.setPixels(bytePixels, 0, fieldW, 0, 0, fieldW, fieldH)
     }
 
-    /** 画面アスペクトに合わせたフィールドを確保。F16 が使えない端末は 8bit にフォールバック */
     private fun ensureField(w: Float, h: Float): Bitmap? {
         val longSide = max(w, h)
         val fw = ((w / longSide) * FIELD_LONG_CELLS).roundToInt().coerceAtLeast(8)
@@ -184,6 +197,10 @@ internal class MusicFluidBgRenderer {
         existing?.recycle()
         fieldW = fw
         fieldH = fh
+        expAx = FloatArray(fw)
+        expBx = FloatArray(fw)
+        expAy = FloatArray(fh)
+        expBy = FloatArray(fh)
 
         val half = runCatching {
             Bitmap.createBitmap(
@@ -218,19 +235,82 @@ internal class MusicFluidBgRenderer {
         drawPaint.shader = shader
     }
 
-    private fun updatePalette(palette: MusicFluidPalette) {
+    /** 2色を OKLab 色空間で 512 段階補間し、F16 / 8bit LUT を事前構築する */
+    private fun rebuildLutIfNeeded(palette: MusicFluidPalette) {
         if (hasPalette && cachedBase == palette.baseArgb && cachedOrb == palette.orbArgb) {
             return
         }
         hasPalette = true
         cachedBase = palette.baseArgb
         cachedOrb = palette.orbArgb
-        baseR = Color.red(cachedBase) / 255f
-        baseG = Color.green(cachedBase) / 255f
-        baseB = Color.blue(cachedBase) / 255f
-        diffR = Color.red(cachedOrb) / 255f - baseR
-        diffG = Color.green(cachedOrb) / 255f - baseG
-        diffB = Color.blue(cachedOrb) / 255f - baseB
+
+        val labA = argbToOklab(cachedBase)
+        val labB = argbToOklab(cachedOrb)
+        val rgbOut = FloatArray(3)
+
+        for (i in 0 until LUT_SIZE) {
+            val t = i.toFloat() / LUT_MAX_INDEX
+            val l = labA[0] + (labB[0] - labA[0]) * t
+            val a = labA[1] + (labB[1] - labA[1]) * t
+            val b = labA[2] + (labB[2] - labA[2]) * t
+            oklabToSrgb(l, a, b, rgbOut)
+
+            val r = (rgbOut[0] * SCRIM_FACTOR).coerceIn(0f, 1f)
+            val g = (rgbOut[1] * SCRIM_FACTOR).coerceIn(0f, 1f)
+            val bl = (rgbOut[2] * SCRIM_FACTOR).coerceIn(0f, 1f)
+
+            lutHalfR[i] = Half.toHalf(r)
+            lutHalfG[i] = Half.toHalf(g)
+            lutHalfB[i] = Half.toHalf(bl)
+            lutByte[i] = Color.rgb(
+                (r * 255f).roundToInt().coerceIn(0, 255),
+                (g * 255f).roundToInt().coerceIn(0, 255),
+                (bl * 255f).roundToInt().coerceIn(0, 255)
+            )
+        }
+    }
+
+    private fun srgbToLinear(c: Float): Float {
+        return if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
+    }
+
+    private fun linearToSrgb(c: Float): Float {
+        val v = c.coerceIn(0f, 1f)
+        return if (v <= 0.0031308f) v * 12.92f else 1.055f * v.pow(1f / 2.4f) - 0.055f
+    }
+
+    private fun argbToOklab(argb: Int): FloatArray {
+        val r = srgbToLinear(Color.red(argb) / 255f)
+        val g = srgbToLinear(Color.green(argb) / 255f)
+        val b = srgbToLinear(Color.blue(argb) / 255f)
+
+        val l = cbrt((0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)).toFloat()
+        val m = cbrt((0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)).toFloat()
+        val s = cbrt((0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)).toFloat()
+
+        return floatArrayOf(
+            0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+            1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+            0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s
+        )
+    }
+
+    private fun oklabToSrgb(lVal: Float, aVal: Float, bVal: Float, out: FloatArray) {
+        val lCube = lVal + 0.3963377774f * aVal + 0.2158037573f * bVal
+        val mCube = lVal - 0.1055613458f * aVal - 0.0638541728f * bVal
+        val sCube = lVal - 0.0894841775f * aVal - 1.2914855480f * bVal
+
+        val l = lCube * lCube * lCube
+        val m = mCube * mCube * mCube
+        val s = sCube * sCube * sCube
+
+        val rLin = +4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s
+        val gLin = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s
+        val bLin = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s
+
+        out[0] = linearToSrgb(rLin)
+        out[1] = linearToSrgb(gLin)
+        out[2] = linearToSrgb(bLin)
     }
 }
 

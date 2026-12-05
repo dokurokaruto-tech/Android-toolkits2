@@ -38,10 +38,16 @@ internal object MusicColorExtractor {
 
     private const val FLUID_GRID = 32
     private const val FLUID_HUE_BUCKETS = 36
-    private const val MIN_DISTINCT_HUE_DEG = 45f
-    private const val RELAXED_DISTINCT_HUE_DEG = 25f
-    private const val FALLBACK_HUE_SHIFT_DEG = 135f
-    private const val MIN_SECONDARY_RATIO = 0.04f
+    private const val MIN_DISTINCT_HUE_DEG = 55f
+    private const val RELAXED_DISTINCT_HUE_DEG = 40f
+    private const val FALLBACK_HUE_SHIFT_DEG = 120f
+    private const val MIN_SECONDARY_RATIO = 0.03f
+    private const val LOW_CONTRAST_HUE_DEG = 50f
+
+    private enum class FluidRole {
+        BASE,
+        ORB
+    }
 
     /**
      * QQ音楽風の2色流体グラデーション用に、ジャケット内で主に使われている
@@ -100,11 +106,11 @@ internal object MusicColorExtractor {
         val palette = if (primaryIdx < 0 || smoothed[primaryIdx] <= 0.1f) {
             // 無彩色ジャケット向けフォールバック（明暗差のある2色）
             MusicFluidPalette(
-                baseArgb = 0xFF282A36.toInt(),
-                orbArgb = 0xFF4F556B.toInt()
+                baseArgb = 0xFF242733.toInt(),
+                orbArgb = 0xFF565E78.toInt()
             )
         } else {
-            val primaryColor = bucketToFluidColor(primaryIdx, weights, satSum, valSum)
+            val primaryColor = bucketToFluidColor(primaryIdx, weights, satSum, valSum, FluidRole.BASE)
             val secondaryIdx = pickDistinctSecondaryBucket(
                 primaryIdx = primaryIdx,
                 smoothed = smoothed,
@@ -116,14 +122,15 @@ internal object MusicColorExtractor {
             )
 
             val secondaryColor = if (secondaryIdx != null) {
-                bucketToFluidColor(secondaryIdx, weights, satSum, valSum)
+                val rawOrb = bucketToFluidColor(secondaryIdx, weights, satSum, valSum, FluidRole.ORB)
+                ensureDistinctOrbContrast(primaryColor, rawOrb, hueBucketDistanceDeg(primaryIdx, secondaryIdx))
             } else {
-                // 単色ジャケットでも2つのオーブが視認できるよう補色寄りにシフトする
+                // 単色ジャケットでもオーブの動きが映えるよう色相＋明度差を付与する
                 val fallbackHsv = FloatArray(3)
                 Color.colorToHSV(primaryColor, fallbackHsv)
                 fallbackHsv[0] = (fallbackHsv[0] + FALLBACK_HUE_SHIFT_DEG) % 360f
-                fallbackHsv[1] = fallbackHsv[1].coerceIn(0.38f, 0.58f)
-                fallbackHsv[2] = (fallbackHsv[2] + 0.08f).coerceIn(0.42f, 0.54f)
+                fallbackHsv[1] = fallbackHsv[1].coerceIn(0.42f, 0.64f)
+                fallbackHsv[2] = (fallbackHsv[2] + 0.14f).coerceIn(0.48f, 0.58f)
                 Color.HSVToColor(fallbackHsv)
             }
             MusicFluidPalette(baseArgb = primaryColor, orbArgb = secondaryColor)
@@ -175,7 +182,8 @@ internal object MusicColorExtractor {
         idx: Int,
         weights: FloatArray,
         satSum: FloatArray,
-        valSum: FloatArray
+        valSum: FloatArray,
+        role: FluidRole
     ): Int {
         val prev = (idx - 1 + FLUID_HUE_BUCKETS) % FLUID_HUE_BUCKETS
         val next = (idx + 1) % FLUID_HUE_BUCKETS
@@ -184,9 +192,32 @@ internal object MusicColorExtractor {
         val avgVal = if (wTotal > 0f) (valSum[prev] + valSum[idx] + valSum[next]) / wTotal else 0.5f
 
         val hue = (idx + 0.5f) * (360f / FLUID_HUE_BUCKETS)
-        val tunedSat = (avgSat * 0.78f).coerceIn(0.36f, 0.62f)
-        val tunedVal = (0.36f + avgVal * 0.16f).coerceIn(0.38f, 0.50f)
+        // ベースは少し深く、オーブはやや明るく鮮やかに整えて立体感と視認性を両立する
+        val tunedSat = if (role == FluidRole.BASE) {
+            (avgSat * 0.80f).coerceIn(0.38f, 0.64f)
+        } else {
+            (avgSat * 0.88f).coerceIn(0.44f, 0.70f)
+        }
+        val tunedVal = if (role == FluidRole.BASE) {
+            (0.32f + avgVal * 0.14f).coerceIn(0.32f, 0.44f)
+        } else {
+            (0.42f + avgVal * 0.16f).coerceIn(0.44f, 0.56f)
+        }
         return Color.HSVToColor(floatArrayOf(hue, tunedSat, tunedVal))
+    }
+
+    /** 2色の色相が近い場合、オーブ側に明度・彩度差を追加して動きを明瞭にする */
+    private fun ensureDistinctOrbContrast(baseArgb: Int, orbArgb: Int, hueDistDeg: Float): Int {
+        if (hueDistDeg >= LOW_CONTRAST_HUE_DEG) {
+            return orbArgb
+        }
+        val baseHsv = FloatArray(3)
+        val orbHsv = FloatArray(3)
+        Color.colorToHSV(baseArgb, baseHsv)
+        Color.colorToHSV(orbArgb, orbHsv)
+        orbHsv[2] = max(orbHsv[2], baseHsv[2] + 0.14f).coerceIn(0.48f, 0.60f)
+        orbHsv[1] = (orbHsv[1] * 1.12f).coerceIn(0.46f, 0.74f)
+        return Color.HSVToColor(orbHsv)
     }
 
     fun resolve(track: MusicTrack?, artBitmap: Bitmap?): MusicThemeColors {
