@@ -1,8 +1,11 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -86,6 +89,13 @@ internal object MusicWallpaperLayoutStore {
 
     private val _activeLockLayout = MutableStateFlow(cachedPresets.last())
     val activeLockLayout: StateFlow<MusicWallpaperLayout> = _activeLockLayout.asStateFlow()
+
+    private val _unlockEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val unlockEvents: SharedFlow<Unit> = _unlockEvents.asSharedFlow()
+
+    fun notifyDeviceUnlocked() {
+        _unlockEvents.tryEmit(Unit)
+    }
 
     fun ensureLoaded(context: Context) {
         synchronized(lock) {

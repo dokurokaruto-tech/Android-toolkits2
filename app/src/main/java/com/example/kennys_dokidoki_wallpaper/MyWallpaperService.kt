@@ -174,6 +174,30 @@ class MyWallpaperService : WallpaperService() {
             }
         }
 
+        private val systemLockReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        powerHandler.post {
+                            onScreenTurnedOff()
+                            if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                lockMorphAnimator?.cancel()
+                                lockMorphAnimator = null
+                                lockMorphProgress = 1f
+                            }
+                        }
+                    }
+                    Intent.ACTION_USER_PRESENT -> {
+                        powerHandler.post {
+                            if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                startLockToHomeMorph()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         private val tapReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
@@ -253,6 +277,11 @@ class MyWallpaperService : WallpaperService() {
                 addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             }
             ContextCompat.registerReceiver(applicationContext, tapReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            val lockFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(applicationContext, systemLockReceiver, lockFilter, ContextCompat.RECEIVER_EXPORTED)
             registerThermalWatcher()
         }
 
@@ -270,6 +299,7 @@ class MyWallpaperService : WallpaperService() {
             wallpaperPrefs.unregisterOnSharedPreferenceChangeListener(this)
             
             applicationContext.unregisterReceiver(tapReceiver)
+            runCatching { applicationContext.unregisterReceiver(systemLockReceiver) }
         }
 
         override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
@@ -909,6 +939,8 @@ class MyWallpaperService : WallpaperService() {
                         lockMorphAnimator?.cancel()
                         lockMorphAnimator = null
                         lockMorphProgress = 1f
+                    } else if (lockMorphProgress > 0.001f) {
+                        startLockToHomeMorph()
                     }
                 }
                 if (needsReload || missingFrame) {
@@ -1654,6 +1686,13 @@ class MyWallpaperService : WallpaperService() {
                         MusicWallpaperLayoutStore.activeLockLayout.collect {
                             if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
                                 draw()
+                            }
+                        }
+                    }
+                    launch {
+                        MusicWallpaperLayoutStore.unlockEvents.collect {
+                            if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                startLockToHomeMorph()
                             }
                         }
                     }

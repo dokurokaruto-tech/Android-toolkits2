@@ -70,8 +70,11 @@ class MusicLockOverlayService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> syncOverlayVisibility()
-                Intent.ACTION_SCREEN_OFF,
-                Intent.ACTION_USER_PRESENT -> removeOverlay()
+                Intent.ACTION_SCREEN_OFF -> removeOverlay()
+                Intent.ACTION_USER_PRESENT -> {
+                    removeOverlay()
+                    MusicWallpaperLayoutStore.notifyDeviceUnlocked()
+                }
             }
         }
     }
