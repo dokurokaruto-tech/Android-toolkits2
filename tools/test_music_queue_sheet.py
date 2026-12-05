@@ -39,6 +39,13 @@ class MusicQueueSheetTapStabilityTest(unittest.TestCase):
         self.assertIn('if (tvListLabel.text?.toString() != labelText)', render)
         self.assertIn('if (tvSubtitle.text?.toString() != subtitleText)', render)
 
+    def test_favorite_list_picker_prepends_all_songs_entry(self):
+        builder = block(self.sheet, 'private fun buildPickerEntries(', 'private fun activeSfxLayout(')
+        all_pos = builder.index('title = ALL_SONGS_LABEL')
+        tag_pos = builder.index('for (tag in snap.favoriteListTags)')
+        self.assertLess(all_pos, tag_pos)
+        self.assertIn('tracks = allTracks', builder)
+
 
 if __name__ == '__main__':
     unittest.main()

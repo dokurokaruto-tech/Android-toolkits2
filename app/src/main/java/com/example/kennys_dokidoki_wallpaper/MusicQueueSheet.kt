@@ -41,6 +41,8 @@ internal object MusicQueueSheet {
     private const val COLOR_SECONDARY = 0xFF8E8E93.toInt()
     private const val COLOR_HAIRLINE = 0x1FFFFFFF
     private const val COLOR_GRABBER = 0xFF48484A.toInt()
+    private const val ALL_SONGS_LABEL = "All Songs"
+    private const val LEGACY_LOCAL_SONGS_LABEL = "Local Songs"
 
     fun show(context: Context, onDismiss: () -> Unit = {}) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -211,9 +213,9 @@ internal object MusicQueueSheet {
             showFavoriteListPicker(
                 context = context,
                 displayedLabel = previewLabel ?: MusicPlayerController.state.value.queueLabel
-            ) { chosenTag, tracks ->
+            ) { chosenLabel, tracks ->
                 playListSound(context)
-                previewLabel = "#$chosenTag"
+                previewLabel = chosenLabel
                 previewTracks = tracks.toMutableList()
                 renderCurrentView(MusicPlayerController.state.value)
                 recycler.scrollToPosition(0)
@@ -327,18 +329,17 @@ internal object MusicQueueSheet {
         }
     }
 
-    /** Apple Music 風の Favorite List 切替シート（先頭ジャケット付き・選択時はプレビュー表示のみ） */
+    /** Apple Music 風の Favorite List 切替シート（先頭に全曲リスト・選択時はプレビュー表示のみ） */
     private fun showFavoriteListPicker(
         context: Context,
         displayedLabel: String,
-        onPreviewSelected: (tag: String, tracks: List<MusicTrack>) -> Unit
+        onPreviewSelected: (queueLabel: String, tracks: List<MusicTrack>) -> Unit
     ) {
         MusicLibraryStore.ensureLoaded(context)
         val snap = MusicLibraryStore.snapshot.value
-        val favList = snap.favoriteListTags
+        val entries = buildPickerEntries(snap, displayedLabel)
         val dp = context.resources.displayMetrics.density
         val accent = ContextCompat.getColor(context, R.color.music_accent)
-        val currentLabel = displayedLabel
 
         val pickerDialog = BottomSheetDialog(
             context,
@@ -379,9 +380,9 @@ internal object MusicQueueSheet {
         root.addView(header)
         root.addView(hairline(context, dp, startMarginDp = 0f))
 
-        if (favList.isEmpty()) {
+        if (entries.isEmpty()) {
             root.addView(TextView(context).apply {
-                text = "No Favorite List items yet."
+                text = "No songs or Favorite List items yet."
                 textSize = 15f
                 setTextColor(COLOR_SECONDARY)
                 gravity = Gravity.CENTER
@@ -401,17 +402,14 @@ internal object MusicQueueSheet {
                 )
                 layoutManager = LinearLayoutManager(context)
                 adapter = FavoriteListPickerAdapter(
-                    snapshot = snap,
-                    tags = favList,
-                    currentLabel = currentLabel,
+                    entries = entries,
                     accentColor = accent
-                ) { chosenTag ->
-                    val tracks = snap.tracksWithTag(chosenTag)
-                    if (tracks.isEmpty()) {
-                        Toast.makeText(context, "No songs in $chosenTag", Toast.LENGTH_SHORT).show()
+                ) { entry ->
+                    if (entry.tracks.isEmpty()) {
+                        Toast.makeText(context, "No songs in ${entry.title}", Toast.LENGTH_SHORT).show()
                         return@FavoriteListPickerAdapter
                     }
-                    onPreviewSelected(chosenTag, tracks)
+                    onPreviewSelected(entry.queueLabel, entry.tracks)
                     pickerDialog.dismiss()
                 }
             }
@@ -422,6 +420,44 @@ internal object MusicQueueSheet {
         pickerDialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
         pickerDialog.behavior.skipCollapsed = true
         pickerDialog.show()
+    }
+
+    private fun buildPickerEntries(
+        snap: MusicLibrarySnapshot,
+        displayedLabel: String
+    ): List<PickerEntry> {
+        val entries = ArrayList<PickerEntry>(snap.favoriteListTags.size + 1)
+        val normalized = displayedLabel.removePrefix("#")
+        val allTracks = snap.tracks
+
+        if (allTracks.isNotEmpty() || snap.favoriteListTags.isNotEmpty()) {
+            val allCover = allTracks.firstOrNull { !it.artPath.isNullOrBlank() }?.artPath
+                ?: allTracks.firstOrNull { !it.thumbPath.isNullOrBlank() }?.thumbPath
+            val isAllCurrent = normalized.equals(ALL_SONGS_LABEL, ignoreCase = true) ||
+                normalized.equals(LEGACY_LOCAL_SONGS_LABEL, ignoreCase = true)
+            entries.add(
+                PickerEntry(
+                    title = ALL_SONGS_LABEL,
+                    queueLabel = ALL_SONGS_LABEL,
+                    tracks = allTracks,
+                    coverPath = allCover,
+                    isCurrent = isAllCurrent
+                )
+            )
+        }
+
+        for (tag in snap.favoriteListTags) {
+            entries.add(
+                PickerEntry(
+                    title = tag,
+                    queueLabel = "#$tag",
+                    tracks = snap.tracksWithTag(tag),
+                    coverPath = snap.coverPathForTag(tag),
+                    isCurrent = normalized.equals(tag, ignoreCase = true)
+                )
+            )
+        }
+        return entries
     }
 
     private fun activeSfxLayout(context: Context): MusicWallpaperLayout {
@@ -459,12 +495,18 @@ internal object MusicQueueSheet {
         setBackgroundColor(COLOR_HAIRLINE)
     }
 
+    private data class PickerEntry(
+        val title: String,
+        val queueLabel: String,
+        val tracks: List<MusicTrack>,
+        val coverPath: String?,
+        val isCurrent: Boolean
+    )
+
     private class FavoriteListPickerAdapter(
-        private val snapshot: MusicLibrarySnapshot,
-        private val tags: List<String>,
-        private val currentLabel: String,
+        private val entries: List<PickerEntry>,
         private val accentColor: Int,
-        private val onPick: (String) -> Unit
+        private val onPick: (PickerEntry) -> Unit
     ) : RecyclerView.Adapter<FavoriteListPickerAdapter.Holder>() {
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -550,21 +592,18 @@ internal object MusicQueueSheet {
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
-            val tag = tags[position]
-            val tracks = snapshot.tracksWithTag(tag)
-            val cover = snapshot.coverPathForTag(tag)
-            val isCurrent = currentLabel.removePrefix("#").equals(tag, ignoreCase = true)
+            val entry = entries[position]
 
-            holder.tvName.text = tag
-            holder.tvName.setTextColor(if (isCurrent) accentColor else Color.WHITE)
-            holder.tvCount.text = "${tracks.size} Songs"
-            holder.tvActive.text = if (isCurrent) "✓" else ""
-            holder.divider.visibility = if (position == tags.lastIndex) View.GONE else View.VISIBLE
-            MusicArtworkBinder.bind(holder.ivArt, holder.ivPlaceholder, cover)
-            holder.itemView.setOnClickListener { onPick(tag) }
+            holder.tvName.text = entry.title
+            holder.tvName.setTextColor(if (entry.isCurrent) accentColor else Color.WHITE)
+            holder.tvCount.text = "${entry.tracks.size} Songs"
+            holder.tvActive.text = if (entry.isCurrent) "✓" else ""
+            holder.divider.visibility = if (position == entries.lastIndex) View.GONE else View.VISIBLE
+            MusicArtworkBinder.bind(holder.ivArt, holder.ivPlaceholder, entry.coverPath)
+            holder.itemView.setOnClickListener { onPick(entry) }
         }
 
-        override fun getItemCount(): Int = tags.size
+        override fun getItemCount(): Int = entries.size
 
         class Holder(
             itemView: View,
