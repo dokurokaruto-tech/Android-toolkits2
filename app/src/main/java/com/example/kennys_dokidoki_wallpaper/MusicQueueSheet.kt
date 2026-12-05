@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.SimpleItemAnimator
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.CoroutineScope
@@ -143,6 +144,7 @@ internal object MusicQueueSheet {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
             layoutManager = LinearLayoutManager(context)
+            (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
             clipToPadding = false
             setPadding(0, (4 * dp).toInt(), 0, (12 * dp).toInt())
         }
@@ -181,10 +183,22 @@ internal object MusicQueueSheet {
                 st.queueIndex
             }
 
-            tvListLabel.text = displayLabel.removePrefix("#")
-            tvSubtitle.text = "${displayList.size} Songs · $modeLabel"
-            tvEmpty.visibility = if (displayList.isEmpty()) View.VISIBLE else View.GONE
-            recycler.visibility = if (displayList.isEmpty()) View.GONE else View.VISIBLE
+            val labelText = displayLabel.removePrefix("#")
+            if (tvListLabel.text?.toString() != labelText) {
+                tvListLabel.text = labelText
+            }
+            val subtitleText = "${displayList.size} Songs · $modeLabel"
+            if (tvSubtitle.text?.toString() != subtitleText) {
+                tvSubtitle.text = subtitleText
+            }
+            val emptyVis = if (displayList.isEmpty()) View.VISIBLE else View.GONE
+            if (tvEmpty.visibility != emptyVis) {
+                tvEmpty.visibility = emptyVis
+            }
+            val recyclerVis = if (displayList.isEmpty()) View.GONE else View.VISIBLE
+            if (recycler.visibility != recyclerVis) {
+                recycler.visibility = recyclerVis
+            }
 
             if (!isDragging) {
                 adapter.submit(displayList, activeIdx)
@@ -573,10 +587,26 @@ internal object MusicQueueSheet {
         private var currentIndex: Int = -1
 
         fun submit(queue: List<MusicTrack>, activeIndex: Int) {
-            items.clear()
-            items.addAll(queue)
-            currentIndex = activeIndex
-            notifyDataSetChanged()
+            val plan = MusicQueueUpdatePolicy.planUpdate(items, currentIndex, queue, activeIndex)
+            when (plan.kind) {
+                QueueUpdateKind.NONE -> return
+                QueueUpdateKind.ACTIVE_ONLY -> {
+                    currentIndex = plan.newActiveIndex
+                    if (plan.oldActiveIndex in items.indices) {
+                        notifyItemChanged(plan.oldActiveIndex)
+                    }
+                    if (plan.newActiveIndex in items.indices && plan.newActiveIndex != plan.oldActiveIndex) {
+                        notifyItemChanged(plan.newActiveIndex)
+                    }
+                    return
+                }
+                QueueUpdateKind.FULL -> {
+                    items.clear()
+                    items.addAll(queue)
+                    currentIndex = plan.newActiveIndex
+                    notifyDataSetChanged()
+                }
+            }
         }
 
         fun moveLocal(from: Int, to: Int) {
