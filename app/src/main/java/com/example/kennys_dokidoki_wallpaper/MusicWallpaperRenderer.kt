@@ -24,6 +24,11 @@ sealed class MusicWallpaperHit {
     data class Seek(val fraction: Float) : MusicWallpaperHit()
 }
 
+enum class RenderCacheMode {
+    CACHED,
+    DIRECT
+}
+
 /**
  * 単色背景（ジャケット自動抽出／曲別手動設定）＋自由配置可能なジャケット・操作パネル・
  * 実音声FFT連動ビジュアライザーを描画するライブ壁紙レンダラー。
@@ -193,7 +198,8 @@ internal class MusicWallpaperRenderer {
         state: MusicPlaybackState,
         library: MusicLibrarySnapshot,
         layout: MusicWallpaperLayout = MusicWallpaperLayoutStore.activeLayout.value,
-        visualizerBands: FloatArray = emptyBands
+        visualizerBands: FloatArray = emptyBands,
+        renderMode: RenderCacheMode = RenderCacheMode.CACHED
     ) {
         val cw = canvas.width
         val ch = canvas.height
@@ -205,9 +211,12 @@ internal class MusicWallpaperRenderer {
         val unit = min(w, h)
         val track = state.currentTrack ?: library.tracks.firstOrNull()
 
-        // 1. 静的レイヤーキャッシュ（背景・パレットアイコン・丸角ジャケット・曲名）
-        // 曲やレイアウトが変わった時だけ1回描画し、60fps時は1回のBitmapブリットで完了させる
-        val theme = drawOrReuseStaticLayer(canvas, cw, ch, unit, track, layout)
+        // 1. 静的レイヤー（トランジション中は直接描画、通常時はキャッシュブリット）
+        val theme = if (renderMode == RenderCacheMode.DIRECT) {
+            drawStaticDirect(canvas, w, h, unit, track, layout)
+        } else {
+            drawOrReuseStaticLayer(canvas, cw, ch, unit, track, layout)
+        }
 
         // 2. 実音声FFT連動ビジュアライザー（ONかつ残存バーがある間のみ描画）
         if (layout.showVisualizer && hasVisibleVisualizer(visualizerBands)) {
@@ -216,6 +225,27 @@ internal class MusicWallpaperRenderer {
 
         // 3. 動的コントロール部（シークバー・再生時間・5ボタン）
         drawDynamicControls(canvas, w, h, unit, layout, track, state, theme)
+    }
+
+    private fun drawStaticDirect(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        unit: Float,
+        track: MusicTrack?,
+        layout: MusicWallpaperLayout
+    ): MusicThemeColors {
+        val artSize = w * layout.artScale.coerceIn(0.40f, 0.96f)
+        val artCenterX = w * layout.artCenterX.coerceIn(0.15f, 0.85f)
+        val artLeft = (artCenterX - artSize / 2f).coerceIn(0f, (w - artSize).coerceAtLeast(0f))
+        val artCenterY = h * layout.artCenterY.coerceIn(0.18f, 0.75f)
+        val artTop = artCenterY - artSize / 2f
+        artRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
+
+        val art = resolveArtBitmap(track?.artPath ?: track?.thumbPath)
+        val theme = MusicColorExtractor.resolve(track, art)
+        renderStaticElements(canvas, w, h, unit, track, art, layout, theme)
+        return theme
     }
 
     private fun drawOrReuseStaticLayer(

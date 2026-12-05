@@ -95,6 +95,8 @@ class MyWallpaperService : WallpaperService() {
         private var threeJsDriver: ThreeJsWallpaperDriver? = null
         private val musicRenderer = MusicWallpaperRenderer()
         private var musicStateJob: Job? = null
+        private var lockMorphProgress: Float = 0f
+        private var lockMorphAnimator: ValueAnimator? = null
         private val musicVizBands = FloatArray(MusicAudioVisualizer.BAND_COUNT)
         private var musicVizScheduled = false
         private val musicVizFrameCallback = android.view.Choreographer.FrameCallback {
@@ -206,7 +208,21 @@ class MyWallpaperService : WallpaperService() {
                         powerHandler.post { onManualThreePurge() }
                     }
                     Intent.ACTION_SCREEN_OFF -> {
-                        powerHandler.post { onScreenTurnedOff() }
+                        powerHandler.post {
+                            onScreenTurnedOff()
+                            if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                lockMorphAnimator?.cancel()
+                                lockMorphAnimator = null
+                                lockMorphProgress = 1f
+                            }
+                        }
+                    }
+                    Intent.ACTION_USER_PRESENT -> {
+                        powerHandler.post {
+                            if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                startLockToHomeMorph()
+                            }
+                        }
                     }
                     else -> {}
                 }
@@ -233,6 +249,7 @@ class MyWallpaperService : WallpaperService() {
                 addAction(ThreeJsPowerStore.ACTION_POWER_CHANGED)
                 addAction(ThreeJsPowerStore.ACTION_PURGE_NOW)
                 addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
                 addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             }
             ContextCompat.registerReceiver(applicationContext, tapReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -886,6 +903,14 @@ class MyWallpaperService : WallpaperService() {
                     WallpaperSourceKind.MUSIC -> musicStateJob?.isActive != true
                     WallpaperSourceKind.IMAGES -> currentBitmap == null
                 }
+                if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                    val km = getSystemService(android.app.KeyguardManager::class.java)
+                    if (km?.isKeyguardLocked == true) {
+                        lockMorphAnimator?.cancel()
+                        lockMorphAnimator = null
+                        lockMorphProgress = 1f
+                    }
+                }
                 if (needsReload || missingFrame) {
                     reloadCurrent()
                 } else {
@@ -1003,11 +1028,17 @@ class MyWallpaperService : WallpaperService() {
                 if (activeSourceKind == WallpaperSourceKind.THREE_JS) {
                     drawThreeJsFrame(canvas)
                 } else if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                    val homeLayout = MusicWallpaperLayoutStore.activeLayout.value
+                    val lockLayout = MusicWallpaperLayoutStore.activeLockLayout.value
+                    val effectiveLayout = MusicWallpaperLayout.lerp(homeLayout, lockLayout, lockMorphProgress)
+                    val isMorphing = lockMorphProgress > 0.001f && lockMorphProgress < 0.999f
                     musicRenderer.draw(
-                        canvas,
-                        MusicPlayerController.state.value,
-                        MusicLibraryStore.snapshot.value,
-                        visualizerBands = musicVizBands
+                        canvas = canvas,
+                        state = MusicPlayerController.state.value,
+                        library = MusicLibraryStore.snapshot.value,
+                        layout = effectiveLayout,
+                        visualizerBands = musicVizBands,
+                        renderMode = if (isMorphing) RenderCacheMode.DIRECT else RenderCacheMode.CACHED
                     )
                 } else if (isAnimating && previousBitmap != null && currentBitmap != null) {
                     val progress = animationProgress.coerceIn(0f, 1f)
@@ -1620,6 +1651,13 @@ class MyWallpaperService : WallpaperService() {
                         }
                     }
                     launch {
+                        MusicWallpaperLayoutStore.activeLockLayout.collect {
+                            if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                draw()
+                            }
+                        }
+                    }
+                    launch {
                         MusicAudioVisualizer.active.collect { isActive ->
                             if (isActive &&
                                 engineVisible &&
@@ -1646,7 +1684,33 @@ class MyWallpaperService : WallpaperService() {
             android.view.Choreographer.getInstance().postFrameCallback(musicVizFrameCallback)
         }
 
+        /** ロック解除時にロック画面レイアウト(1f)からホーム画面レイアウト(0f)へ滑らかにモーフィングする */
+        private fun startLockToHomeMorph() {
+            lockMorphAnimator?.cancel()
+            val startVal = lockMorphProgress.coerceIn(0f, 1f)
+            if (startVal <= 0.001f) {
+                lockMorphProgress = 0f
+                if (engineVisible) {
+                    draw()
+                }
+                return
+            }
+            lockMorphAnimator = ValueAnimator.ofFloat(startVal, 0f).apply {
+                duration = 500L
+                interpolator = android.view.animation.PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+                addUpdateListener { anim ->
+                    lockMorphProgress = anim.animatedValue as Float
+                    if (engineVisible && activeSourceKind == WallpaperSourceKind.MUSIC) {
+                        draw()
+                    }
+                }
+                start()
+            }
+        }
+
         private fun stopMusicObserver() {
+            lockMorphAnimator?.cancel()
+            lockMorphAnimator = null
             musicStateJob?.cancel()
             musicStateJob = null
             if (musicVizScheduled) {

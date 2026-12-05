@@ -1,13 +1,17 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
@@ -22,6 +26,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -30,8 +35,9 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.launch
 
 /**
- * ミュージックライブ壁紙の配置・サイズ・ビジュアライザー・プリセットを
- * リアルタイムプレビューしながら自由にデザインできる専用デザイナー画面。
+ * ミュージックライブ壁紙のホーム画面用・ロック画面用の配置・サイズ・ビジュアライザー・
+ * プリセットをリアルタイムプレビューしながらデザインできる専用デザイナー画面。
+ * 各パラメーター横に個別リセットボタンを備え、ロック→ホームのトランジション試聴にも対応。
  */
 class MusicWallpaperDesignerActivity : AppCompatActivity() {
 
@@ -40,11 +46,16 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             Intent(context, MusicWallpaperDesignerActivity::class.java)
     }
 
+    private var activeTarget: WallpaperLayoutTarget = WallpaperLayoutTarget.HOME
     private var presets: List<MusicWallpaperLayout> = emptyList()
     private var draft: MusicWallpaperLayout = MusicWallpaperLayoutStore.activeLayout.value
     private var bindingUi = false
+    private var morphPreviewLayout: MusicWallpaperLayout? = null
+    private var morphAnimator: ValueAnimator? = null
 
     private lateinit var previewView: LivePreviewView
+    private lateinit var btnTabHome: TextView
+    private lateinit var btnTabLock: TextView
     private lateinit var spinnerPreset: Spinner
     private lateinit var switchVisualizer: SwitchMaterial
     private lateinit var btnRequestAudioPerm: MaterialButton
@@ -78,7 +89,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         MusicLibraryStore.ensureLoaded(this)
         MusicWallpaperLayoutStore.ensureLoaded(this)
         presets = MusicWallpaperLayoutStore.getPresets(this)
-        draft = MusicWallpaperLayoutStore.activeLayout.value
+        draft = MusicWallpaperLayoutStore.getActiveLayout(this, activeTarget)
 
         val root = buildUi()
         setContentView(root)
@@ -88,6 +99,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             insets
         }
 
+        updateTargetTabsUi()
         bindPresetSpinner(draft.id)
         syncControlsFromDraft()
         updateAudioPermissionUi()
@@ -95,17 +107,22 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft)
+        morphAnimator?.cancel()
+        MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft, activeTarget)
         super.onPause()
     }
 
     override fun onDestroy() {
+        morphAnimator?.cancel()
         previewView.releaseRenderer()
         super.onDestroy()
     }
 
     private fun buildUi(): View {
         val dp = resources.displayMetrics.density
+        val accent = ContextCompat.getColor(this, R.color.music_accent)
+        val defaults = MusicWallpaperLayout.DEFAULT_VALUES
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#141218"))
@@ -115,28 +132,61 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
+            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
         }
         val tvTitle = TextView(this).apply {
             text = "Wallpaper Designer"
             textSize = 18f
             setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnPreviewMorph = MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+            text = "▶ Transition"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(accent)
+            setOnClickListener { playMorphPreview() }
         }
         val btnClose = MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
             text = "Done"
+            isAllCaps = false
             setOnClickListener { finish() }
         }
         topBar.addView(tvTitle)
+        topBar.addView(btnPreviewMorph)
         topBar.addView(btnClose)
         root.addView(topBar)
 
-        // 上半分: ライブ壁紙リアルタイムプレビュー（スマホ縦長比率）
+        // Home / Lock セグメント切替バー
+        val segmentRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = GradientDrawable().apply {
+                cornerRadius = 12 * dp
+                setColor(0xFF23202B.toInt())
+            }
+            setPadding((3 * dp).toInt(), (3 * dp).toInt(), (3 * dp).toInt(), (3 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = (14 * dp).toInt()
+                marginEnd = (14 * dp).toInt()
+                bottomMargin = (6 * dp).toInt()
+            }
+        }
+        btnTabHome = buildSegmentTab("Home Screen", dp) { switchTarget(WallpaperLayoutTarget.HOME) }
+        btnTabLock = buildSegmentTab("Lock Screen", dp) { switchTarget(WallpaperLayoutTarget.LOCK) }
+        segmentRow.addView(btnTabHome)
+        segmentRow.addView(btnTabLock)
+        root.addView(segmentRow)
+
+        // 上半分: ライブ壁紙リアルタイムプレビュー
         val previewFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                0.46f
+                0.44f
             )
             setBackgroundColor(Color.parseColor("#0B0A0E"))
             setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
@@ -156,12 +206,12 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                0.54f
+                0.56f
             )
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((18 * dp).toInt(), (12 * dp).toInt(), (18 * dp).toInt(), (24 * dp).toInt())
+            setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (24 * dp).toInt())
         }
         scroll.addView(panel)
         root.addView(scroll)
@@ -185,7 +235,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             ).apply { topMargin = (6 * dp).toInt() }
         }
         presetBtns.addView(smallTextBtn("Save") {
-            presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft)
+            presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft, activeTarget)
             Toast.makeText(this, "Saved \"${draft.name}\"", Toast.LENGTH_SHORT).show()
         })
         presetBtns.addView(smallTextBtn("New") { showAddPresetDialog() })
@@ -195,20 +245,21 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
 
         // ビジュアライザー設定
         panel.addView(sectionLabel("Audio Visualizer", dp))
-        switchVisualizer = SwitchMaterial(this).apply {
-            text = "Show Visualizer"
-            setTextColor(Color.WHITE)
-            setOnCheckedChangeListener { _, checked ->
-                if (bindingUi) {
-                    return@setOnCheckedChangeListener
-                }
+        switchVisualizer = addLabeledSwitch(
+            parent = panel,
+            label = "Show Visualizer",
+            dp = dp,
+            onToggle = { checked ->
                 updateDraft(draft.copy(showVisualizer = checked))
-                if (checked && !MusicAudioVisualizer.hasPermission(this@MusicWallpaperDesignerActivity)) {
+                if (checked && !MusicAudioVisualizer.hasPermission(this)) {
                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
+            },
+            onReset = {
+                updateDraft(draft.copy(showVisualizer = defaults.showVisualizer))
+                syncControlsFromDraft()
             }
-        }
-        panel.addView(switchVisualizer)
+        )
 
         btnRequestAudioPerm = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Allow Audio Visualizer Permission"
@@ -218,56 +269,136 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         }
         panel.addView(btnRequestAudioPerm)
 
-        seekVizHeight = addLabeledSlider(panel, "Visualizer Height", 180, dp) { p ->
-            updateDraft(draft.copy(visualizerHeight = 0.4f + p / 100f))
-        }
+        seekVizHeight = addLabeledSlider(
+            parent = panel,
+            label = "Visualizer Height",
+            max = 180,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(visualizerHeight = 0.4f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(visualizerHeight = defaults.visualizerHeight))
+                syncControlsFromDraft()
+            }
+        )
 
         // ジャケット設定
         panel.addView(sectionLabel("Artwork", dp))
-        seekArtScale = addLabeledSlider(panel, "Size", 56, dp) { p ->
-            updateDraft(draft.copy(artScale = 0.40f + p / 100f))
-        }
-        seekArtX = addLabeledSlider(panel, "Position X", 70, dp) { p ->
-            updateDraft(draft.copy(artCenterX = 0.15f + p / 100f))
-        }
-        seekArtY = addLabeledSlider(panel, "Position Y", 57, dp) { p ->
-            updateDraft(draft.copy(artCenterY = 0.18f + p / 100f))
-        }
-        seekCorner = addLabeledSlider(panel, "Corner Radius", 32, dp) { p ->
-            updateDraft(draft.copy(cornerRadiusDp = p.toFloat()))
-        }
+        seekArtScale = addLabeledSlider(
+            parent = panel,
+            label = "Size",
+            max = 56,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(artScale = 0.40f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(artScale = defaults.artScale))
+                syncControlsFromDraft()
+            }
+        )
+        seekArtX = addLabeledSlider(
+            parent = panel,
+            label = "Position X",
+            max = 70,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(artCenterX = 0.15f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(artCenterX = defaults.artCenterX))
+                syncControlsFromDraft()
+            }
+        )
+        seekArtY = addLabeledSlider(
+            parent = panel,
+            label = "Position Y",
+            max = 57,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(artCenterY = 0.18f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(artCenterY = defaults.artCenterY))
+                syncControlsFromDraft()
+            }
+        )
+        seekCorner = addLabeledSlider(
+            parent = panel,
+            label = "Corner Radius",
+            max = 32,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(cornerRadiusDp = p.toFloat())) },
+            onReset = {
+                updateDraft(draft.copy(cornerRadiusDp = defaults.cornerRadiusDp))
+                syncControlsFromDraft()
+            }
+        )
 
         // 操作パネル設定
         panel.addView(sectionLabel("Controls", dp))
-        seekControlsX = addLabeledSlider(panel, "Position X", 60, dp) { p ->
-            updateDraft(draft.copy(controlsCenterX = 0.20f + p / 100f))
-        }
-        seekControlsY = addLabeledSlider(panel, "Position Y", 75, dp) { p ->
-            updateDraft(draft.copy(controlsY = 0.20f + p / 100f))
-        }
-        seekControlsMarginX = addLabeledSlider(panel, "Horizontal Margin", 26, dp) { p ->
-            updateDraft(draft.copy(controlsMarginX = 0.04f + p / 100f))
-        }
+        seekControlsX = addLabeledSlider(
+            parent = panel,
+            label = "Position X",
+            max = 60,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(controlsCenterX = 0.20f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(controlsCenterX = defaults.controlsCenterX))
+                syncControlsFromDraft()
+            }
+        )
+        seekControlsY = addLabeledSlider(
+            parent = panel,
+            label = "Position Y",
+            max = 75,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(controlsY = 0.20f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(controlsY = defaults.controlsY))
+                syncControlsFromDraft()
+            }
+        )
+        seekControlsMarginX = addLabeledSlider(
+            parent = panel,
+            label = "Horizontal Margin",
+            max = 26,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(controlsMarginX = 0.04f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(controlsMarginX = defaults.controlsMarginX))
+                syncControlsFromDraft()
+            }
+        )
 
         // 背景色パレットアイコン設定
         panel.addView(sectionLabel("Background Color Icon", dp))
-        switchPaletteIcon = SwitchMaterial(this).apply {
-            text = "Show Color Icon on Wallpaper"
-            setTextColor(Color.WHITE)
-            setOnCheckedChangeListener { _, checked ->
-                if (!bindingUi) {
-                    updateDraft(draft.copy(showPaletteIcon = checked))
-                }
+        switchPaletteIcon = addLabeledSwitch(
+            parent = panel,
+            label = "Show Color Icon on Wallpaper",
+            dp = dp,
+            onToggle = { checked -> updateDraft(draft.copy(showPaletteIcon = checked)) },
+            onReset = {
+                updateDraft(draft.copy(showPaletteIcon = defaults.showPaletteIcon))
+                syncControlsFromDraft()
             }
-        }
-        panel.addView(switchPaletteIcon)
+        )
 
-        seekPaletteX = addLabeledSlider(panel, "Icon Position X", 80, dp) { p ->
-            updateDraft(draft.copy(paletteX = 0.10f + p / 100f))
-        }
-        seekPaletteY = addLabeledSlider(panel, "Icon Position Y", 89, dp) { p ->
-            updateDraft(draft.copy(paletteY = 0.05f + p / 100f))
-        }
+        seekPaletteX = addLabeledSlider(
+            parent = panel,
+            label = "Icon Position X",
+            max = 80,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(paletteX = 0.10f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(paletteX = defaults.paletteX))
+                syncControlsFromDraft()
+            }
+        )
+        seekPaletteY = addLabeledSlider(
+            parent = panel,
+            label = "Icon Position Y",
+            max = 89,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(paletteY = 0.05f + p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(paletteY = defaults.paletteY))
+                syncControlsFromDraft()
+            }
+        )
 
         val btnBgColor = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Edit Track Background Color"
@@ -290,18 +421,75 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         return root
     }
 
+    private fun switchTarget(target: WallpaperLayoutTarget) {
+        if (activeTarget == target) {
+            return
+        }
+        morphAnimator?.cancel()
+        morphPreviewLayout = null
+        MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft, activeTarget)
+        activeTarget = target
+        presets = MusicWallpaperLayoutStore.getPresets(this)
+        draft = MusicWallpaperLayoutStore.getActiveLayout(this, activeTarget)
+        updateTargetTabsUi()
+        bindPresetSpinner(draft.id)
+        syncControlsFromDraft()
+        previewView.invalidate()
+    }
+
+    private fun updateTargetTabsUi() {
+        val dp = resources.displayMetrics.density
+        val accent = ContextCompat.getColor(this, R.color.music_accent)
+        fun styleTab(tv: TextView, active: Boolean) {
+            tv.setTextColor(if (active) Color.WHITE else Color.parseColor("#9A96A8"))
+            tv.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            tv.background = if (active) {
+                GradientDrawable().apply {
+                    cornerRadius = 9 * dp
+                    setColor(accent)
+                }
+            } else {
+                null
+            }
+        }
+        styleTab(btnTabHome, activeTarget == WallpaperLayoutTarget.HOME)
+        styleTab(btnTabLock, activeTarget == WallpaperLayoutTarget.LOCK)
+    }
+
+    /** ロック画面レイアウト → ホーム画面レイアウトへのトランジションをプレビュー再生する */
+    private fun playMorphPreview() {
+        morphAnimator?.cancel()
+        val lockLayout = MusicWallpaperLayoutStore.activeLockLayout.value
+        val homeLayout = MusicWallpaperLayoutStore.activeLayout.value
+        morphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 550L
+            interpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                morphPreviewLayout = MusicWallpaperLayout.lerp(lockLayout, homeLayout, t)
+                previewView.invalidate()
+                if (t >= 1f) {
+                    morphPreviewLayout = null
+                }
+            }
+            start()
+        }
+    }
+
     private fun observeLivePreview() {
         lifecycleScope.launch {
             launch { MusicPlayerController.state.collect { previewView.invalidate() } }
             launch { MusicLibraryStore.snapshot.collect { previewView.invalidate() } }
             launch { MusicWallpaperLayoutStore.activeLayout.collect { previewView.invalidate() } }
+            launch { MusicWallpaperLayoutStore.activeLockLayout.collect { previewView.invalidate() } }
             launch { MusicAudioVisualizer.active.collect { previewView.invalidate() } }
         }
     }
 
     private fun updateDraft(next: MusicWallpaperLayout) {
+        morphPreviewLayout = null
         draft = next
-        presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, next)
+        presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, next, activeTarget)
         previewView.invalidate()
     }
 
@@ -321,8 +509,13 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                 if (chosen.id == draft.id) {
                     return
                 }
-                draft = MusicWallpaperLayoutStore.selectPreset(this@MusicWallpaperDesignerActivity, chosen.id)
+                draft = MusicWallpaperLayoutStore.selectPreset(
+                    this@MusicWallpaperDesignerActivity,
+                    chosen.id,
+                    activeTarget
+                )
                 syncControlsFromDraft()
+                previewView.invalidate()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -357,7 +550,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             .setTitle("New Layout Preset")
             .setView(input)
             .setPositiveButton("Create") { _, _ ->
-                val created = MusicWallpaperLayoutStore.addPreset(this, input.text.toString(), draft)
+                val created = MusicWallpaperLayoutStore.addPreset(this, input.text.toString(), draft, activeTarget)
                 presets = MusicWallpaperLayoutStore.getPresets(this)
                 draft = created
                 bindPresetSpinner(created.id)
@@ -378,7 +571,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 draft = draft.copy(name = newName)
-                presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft)
+                presets = MusicWallpaperLayoutStore.saveLayoutToPreset(this, draft, activeTarget)
                 bindPresetSpinner(draft.id)
             }
             .setNegativeButton("Cancel", null)
@@ -390,13 +583,22 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             .setTitle("Delete Preset")
             .setMessage("Delete \"${draft.name}\"?")
             .setPositiveButton("Delete") { _, _ ->
-                presets = MusicWallpaperLayoutStore.deletePreset(this, draft.id)
-                draft = MusicWallpaperLayoutStore.activeLayout.value
+                presets = MusicWallpaperLayoutStore.deletePreset(this, draft.id, activeTarget)
+                draft = MusicWallpaperLayoutStore.getActiveLayout(this, activeTarget)
                 bindPresetSpinner(draft.id)
                 syncControlsFromDraft()
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun buildSegmentTab(label: String, dp: Float, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        textSize = 13.5f
+        gravity = Gravity.CENTER
+        setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        setOnClickListener { onClick() }
     }
 
     private fun sectionLabel(title: String, dp: Float): TextView = TextView(this).apply {
@@ -415,19 +617,73 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             setOnClickListener { onClick() }
         }
 
+    private fun resetChipButton(dp: Float, onReset: () -> Unit): TextView = TextView(this).apply {
+        text = "↺"
+        textSize = 15f
+        gravity = Gravity.CENTER
+        setTextColor(Color.parseColor("#B8B4C6"))
+        background = GradientDrawable().apply {
+            cornerRadius = 8 * dp
+            setColor(0xFF262330.toInt())
+        }
+        val w = (32 * dp).toInt()
+        val h = (28 * dp).toInt()
+        layoutParams = LinearLayout.LayoutParams(w, h).apply {
+            marginStart = (8 * dp).toInt()
+        }
+        contentDescription = "Reset to default"
+        setOnClickListener { onReset() }
+    }
+
+    private fun addLabeledSwitch(
+        parent: LinearLayout,
+        label: String,
+        dp: Float,
+        onToggle: (Boolean) -> Unit,
+        onReset: () -> Unit
+    ): SwitchMaterial {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val sw = SwitchMaterial(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnCheckedChangeListener { _, checked ->
+                if (!bindingUi) {
+                    onToggle(checked)
+                }
+            }
+        }
+        row.addView(sw)
+        row.addView(resetChipButton(dp, onReset))
+        parent.addView(row)
+        return sw
+    }
+
     private fun addLabeledSlider(
         parent: LinearLayout,
         label: String,
         max: Int,
         dp: Float,
-        onChange: (Int) -> Unit
+        onChange: (Int) -> Unit,
+        onReset: () -> Unit
     ): SeekBar {
-        parent.addView(TextView(this).apply {
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (8 * dp).toInt(), 0, (2 * dp).toInt())
+        }
+        headerRow.addView(TextView(this).apply {
             text = label
             textSize = 12f
             setTextColor(Color.parseColor("#CAC4D0"))
-            setPadding(0, (6 * dp).toInt(), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        headerRow.addView(resetChipButton(dp, onReset))
+        parent.addView(headerRow)
+
         val sb = SeekBar(this).apply {
             this.max = max
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -459,7 +715,8 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val keepGoing = if (draft.showVisualizer) {
+            val active = morphPreviewLayout ?: draft
+            val keepGoing = if (active.showVisualizer) {
                 MusicAudioVisualizer.sampleInto(previewBands)
             } else {
                 false
@@ -468,8 +725,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                 canvas = canvas,
                 state = MusicPlayerController.state.value,
                 library = MusicLibraryStore.snapshot.value,
-                layout = draft,
-                visualizerBands = previewBands
+                layout = active,
+                visualizerBands = previewBands,
+                renderMode = if (morphPreviewLayout != null) RenderCacheMode.DIRECT else RenderCacheMode.CACHED
             )
             if (keepGoing) {
                 postInvalidateOnAnimation()
