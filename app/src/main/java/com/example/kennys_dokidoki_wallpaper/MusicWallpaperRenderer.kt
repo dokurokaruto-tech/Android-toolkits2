@@ -424,6 +424,7 @@ internal class MusicWallpaperRenderer {
         staticCacheBitmap = null
         staticCacheKey = null
         staticCacheTheme = null
+        fluidBgRenderer.release()
     }
 
     private fun drawPaletteButton(
