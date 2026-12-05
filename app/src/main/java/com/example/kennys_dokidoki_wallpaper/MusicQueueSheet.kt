@@ -3,6 +3,7 @@ package com.example.kennys_dokidoki_wallpaper
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -10,10 +11,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -28,107 +29,104 @@ import kotlinx.coroutines.launch
 
 /**
  * Apple Music 風の「Playing Next」再生リストボトムシート。
- * ジャケット付きで再生キューを表示し、右端のハンバーガーアイコンのドラッグ操作で
- * 曲順を視覚的に並び替えられる。シャッフル切替にもリアルタイム追従する。
+ * 右端の大きめなリスト切替ピルからすべての Favorite List（先頭ジャケット付き）へ
+ * 切り替えられ、右端のハンバーガーアイコンのドラッグで曲順を並び替えられる。
  */
 internal object MusicQueueSheet {
+
+    private const val COLOR_SHEET_BG = 0xFF1C1C1E.toInt()
+    private const val COLOR_PILL_BG = 0xFF2C2C2E.toInt()
+    private const val COLOR_DRAG_BG = 0xFF2C2C2E.toInt()
+    private const val COLOR_SECONDARY = 0xFF8E8E93.toInt()
+    private const val COLOR_HAIRLINE = 0x1FFFFFFF
+    private const val COLOR_GRABBER = 0xFF48484A.toInt()
 
     fun show(context: Context, onDismiss: () -> Unit = {}) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val dp = context.resources.displayMetrics.density
-        val dialog = BottomSheetDialog(context, com.google.android.material.R.style.Theme_Material3_Dark_BottomSheetDialog)
+        val accent = ContextCompat.getColor(context, R.color.music_accent)
+        val dialog = BottomSheetDialog(
+            context,
+            com.google.android.material.R.style.Theme_Material3_Dark_BottomSheetDialog
+        )
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(0xFF16151C.toInt())
-                cornerRadii = floatArrayOf(22 * dp, 22 * dp, 22 * dp, 22 * dp, 0f, 0f, 0f, 0f)
+                setColor(COLOR_SHEET_BG)
+                cornerRadii = floatArrayOf(24 * dp, 24 * dp, 24 * dp, 24 * dp, 0f, 0f, 0f, 0f)
             }
             setPadding(0, (10 * dp).toInt(), 0, (16 * dp).toInt())
         }
 
-        // 上部ドラッグバー
-        val handle = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams((40 * dp).toInt(), (4 * dp).toInt()).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (12 * dp).toInt()
-            }
-            background = GradientDrawable().apply {
-                cornerRadius = 2 * dp
-                setColor(0x55FFFFFF)
-            }
-        }
-        root.addView(handle)
+        // Apple 風グラバー
+        root.addView(buildGrabber(context, dp))
 
-        // ヘッダー (Playing Next + 現在リスト枠 + 再生モードボタン)
+        // ヘッダー: 左=Playing Next + 曲数/モード、右端=大きめなリスト切替ボタン
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((20 * dp).toInt(), 0, (12 * dp).toInt(), (10 * dp).toInt())
+            setPadding((20 * dp).toInt(), (4 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
         }
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val titleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (12 * dp).toInt()
+            }
         }
         val tvTitle = TextView(context).apply {
             text = "Playing Next"
-            textSize = 19f
+            textSize = 22f
             setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            letterSpacing = -0.02f
         }
-        val tvListChip = TextView(context).apply {
-            textSize = 12.5f
-            setTextColor(Color.WHITE)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            background = GradientDrawable().apply {
-                cornerRadius = 14 * dp
-                setColor(0xFF282534.toInt())
-                setStroke((1 * dp).toInt(), 0x44FFFFFF)
-            }
-            setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = (10 * dp).toInt()
-                marginEnd = (6 * dp).toInt()
-            }
-            setOnClickListener { showFavoriteListPicker(context) }
-        }
-        titleRow.addView(tvTitle)
-        titleRow.addView(tvListChip)
-
         val tvSubtitle = TextView(context).apply {
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#9A96A8"))
+            textSize = 13f
+            setTextColor(COLOR_SECONDARY)
+            setPadding(0, (2 * dp).toInt(), 0, 0)
+            setOnClickListener { MusicPlayerController.cyclePlayMode() }
         }
-        titleCol.addView(titleRow)
+        titleCol.addView(tvTitle)
         titleCol.addView(tvSubtitle)
         header.addView(titleCol)
 
-        val btnMode = ImageButton(context).apply {
-            val s = (42 * dp).toInt()
-            layoutParams = LinearLayout.LayoutParams(s, s)
-            setBackgroundColor(Color.TRANSPARENT)
-            contentDescription = "Playback mode"
-            setOnClickListener { MusicPlayerController.cyclePlayMode() }
+        // 右端の大きめなリスト切替ボタン（Apple Music 風カプセル）
+        val listButton = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = (44 * dp).toInt()
+            background = GradientDrawable().apply {
+                cornerRadius = 22 * dp
+                setColor(COLOR_PILL_BG)
+                setStroke((1 * dp).toInt(), 0x26FFFFFF)
+            }
+            setPadding((16 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showFavoriteListPicker(context) }
         }
-        header.addView(btnMode)
+        val tvListLabel = TextView(context).apply {
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = (168 * dp).toInt()
+        }
+        val tvChevron = TextView(context).apply {
+            text = " ▾"
+            textSize = 16f
+            setTextColor(accent)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        listButton.addView(tvListLabel)
+        listButton.addView(tvChevron)
+        header.addView(listButton)
         root.addView(header)
 
-        // 区切り線
-        root.addView(View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (1 * dp).toInt().coerceAtLeast(1)
-            )
-            setBackgroundColor(0x22FFFFFF)
-        })
+        // ヘアライン区切り線
+        root.addView(hairline(context, dp, startMarginDp = 0f))
 
         val maxSheetHeight = (context.resources.displayMetrics.heightPixels * 0.62f).toInt()
         val recycler = object : RecyclerView(context) {
@@ -143,16 +141,16 @@ internal object MusicQueueSheet {
             )
             layoutManager = LinearLayoutManager(context)
             clipToPadding = false
-            setPadding(0, (6 * dp).toInt(), 0, (12 * dp).toInt())
+            setPadding(0, (4 * dp).toInt(), 0, (12 * dp).toInt())
         }
         root.addView(recycler)
 
         val tvEmpty = TextView(context).apply {
             text = "Queue is empty"
-            textSize = 14f
-            setTextColor(Color.parseColor("#9A96A8"))
+            textSize = 15f
+            setTextColor(COLOR_SECONDARY)
             gravity = Gravity.CENTER
-            setPadding(0, (48 * dp).toInt(), 0, (48 * dp).toInt())
+            setPadding(0, (44 * dp).toInt(), 0, (44 * dp).toInt())
             visibility = View.GONE
         }
         root.addView(tvEmpty)
@@ -160,6 +158,7 @@ internal object MusicQueueSheet {
         var isDragging = false
         lateinit var touchHelper: ItemTouchHelper
         val adapter = QueueAdapter(
+            accentColor = accent,
             onItemClick = { pos -> MusicPlayerController.playAtQueueIndex(context, pos) },
             onStartDrag = { holder -> touchHelper.startDrag(holder) }
         )
@@ -193,7 +192,7 @@ internal object MusicQueueSheet {
                 if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
                     isDragging = true
                     viewHolder?.itemView?.apply {
-                        setBackgroundColor(0xFF282534.toInt())
+                        setBackgroundColor(COLOR_DRAG_BG)
                         elevation = 8 * dp
                     }
                 }
@@ -219,16 +218,8 @@ internal object MusicQueueSheet {
                     PlaybackMode.REPEAT_ONE -> "Repeat One"
                     PlaybackMode.SHUFFLE -> "Shuffle"
                 }
-                tvListChip.text = "${st.queueLabel} ▾"
-                tvSubtitle.text = "${st.queue.size} songs · $modeLabel"
-
-                val accent = ContextCompat.getColor(context, R.color.music_accent)
-                when (st.playbackMode) {
-                    PlaybackMode.REPEAT_ALL -> btnMode.setImageResource(R.drawable.ic_music_repeat)
-                    PlaybackMode.REPEAT_ONE -> btnMode.setImageResource(R.drawable.ic_music_repeat_one)
-                    PlaybackMode.SHUFFLE -> btnMode.setImageResource(R.drawable.ic_music_shuffle)
-                }
-                btnMode.setColorFilter(accent)
+                tvListLabel.text = st.queueLabel.removePrefix("#")
+                tvSubtitle.text = "${st.queue.size} Songs · $modeLabel"
 
                 tvEmpty.visibility = if (st.queue.isEmpty()) View.VISIBLE else View.GONE
                 recycler.visibility = if (st.queue.isEmpty()) View.GONE else View.VISIBLE
@@ -257,7 +248,7 @@ internal object MusicQueueSheet {
         }
     }
 
-    /** 存在するすべての Favorite List を先頭ジャケット付きで一覧表示し、タップで現在の再生リストを置き換える */
+    /** Apple Music 風の Favorite List 切替シート（先頭ジャケット付き） */
     private fun showFavoriteListPicker(context: Context) {
         MusicLibraryStore.ensureLoaded(context)
         val snap = MusicLibraryStore.snapshot.value
@@ -273,49 +264,48 @@ internal object MusicQueueSheet {
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(0xFF1A1922.toInt())
-                cornerRadii = floatArrayOf(22 * dp, 22 * dp, 22 * dp, 22 * dp, 0f, 0f, 0f, 0f)
+                setColor(COLOR_SHEET_BG)
+                cornerRadii = floatArrayOf(24 * dp, 24 * dp, 24 * dp, 24 * dp, 0f, 0f, 0f, 0f)
             }
             setPadding(0, (10 * dp).toInt(), 0, (18 * dp).toInt())
         }
 
-        root.addView(View(context).apply {
-            layoutParams = LinearLayout.LayoutParams((40 * dp).toInt(), (4 * dp).toInt()).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (12 * dp).toInt()
-            }
-            background = GradientDrawable().apply {
-                cornerRadius = 2 * dp
-                setColor(0x55FFFFFF)
-            }
-        })
+        root.addView(buildGrabber(context, dp))
 
-        root.addView(TextView(context).apply {
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((20 * dp).toInt(), (4 * dp).toInt(), (18 * dp).toInt(), (14 * dp).toInt())
+        }
+        header.addView(TextView(context).apply {
             text = "Favorite List"
-            textSize = 18f
+            textSize = 22f
             setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding((20 * dp).toInt(), 0, (20 * dp).toInt(), (10 * dp).toInt())
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            letterSpacing = -0.02f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-
-        root.addView(View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (1 * dp).toInt().coerceAtLeast(1)
-            )
-            setBackgroundColor(0x22FFFFFF)
+        header.addView(TextView(context).apply {
+            text = "Close"
+            textSize = 16f
+            setTextColor(accent)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt())
+            setOnClickListener { pickerDialog.dismiss() }
         })
+        root.addView(header)
+        root.addView(hairline(context, dp, startMarginDp = 0f))
 
         if (favList.isEmpty()) {
             root.addView(TextView(context).apply {
-                text = "No Favorite List tags yet."
-                textSize = 14f
-                setTextColor(Color.parseColor("#9A96A8"))
+                text = "No Favorite List items yet."
+                textSize = 15f
+                setTextColor(COLOR_SECONDARY)
                 gravity = Gravity.CENTER
-                setPadding((20 * dp).toInt(), (32 * dp).toInt(), (20 * dp).toInt(), (32 * dp).toInt())
+                setPadding((20 * dp).toInt(), (36 * dp).toInt(), (20 * dp).toInt(), (36 * dp).toInt())
             })
         } else {
-            val maxPickerHeight = (context.resources.displayMetrics.heightPixels * 0.55f).toInt()
+            val maxPickerHeight = (context.resources.displayMetrics.heightPixels * 0.56f).toInt()
             val listRecycler = object : RecyclerView(context) {
                 override fun onMeasure(widthSpec: Int, heightSpec: Int) {
                     val capped = MeasureSpec.makeMeasureSpec(maxPickerHeight, MeasureSpec.AT_MOST)
@@ -335,11 +325,7 @@ internal object MusicQueueSheet {
                 ) { chosenTag ->
                     val tracks = snap.tracksWithTag(chosenTag)
                     if (tracks.isEmpty()) {
-                        android.widget.Toast.makeText(
-                            context,
-                            "No songs in #$chosenTag",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                        Toast.makeText(context, "No songs in $chosenTag", Toast.LENGTH_SHORT).show()
                         return@FavoriteListPickerAdapter
                     }
                     MusicPlayerController.switchQueuePreservingMode(
@@ -359,6 +345,27 @@ internal object MusicQueueSheet {
         pickerDialog.show()
     }
 
+    private fun buildGrabber(context: Context, dp: Float): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams((36 * dp).toInt(), (5 * dp).toInt()).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = (10 * dp).toInt()
+        }
+        background = GradientDrawable().apply {
+            cornerRadius = 2.5f * dp
+            setColor(COLOR_GRABBER)
+        }
+    }
+
+    private fun hairline(context: Context, dp: Float, startMarginDp: Float): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            (0.6f * dp).toInt().coerceAtLeast(1)
+        ).apply {
+            marginStart = (startMarginDp * dp).toInt()
+        }
+        setBackgroundColor(COLOR_HAIRLINE)
+    }
+
     private class FavoriteListPickerAdapter(
         private val snapshot: MusicLibrarySnapshot,
         private val tags: List<String>,
@@ -370,29 +377,38 @@ internal object MusicQueueSheet {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val ctx = parent.context
             val dp = ctx.resources.displayMetrics.density
-            val row = LinearLayout(ctx).apply {
+
+            val wrapper = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
+            }
+            val row = LinearLayout(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (10 * dp).toInt())
+                setPadding((20 * dp).toInt(), (10 * dp).toInt(), (20 * dp).toInt(), (10 * dp).toInt())
             }
             val artBox = FrameLayout(ctx).apply {
-                val s = (48 * dp).toInt()
+                val s = (56 * dp).toInt()
                 layoutParams = LinearLayout.LayoutParams(s, s)
                 background = GradientDrawable().apply {
-                    cornerRadius = 8 * dp
-                    setColor(0xFF282534.toInt())
+                    cornerRadius = 10 * dp
+                    setColor(COLOR_PILL_BG)
+                    setStroke((0.6f * dp).toInt().coerceAtLeast(1), COLOR_HAIRLINE)
                 }
                 clipToOutline = true
             }
             val ivPlaceholder = ImageView(ctx).apply {
-                val s = (22 * dp).toInt()
+                val s = (24 * dp).toInt()
                 layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
                 setImageResource(R.drawable.ic_home_music)
-                setColorFilter(Color.parseColor("#8E8A9B"))
+                setColorFilter(COLOR_SECONDARY)
             }
             val ivArt = ImageView(ctx).apply {
                 layoutParams = FrameLayout.LayoutParams(
@@ -409,40 +425,48 @@ internal object MusicQueueSheet {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginStart = (14 * dp).toInt()
-                    marginEnd = (8 * dp).toInt()
+                    marginEnd = (10 * dp).toInt()
                 }
             }
             val tvName = TextView(ctx).apply {
-                textSize = 15.5f
+                textSize = 17f
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             val tvCount = TextView(ctx).apply {
-                textSize = 12.5f
-                setTextColor(Color.parseColor("#9A96A8"))
+                textSize = 13.5f
+                setTextColor(COLOR_SECONDARY)
+                setPadding(0, (2 * dp).toInt(), 0, 0)
             }
             textCol.addView(tvName)
             textCol.addView(tvCount)
             row.addView(textCol)
 
             val tvActive = TextView(ctx).apply {
-                textSize = 16f
+                textSize = 18f
                 setTextColor(accentColor)
+                setTypeface(typeface, Typeface.BOLD)
             }
             row.addView(tvActive)
-            return Holder(row, ivArt, ivPlaceholder, tvName, tvCount, tvActive)
+            wrapper.addView(row)
+
+            val divider = hairline(ctx, dp, startMarginDp = 90f)
+            wrapper.addView(divider)
+            return Holder(wrapper, ivArt, ivPlaceholder, tvName, tvCount, tvActive, divider)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val tag = tags[position]
             val tracks = snapshot.tracksWithTag(tag)
             val cover = snapshot.coverPathForTag(tag)
-            val isCurrent = currentLabel.equals("#$tag", ignoreCase = true)
+            val isCurrent = currentLabel.removePrefix("#").equals(tag, ignoreCase = true)
 
-            holder.tvName.text = "#$tag"
+            holder.tvName.text = tag
             holder.tvName.setTextColor(if (isCurrent) accentColor else Color.WHITE)
-            holder.tvCount.text = "${tracks.size} songs"
+            holder.tvCount.text = "${tracks.size} Songs"
             holder.tvActive.text = if (isCurrent) "✓" else ""
+            holder.divider.visibility = if (position == tags.lastIndex) View.GONE else View.VISIBLE
             MusicArtworkBinder.bind(holder.ivArt, holder.ivPlaceholder, cover)
             holder.itemView.setOnClickListener { onPick(tag) }
         }
@@ -455,11 +479,13 @@ internal object MusicQueueSheet {
             val ivPlaceholder: View,
             val tvName: TextView,
             val tvCount: TextView,
-            val tvActive: TextView
+            val tvActive: TextView,
+            val divider: View
         ) : RecyclerView.ViewHolder(itemView)
     }
 
     private class QueueAdapter(
+        private val accentColor: Int,
         private val onItemClick: (Int) -> Unit,
         private val onStartDrag: (RecyclerView.ViewHolder) -> Unit
     ) : RecyclerView.Adapter<QueueAdapter.Holder>() {
@@ -493,22 +519,30 @@ internal object MusicQueueSheet {
             val ctx = parent.context
             val dp = ctx.resources.displayMetrics.density
 
-            val row = LinearLayout(ctx).apply {
+            val wrapper = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
+            }
+            val row = LinearLayout(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding((18 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+                setPadding((20 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
             }
 
             val artBox = FrameLayout(ctx).apply {
-                val s = (46 * dp).toInt()
+                val s = (48 * dp).toInt()
                 layoutParams = LinearLayout.LayoutParams(s, s)
                 background = GradientDrawable().apply {
-                    cornerRadius = 7 * dp
-                    setColor(0xFF262430.toInt())
+                    cornerRadius = 8 * dp
+                    setColor(COLOR_PILL_BG)
+                    setStroke((0.6f * dp).toInt().coerceAtLeast(1), COLOR_HAIRLINE)
                 }
                 clipToOutline = true
             }
@@ -516,7 +550,7 @@ internal object MusicQueueSheet {
                 val s = (22 * dp).toInt()
                 layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
                 setImageResource(R.drawable.ic_home_music)
-                setColorFilter(Color.parseColor("#8E8A9B"))
+                setColorFilter(COLOR_SECONDARY)
             }
             val ivArt = ImageView(ctx).apply {
                 layoutParams = FrameLayout.LayoutParams(
@@ -532,20 +566,22 @@ internal object MusicQueueSheet {
             val textCol = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = (12 * dp).toInt()
+                    marginStart = (14 * dp).toInt()
                     marginEnd = (8 * dp).toInt()
                 }
             }
             val tvTitle = TextView(ctx).apply {
-                textSize = 14.5f
+                textSize = 15.5f
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             val tvArtist = TextView(ctx).apply {
-                textSize = 12f
+                textSize = 13f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                setTextColor(Color.parseColor("#9A96A8"))
+                setTextColor(COLOR_SECONDARY)
+                setPadding(0, (1 * dp).toInt(), 0, 0)
             }
             textCol.addView(tvTitle)
             textCol.addView(tvArtist)
@@ -556,25 +592,27 @@ internal object MusicQueueSheet {
                 layoutParams = LinearLayout.LayoutParams(s, s)
                 setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
                 setImageResource(R.drawable.ic_music_drag_handle)
-                setColorFilter(Color.parseColor("#8E8A9B"))
+                setColorFilter(0xFF636366.toInt())
                 contentDescription = "Reorder"
             }
             row.addView(ivHandle)
+            wrapper.addView(row)
 
-            return Holder(row, ivArt, ivPlaceholder, tvTitle, tvArtist, ivHandle)
+            val divider = hairline(ctx, dp, startMarginDp = 82f)
+            wrapper.addView(divider)
+
+            return Holder(wrapper, ivArt, ivPlaceholder, tvTitle, tvArtist, ivHandle, divider)
         }
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val track = items[position]
-            val ctx = holder.itemView.context
             val isPlaying = position == currentIndex
 
             holder.tvTitle.text = track.title
-            holder.tvTitle.setTextColor(
-                if (isPlaying) ContextCompat.getColor(ctx, R.color.music_accent) else Color.WHITE
-            )
+            holder.tvTitle.setTextColor(if (isPlaying) accentColor else Color.WHITE)
             holder.tvArtist.text = track.artist
+            holder.divider.visibility = if (position == items.lastIndex) View.GONE else View.VISIBLE
             MusicArtworkBinder.bind(holder.ivArt, holder.ivPlaceholder, track.thumbPath, track.artPath)
 
             holder.itemView.setOnClickListener {
@@ -599,7 +637,8 @@ internal object MusicQueueSheet {
             val ivPlaceholder: View,
             val tvTitle: TextView,
             val tvArtist: TextView,
-            val ivHandle: ImageView
+            val ivHandle: ImageView,
+            val divider: View
         ) : RecyclerView.ViewHolder(itemView)
     }
 }
