@@ -32,4 +32,6 @@
     <string name="tag_ai_generate">置き換える</string>
     <string name="chat_send_message">メッセージを送信</string>
     <string name="chat_stop_generation">返信を停止</string>
+    <string name="music_lock_accessibility_label">Music Wallpaper Lock Controls</string>
+    <string name="music_lock_accessibility_desc">Enables invisible tap controls directly on the lock screen music wallpaper without hiding the clock or notifications.</string>
 </resources>

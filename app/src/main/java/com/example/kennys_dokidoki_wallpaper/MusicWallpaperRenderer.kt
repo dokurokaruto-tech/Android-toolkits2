@@ -100,6 +100,33 @@ internal class MusicWallpaperRenderer {
             }
         }
 
+        /** 下部操作パネル（シークバー＋5ボタン）の正確な外接矩形を返す（ロック画面の透明タッチ帯用） */
+        fun controlsStripBounds(
+            w: Float,
+            h: Float,
+            layout: MusicWallpaperLayout = MusicWallpaperLayoutStore.activeLayout.value
+        ): RectF {
+            val unit = min(w, h)
+            val safeMargin = w * layout.controlsMarginX.coerceIn(0.04f, 0.30f)
+            val panelWidth = (w - safeMargin * 2f).coerceAtLeast(unit * 0.38f)
+            val panelCenterX = (w * layout.controlsCenterX.coerceIn(0.20f, 0.80f))
+                .coerceIn(panelWidth / 2f, (w - panelWidth / 2f).coerceAtLeast(panelWidth / 2f))
+            val panelLeft = panelCenterX - panelWidth / 2f
+            val panelRight = panelCenterX + panelWidth / 2f
+
+            val controlsY = h * layout.controlsY.coerceIn(0.20f, 0.95f)
+            val seekY = controlsY - unit * 0.095f
+            val btnSize = unit * 0.090f
+            val half = btnSize / 2f
+            val slop = btnSize * HIT_SLOP_RATIO
+
+            val top = (seekY - unit * 0.045f).coerceAtLeast(0f)
+            val bottom = (controlsY + half * 1.25f + slop).coerceAtMost(h)
+            val left = (panelLeft - slop).coerceAtLeast(0f)
+            val right = (panelRight + slop).coerceAtMost(w)
+            return RectF(left, top, right, bottom)
+        }
+
         private fun rectContainsWithSlop(rect: RectF, x: Float, y: Float): Boolean {
             if (rect.isEmpty) {
                 return false

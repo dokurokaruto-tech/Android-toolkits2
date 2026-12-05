@@ -147,6 +147,30 @@ class MusicActivity : AppCompatActivity() {
         observeFlows()
 
         bottomNav.selectedItemId = R.id.music_nav_library
+        promptLockAccessibilityIfNeeded()
+    }
+
+    private fun promptLockAccessibilityIfNeeded() {
+        if (MusicLockOverlayService.isEnabled(this)) {
+            return
+        }
+        val prefs = getSharedPreferences("music_ui_prefs", MODE_PRIVATE)
+        if (prefs.getBoolean("hide_lock_accessibility_prompt", false)) {
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Lock Screen Controls")
+            .setMessage(
+                "Enable \"Music Wallpaper Lock Controls\" in Accessibility Settings to tap the music wallpaper buttons directly on the lock screen while keeping your clock and notifications."
+            )
+            .setPositiveButton("Open Settings") { _, _ ->
+                MusicLockOverlayService.openAccessibilitySettings(this)
+            }
+            .setNeutralButton("Later", null)
+            .setNegativeButton("Don't Ask Again") { _, _ ->
+                prefs.edit().putBoolean("hide_lock_accessibility_prompt", true).apply()
+            }
+            .show()
     }
 
     private fun setupInsets() {
@@ -611,13 +635,16 @@ class MusicActivity : AppCompatActivity() {
 
     private fun showAddMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
+        val lockStatus = if (MusicLockOverlayService.isEnabled(this)) "ON" else "OFF"
         popup.menu.add(0, 5, 0, "Wallpaper Designer")
-        popup.menu.add(0, 2, 1, "Sync Google Drive")
-        popup.menu.add(0, 3, 2, "Add Local Audio")
-        popup.menu.add(0, 4, 3, "Drive Sync Settings (GAS)")
+        popup.menu.add(0, 6, 1, "Lock Screen Controls ($lockStatus)")
+        popup.menu.add(0, 2, 2, "Sync Google Drive")
+        popup.menu.add(0, 3, 3, "Add Local Audio")
+        popup.menu.add(0, 4, 4, "Drive Sync Settings (GAS)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
+                6 -> MusicLockOverlayService.openAccessibilitySettings(this)
                 2 -> openDriveDialog(null)
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))
                 4 -> MusicTrackEditDialog.showDriveConfigDialog(this)
