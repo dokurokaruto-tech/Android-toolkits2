@@ -303,7 +303,7 @@ class MusicActivity : AppCompatActivity() {
         tvTagsCount.text = snap.allTagsWithCount().size.toString()
 
         favoriteTagAdapter.submit(snap)
-        libraryFavoriteEmpty.visibility = if (snap.favoriteTags.isEmpty()) View.VISIBLE else View.GONE
+        libraryFavoriteEmpty.visibility = if (snap.favoriteListTags.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun renderHome(snap: MusicLibrarySnapshot) {
@@ -520,14 +520,18 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun showTagMenu(tag: String, anchor: View) {
-        val isFav = MusicLibraryStore.snapshot.value.isFavoriteTag(tag)
+        val snap = MusicLibraryStore.snapshot.value
+        val inList = snap.isInFavoriteList(tag)
+        val isStarred = snap.isFavoriteTag(tag)
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Assign Songs")
-        popup.menu.add(0, 2, 1, if (isFav) "Remove from Favorite List" else "Add to Favorite List")
+        popup.menu.add(0, 2, 1, if (inList) "Remove from Favorite List" else "Add to Favorite List")
+        popup.menu.add(0, 3, 2, if (isStarred) "Remove ★ Favorite Tag" else "Mark as ★ Favorite Tag")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> MusicSongPickerSheet.showForTag(this, tag)
-                2 -> MusicLibraryStore.toggleFavoriteTag(this, tag)
+                2 -> MusicLibraryStore.toggleFavoriteListTag(this, tag)
+                3 -> MusicLibraryStore.toggleFavoriteTag(this, tag)
             }
             true
         }

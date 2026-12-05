@@ -20,7 +20,7 @@ internal class MusicFavoriteTagGridAdapter(
 
     fun submit(newSnapshot: MusicLibrarySnapshot) {
         snapshot = newSnapshot
-        tags = newSnapshot.favoriteTags
+        tags = newSnapshot.favoriteListTags
         notifyDataSetChanged()
     }
 

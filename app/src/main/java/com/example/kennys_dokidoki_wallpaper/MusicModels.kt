@@ -152,6 +152,7 @@ data class MusicLibrarySnapshot(
     val playlists: List<MusicPlaylist> = emptyList(),
     val driveFolders: List<DriveFolderSource> = emptyList(),
     val favoriteTags: List<String> = emptyList(),
+    val favoriteListTags: List<String> = emptyList(),
     val tagPool: List<String> = emptyList()
 ) {
     fun favoriteTracks(): List<MusicTrack> = tracks.filter { it.isFavorite }
@@ -164,6 +165,14 @@ data class MusicLibrarySnapshot(
             return false
         }
         return favoriteTags.any { it.equals(clean, ignoreCase = true) }
+    }
+
+    fun isInFavoriteList(tag: String): Boolean {
+        val clean = tag.trim()
+        if (clean.isEmpty()) {
+            return false
+        }
+        return favoriteListTags.any { it.equals(clean, ignoreCase = true) }
     }
 
     fun coverPathForTag(tag: String): String? {

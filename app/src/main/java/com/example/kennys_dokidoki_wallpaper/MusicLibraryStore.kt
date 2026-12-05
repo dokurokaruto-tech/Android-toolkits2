@@ -239,6 +239,43 @@ object MusicLibraryStore {
         return nowFavorite
     }
 
+    /** Library の「Favorite List」へ登録するタグ一覧を独立して保存する（お気に入り星とは連動しない） */
+    fun setFavoriteListTags(context: Context, tags: List<String>) {
+        val cleaned = tags.map { it.trim().removePrefix("#").trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        update(context) { current ->
+            val nextPool = (current.tagPool + cleaned).distinctBy { it.lowercase() }
+            current.copy(favoriteListTags = cleaned, tagPool = nextPool)
+        }
+    }
+
+    /** Library の「Favorite List」に対してタグを追加・削除する（お気に入り星は変更しない） */
+    fun toggleFavoriteListTag(context: Context, tag: String): Boolean {
+        val clean = tag.trim().removePrefix("#").trim()
+        if (clean.isEmpty()) {
+            return false
+        }
+        var nowInList = false
+        update(context) { current ->
+            val exists = current.favoriteListTags.any { it.equals(clean, ignoreCase = true) }
+            val nextList = if (exists) {
+                nowInList = false
+                current.favoriteListTags.filterNot { it.equals(clean, ignoreCase = true) }
+            } else {
+                nowInList = true
+                current.favoriteListTags + clean
+            }
+            val nextPool = if (current.tagPool.none { it.equals(clean, ignoreCase = true) }) {
+                current.tagPool + clean
+            } else {
+                current.tagPool
+            }
+            current.copy(favoriteListTags = nextList, tagPool = nextPool)
+        }
+        return nowInList
+    }
+
     fun setFavoriteTags(context: Context, tags: List<String>) {
         val cleaned = tags.map { it.trim().removePrefix("#").trim() }
             .filter { it.isNotEmpty() }
@@ -539,6 +576,7 @@ object MusicLibraryStore {
             }
         })
         root.put("favoriteTags", JSONArray(snapshot.favoriteTags))
+        root.put("favoriteListTags", JSONArray(snapshot.favoriteListTags))
         root.put("tagPool", JSONArray(snapshot.tagPool))
         return root.toString()
     }
@@ -643,6 +681,16 @@ object MusicLibraryStore {
                     }
                 }
             }
+            val favListTags = mutableListOf<String>()
+            val favListArr = root.optJSONArray("favoriteListTags")
+            if (favListArr != null) {
+                for (i in 0 until favListArr.length()) {
+                    val t = favListArr.optString(i).trim()
+                    if (t.isNotEmpty()) {
+                        favListTags.add(t)
+                    }
+                }
+            }
             val poolTags = mutableListOf<String>()
             val poolArr = root.optJSONArray("tagPool")
             if (poolArr != null) {
@@ -659,6 +707,7 @@ object MusicLibraryStore {
                 playlists = playlists,
                 driveFolders = driveFolders,
                 favoriteTags = favTags,
+                favoriteListTags = favListTags,
                 tagPool = poolTags
             )
         } catch (_: Exception) {

@@ -32,8 +32,8 @@ internal object MusicTagPickerSheet {
         val dp = context.resources.displayMetrics.density
         val accent = ContextCompat.getColor(context, R.color.music_accent)
         val selectedLower = LinkedHashMap<String, String>()
-        for (fav in snap.favoriteTags) {
-            selectedLower[fav.lowercase()] = fav
+        for (item in snap.favoriteListTags) {
+            selectedLower[item.lowercase()] = item
         }
 
         val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -80,7 +80,7 @@ internal object MusicTagPickerSheet {
         refreshDoneLabel()
 
         btnDone.setOnClickListener {
-            MusicLibraryStore.setFavoriteTags(context, selectedLower.values.toList())
+            MusicLibraryStore.setFavoriteListTags(context, selectedLower.values.toList())
             dialog.dismiss()
         }
         topBar.addView(btnCancel)
@@ -120,19 +120,16 @@ internal object MusicTagPickerSheet {
 
         lateinit var adapter: TagRowAdapter
         fun currentSortedTags(query: String): List<Pair<String, Int>> {
-            val all = MusicLibraryStore.snapshot.value.allTagsWithCount()
+            val currentSnap = MusicLibraryStore.snapshot.value
+            val all = currentSnap.allTagsWithCount()
             val q = query.trim().lowercase()
-            val filtered = if (q.isEmpty()) all else all.filter { it.first.lowercase().contains(q) }
-            // お気に入り登録済み（または選択中）のタグを上に優先表示
-            return filtered.sortedWith(
-                compareByDescending<Pair<String, Int>> { it.first.lowercase() in selectedLower }
-                    .thenByDescending { it.second }
-                    .thenBy { it.first.lowercase() }
-            )
+            // allTagsWithCount() が既にお気に入り星タグ最優先でソート済み
+            return if (q.isEmpty()) all else all.filter { it.first.lowercase().contains(q) }
         }
 
         adapter = TagRowAdapter(
             accentColor = accent,
+            isStarred = { tag -> MusicLibraryStore.snapshot.value.isFavoriteTag(tag) },
             isSelected = { tag -> tag.lowercase() in selectedLower },
             onToggle = { tag ->
                 val key = tag.lowercase()
@@ -189,6 +186,7 @@ internal object MusicTagPickerSheet {
 
     private class TagRowAdapter(
         private val accentColor: Int,
+        private val isStarred: (String) -> Boolean,
         private val isSelected: (String) -> Boolean,
         private val onToggle: (String) -> Unit
     ) : RecyclerView.Adapter<TagRowAdapter.Holder>() {
@@ -212,9 +210,14 @@ internal object MusicTagPickerSheet {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding((18 * dp).toInt(), (13 * dp).toInt(), (18 * dp).toInt(), (13 * dp).toInt())
             }
-            val tvStar = TextView(ctx).apply {
-                textSize = 18f
-                setPadding(0, 0, (12 * dp).toInt(), 0)
+            val tvCheck = TextView(ctx).apply {
+                val s = (24 * dp).toInt()
+                layoutParams = LinearLayout.LayoutParams(s, s).apply {
+                    marginEnd = (12 * dp).toInt()
+                }
+                gravity = Gravity.CENTER
+                textSize = 13f
+                setTextColor(Color.WHITE)
             }
             val tvName = TextView(ctx).apply {
                 textSize = 15.5f
@@ -227,18 +230,33 @@ internal object MusicTagPickerSheet {
                 textSize = 13f
                 setTextColor(Color.parseColor("#9A96A8"))
             }
-            row.addView(tvStar)
+            row.addView(tvCheck)
             row.addView(tvName)
             row.addView(tvCount)
-            return Holder(row, tvStar, tvName, tvCount)
+            return Holder(row, tvCheck, tvName, tvCount)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val (tag, count) = items[position]
+            val dp = holder.itemView.resources.displayMetrics.density
             val selected = isSelected(tag)
-            holder.tvStar.text = if (selected) "★" else "☆"
-            holder.tvStar.setTextColor(if (selected) accentColor else Color.parseColor("#7D798A"))
-            holder.tvName.text = "#$tag"
+            val starred = isStarred(tag)
+
+            if (selected) {
+                holder.tvCheck.text = "✓"
+                holder.tvCheck.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(accentColor)
+                }
+            } else {
+                holder.tvCheck.text = ""
+                holder.tvCheck.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke((1.5f * dp).toInt(), Color.parseColor("#7D798A"))
+                }
+            }
+            holder.tvName.text = if (starred) "★ #$tag" else "#$tag"
             holder.tvCount.text = "$count songs"
             holder.itemView.setOnClickListener {
                 onToggle(tag)
@@ -253,7 +271,7 @@ internal object MusicTagPickerSheet {
 
         class Holder(
             itemView: View,
-            val tvStar: TextView,
+            val tvCheck: TextView,
             val tvName: TextView,
             val tvCount: TextView
         ) : RecyclerView.ViewHolder(itemView)
