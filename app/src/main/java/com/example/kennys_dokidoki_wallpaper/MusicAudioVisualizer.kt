@@ -122,16 +122,30 @@ internal object MusicAudioVisualizer {
         }
     }
 
-    /** 再生停止時: ハードウェアキャプチャを止め、余韻減衰でゆっくり 0 へ落とす */
-    fun pause() {
+    /** 視覚的な減衰のみ即座に開始する（AudioFlinger へのエフェクト解除はまだ行わない） */
+    fun beginVisualDecay() {
         synchronized(lock) {
-            runCatching { visualizer?.enabled = false }
             capturing = false
             targetBands.fill(0f)
             if (!hasResidualEnergyLocked()) {
                 _active.value = false
             }
         }
+    }
+
+    /** 音声停止完了後にハードウェア Visualizer のみ安全に無効化する */
+    fun disableHardware() {
+        synchronized(lock) {
+            if (!capturing) {
+                runCatching { visualizer?.enabled = false }
+            }
+        }
+    }
+
+    /** 再生停止時: ハードウェアキャプチャを止め、余韻減衰でゆっくり 0 へ落とす */
+    fun pause() {
+        beginVisualDecay()
+        disableHardware()
     }
 
     /** セッション解放時も即時消しせず余韻減衰に委ねる */

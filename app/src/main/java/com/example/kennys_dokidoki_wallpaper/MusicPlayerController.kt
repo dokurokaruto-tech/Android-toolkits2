@@ -33,6 +33,10 @@ object MusicPlayerController {
     private const val PROGRESS_POLL_MS = 400L
     private const val RESTART_THRESHOLD_MS = 3_000L
     private const val MAX_HISTORY_SIZE = 200
+    private const val FADE_OUT_STEPS = 6
+    private const val FADE_IN_STEPS = 4
+    private const val FADE_STEP_MS = 6L
+    private const val SILENCE_FLUSH_MS = 16L
 
     private enum class HistoryMode {
         RECORD,
@@ -47,6 +51,8 @@ object MusicPlayerController {
     private var originalQueue: List<MusicTrack> = emptyList()
     private var player: MediaPlayer? = null
     private var tickerJob: Job? = null
+    private var fadeJob: Job? = null
+    private var currentVolume: Float = 1f
     private var appContext: Context? = null
     private var focusRequest: AudioFocusRequest? = null
 
@@ -55,10 +61,12 @@ object MusicPlayerController {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pauseInternal()
             AudioManager.AUDIOFOCUS_GAIN -> {
-                player?.setVolume(1f, 1f)
+                currentVolume = 1f
+                runCatching { player?.setVolume(1f, 1f) }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                player?.setVolume(0.25f, 0.25f)
+                currentVolume = 0.25f
+                runCatching { player?.setVolume(0.25f, 0.25f) }
             }
         }
     }
@@ -105,17 +113,10 @@ object MusicPlayerController {
             }
             return
         }
-        if (current.isPlaying) {
+        if (_state.value.isPlaying) {
             pauseInternal()
         } else {
-            if (requestAudioFocus()) {
-                current.start()
-                _state.value = _state.value.copy(isPlaying = true)
-                startTicker()
-                appContext?.let { ctx ->
-                    MusicAudioVisualizer.start(ctx, current.audioSessionId)
-                }
-            }
+            resumeInternal(current)
         }
     }
 
@@ -330,6 +331,8 @@ object MusicPlayerController {
                 true
             }
             mp.prepare()
+            mp.setVolume(0f, 0f)
+            currentVolume = 0f
             mp.start()
 
             player = mp
@@ -345,6 +348,7 @@ object MusicPlayerController {
                 MusicLibraryStore.markPlayed(it, track.id)
                 MusicAudioVisualizer.start(it, mp.audioSessionId)
             }
+            startFadeIn(mp)
             startTicker()
         } catch (_: Exception) {
             runCatching { mp.release() }
@@ -379,15 +383,82 @@ object MusicPlayerController {
         }
     }
 
+    /**
+     * グリッチ防止のマイクロフェード停止:
+     *   1. UIとビジュアライザー減衰を即時反映（AudioEffectはまだ切らない）
+     *   2. 36ms で音量 0 へ滑らかに落とし、無音バッファをフラッシュ後に pause()
+     *   3. 音声停止完了後に Visualizer ハードウェアを無効化（AudioFlinger の音量跳ね返りを防止）
+     */
     private fun pauseInternal() {
         stopTicker()
-        MusicAudioVisualizer.pause()
-        runCatching {
-            if (player?.isPlaying == true) {
-                player?.pause()
+        fadeJob?.cancel()
+        fadeJob = null
+        MusicAudioVisualizer.beginVisualDecay()
+        _state.value = _state.value.copy(isPlaying = false)
+
+        val mp = player ?: run {
+            MusicAudioVisualizer.disableHardware()
+            return
+        }
+        val startVol = currentVolume.coerceIn(0f, 1f)
+        fadeJob = scope.launch {
+            if (runCatching { mp.isPlaying }.getOrDefault(false)) {
+                for (step in 1..FADE_OUT_STEPS) {
+                    val remain = 1f - (step.toFloat() / FADE_OUT_STEPS.toFloat())
+                    val v = startVol * remain * remain
+                    currentVolume = v
+                    runCatching { mp.setVolume(v, v) }
+                    delay(FADE_STEP_MS)
+                }
+                currentVolume = 0f
+                runCatching { mp.setVolume(0f, 0f) }
+                delay(SILENCE_FLUSH_MS)
+                runCatching {
+                    if (mp.isPlaying) {
+                        mp.pause()
+                    }
+                }
+            }
+            MusicAudioVisualizer.disableHardware()
+        }
+    }
+
+    private fun resumeInternal(mp: MediaPlayer) {
+        if (!requestAudioFocus()) {
+            return
+        }
+        fadeJob?.cancel()
+        fadeJob = null
+        val alreadyPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
+        if (!alreadyPlaying) {
+            currentVolume = 0f
+            runCatching {
+                mp.setVolume(0f, 0f)
+                mp.start()
             }
         }
-        _state.value = _state.value.copy(isPlaying = false)
+        _state.value = _state.value.copy(isPlaying = true)
+        startTicker()
+        appContext?.let { ctx ->
+            MusicAudioVisualizer.start(ctx, mp.audioSessionId)
+        }
+        startFadeIn(mp)
+    }
+
+    private fun startFadeIn(mp: MediaPlayer) {
+        fadeJob?.cancel()
+        val startVol = currentVolume.coerceIn(0f, 1f)
+        fadeJob = scope.launch {
+            for (step in 1..FADE_IN_STEPS) {
+                val frac = step.toFloat() / FADE_IN_STEPS.toFloat()
+                val v = startVol + (1f - startVol) * frac
+                currentVolume = v
+                runCatching { mp.setVolume(v, v) }
+                delay(FADE_STEP_MS)
+            }
+            currentVolume = 1f
+            runCatching { mp.setVolume(1f, 1f) }
+        }
     }
 
     private fun startTicker() {
@@ -413,15 +484,21 @@ object MusicPlayerController {
     }
 
     private fun releasePlayer() {
-        MusicAudioVisualizer.release()
-        val mp = player ?: return
+        fadeJob?.cancel()
+        fadeJob = null
+        val mp = player
         player = null
-        runCatching {
-            if (mp.isPlaying) {
-                mp.stop()
+        if (mp != null) {
+            runCatching {
+                mp.setVolume(0f, 0f)
+                if (mp.isPlaying) {
+                    mp.stop()
+                }
+                mp.release()
             }
-            mp.release()
         }
+        currentVolume = 1f
+        MusicAudioVisualizer.release()
     }
 
     private fun requestAudioFocus(): Boolean {
