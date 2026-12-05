@@ -70,6 +70,11 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
     private lateinit var switchPaletteIcon: SwitchMaterial
     private lateinit var seekPaletteX: SeekBar
     private lateinit var seekPaletteY: SeekBar
+    private lateinit var spinSfxPlayPause: Spinner
+    private lateinit var spinSfxPrevNext: Spinner
+    private lateinit var spinSfxMode: Spinner
+    private lateinit var spinSfxQueue: Spinner
+    private lateinit var spinSfxPalette: Spinner
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -88,6 +93,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         MusicLibraryStore.ensureLoaded(this)
         MusicWallpaperLayoutStore.ensureLoaded(this)
+        MusicTapSoundPlayer.preload(this)
         presets = MusicWallpaperLayoutStore.getPresets(this)
         draft = MusicWallpaperLayoutStore.getActiveLayout(this, activeTarget)
 
@@ -400,6 +406,59 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             }
         )
 
+        // ボタンタップ効果音設定（プリセットごとに保存）
+        panel.addView(sectionLabel("Button Tap Sounds", dp))
+        spinSfxPlayPause = addSoundSelector(
+            parent = panel,
+            label = "Play / Pause",
+            dp = dp,
+            onSelect = { s -> updateDraft(draft.copy(sfxPlayPause = s)) },
+            onReset = {
+                updateDraft(draft.copy(sfxPlayPause = defaults.sfxPlayPause))
+                syncControlsFromDraft()
+            }
+        )
+        spinSfxPrevNext = addSoundSelector(
+            parent = panel,
+            label = "Previous / Next",
+            dp = dp,
+            onSelect = { s -> updateDraft(draft.copy(sfxPrevNext = s)) },
+            onReset = {
+                updateDraft(draft.copy(sfxPrevNext = defaults.sfxPrevNext))
+                syncControlsFromDraft()
+            }
+        )
+        spinSfxMode = addSoundSelector(
+            parent = panel,
+            label = "Playback Mode",
+            dp = dp,
+            onSelect = { s -> updateDraft(draft.copy(sfxMode = s)) },
+            onReset = {
+                updateDraft(draft.copy(sfxMode = defaults.sfxMode))
+                syncControlsFromDraft()
+            }
+        )
+        spinSfxQueue = addSoundSelector(
+            parent = panel,
+            label = "Playing Next (Queue)",
+            dp = dp,
+            onSelect = { s -> updateDraft(draft.copy(sfxQueue = s)) },
+            onReset = {
+                updateDraft(draft.copy(sfxQueue = defaults.sfxQueue))
+                syncControlsFromDraft()
+            }
+        )
+        spinSfxPalette = addSoundSelector(
+            parent = panel,
+            label = "Background Color Icon",
+            dp = dp,
+            onSelect = { s -> updateDraft(draft.copy(sfxPalette = s)) },
+            onReset = {
+                updateDraft(draft.copy(sfxPalette = defaults.sfxPalette))
+                syncControlsFromDraft()
+            }
+        )
+
         val btnBgColor = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Edit Track Background Color"
             layoutParams = LinearLayout.LayoutParams(
@@ -536,6 +595,11 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         switchPaletteIcon.isChecked = draft.showPaletteIcon
         seekPaletteX.progress = ((draft.paletteX - 0.10f) * 100f).toInt().coerceIn(0, 80)
         seekPaletteY.progress = ((draft.paletteY - 0.05f) * 100f).toInt().coerceIn(0, 89)
+        spinSfxPlayPause.setSelection(MusicTapSound.entries.indexOf(draft.sfxPlayPause).coerceAtLeast(0))
+        spinSfxPrevNext.setSelection(MusicTapSound.entries.indexOf(draft.sfxPrevNext).coerceAtLeast(0))
+        spinSfxMode.setSelection(MusicTapSound.entries.indexOf(draft.sfxMode).coerceAtLeast(0))
+        spinSfxQueue.setSelection(MusicTapSound.entries.indexOf(draft.sfxQueue).coerceAtLeast(0))
+        spinSfxPalette.setSelection(MusicTapSound.entries.indexOf(draft.sfxPalette).coerceAtLeast(0))
         bindingUi = false
     }
 
@@ -660,6 +724,54 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         row.addView(resetChipButton(dp, onReset))
         parent.addView(row)
         return sw
+    }
+
+    private fun addSoundSelector(
+        parent: LinearLayout,
+        label: String,
+        dp: Float,
+        onSelect: (MusicTapSound) -> Unit,
+        onReset: () -> Unit
+    ): Spinner {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (6 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#CAC4D0"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val options = MusicTapSound.entries
+        val spinner = Spinner(this).apply {
+            layoutParams = LinearLayout.LayoutParams((124 * dp).toInt(), (38 * dp).toInt())
+            setBackgroundColor(Color.parseColor("#25212B"))
+            adapter = ArrayAdapter(
+                this@MusicWallpaperDesignerActivity,
+                android.R.layout.simple_spinner_item,
+                options.map { it.label }
+            ).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    if (bindingUi) {
+                        return
+                    }
+                    val chosen = options.getOrNull(pos) ?: return
+                    MusicTapSoundPlayer.play(this@MusicWallpaperDesignerActivity, chosen)
+                    onSelect(chosen)
+                }
+
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        row.addView(spinner)
+        row.addView(resetChipButton(dp, onReset))
+        parent.addView(row)
+        return spinner
     }
 
     private fun addLabeledSlider(

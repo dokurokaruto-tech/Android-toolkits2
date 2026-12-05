@@ -30,7 +30,12 @@ data class MusicWallpaperLayout(
     val paletteY: Float = 0.105f,
     val showPaletteIcon: Boolean = true,
     val showVisualizer: Boolean = true,
-    val visualizerHeight: Float = 1.0f
+    val visualizerHeight: Float = 1.0f,
+    val sfxPlayPause: MusicTapSound = MusicTapSound.NONE,
+    val sfxPrevNext: MusicTapSound = MusicTapSound.NONE,
+    val sfxMode: MusicTapSound = MusicTapSound.NONE,
+    val sfxQueue: MusicTapSound = MusicTapSound.NONE,
+    val sfxPalette: MusicTapSound = MusicTapSound.NONE
 ) {
     companion object {
         val DEFAULT_VALUES = MusicWallpaperLayout(id = "defaults", name = "Default")
@@ -307,6 +312,11 @@ internal object MusicWallpaperLayoutStore {
                     .put("showPaletteIcon", p.showPaletteIcon)
                     .put("showVisualizer", p.showVisualizer)
                     .put("visualizerHeight", p.visualizerHeight.toDouble())
+                    .put("sfxPlayPause", p.sfxPlayPause.key)
+                    .put("sfxPrevNext", p.sfxPrevNext.key)
+                    .put("sfxMode", p.sfxMode.key)
+                    .put("sfxQueue", p.sfxQueue.key)
+                    .put("sfxPalette", p.sfxPalette.key)
             )
         }
         context.applicationContext
@@ -343,7 +353,12 @@ internal object MusicWallpaperLayoutStore {
                     paletteY = o.optDouble("paletteY", 0.105).toFloat().coerceIn(0.05f, 0.94f),
                     showPaletteIcon = o.optBoolean("showPaletteIcon", true),
                     showVisualizer = o.optBoolean("showVisualizer", true),
-                    visualizerHeight = o.optDouble("visualizerHeight", 1.0).toFloat().coerceIn(0.4f, 2.2f)
+                    visualizerHeight = o.optDouble("visualizerHeight", 1.0).toFloat().coerceIn(0.4f, 2.2f),
+                    sfxPlayPause = MusicTapSound.fromKey(o.optString("sfxPlayPause")),
+                    sfxPrevNext = MusicTapSound.fromKey(o.optString("sfxPrevNext")),
+                    sfxMode = MusicTapSound.fromKey(o.optString("sfxMode")),
+                    sfxQueue = MusicTapSound.fromKey(o.optString("sfxQueue")),
+                    sfxPalette = MusicTapSound.fromKey(o.optString("sfxPalette"))
                 )
             )
         }

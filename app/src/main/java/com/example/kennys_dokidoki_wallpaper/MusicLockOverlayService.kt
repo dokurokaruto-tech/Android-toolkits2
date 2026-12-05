@@ -84,6 +84,7 @@ class MusicLockOverlayService : AccessibilityService() {
         windowManager = getSystemService(WindowManager::class.java)
         MusicLibraryStore.ensureLoaded(applicationContext)
         MusicWallpaperLayoutStore.ensureLoaded(applicationContext)
+        MusicTapSoundPlayer.preload(applicationContext)
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
@@ -248,8 +249,10 @@ class MusicLockOverlayService : AccessibilityService() {
     }
 
     private fun dispatchHit(hit: MusicWallpaperHit) {
+        val lockLayout = MusicWallpaperLayoutStore.activeLockLayout.value
         when (hit) {
             MusicWallpaperHit.PlayPause -> {
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPlayPause)
                 if (MusicPlayerController.state.value.currentTrack == null) {
                     val tracks = MusicLibraryStore.snapshot.value.tracks
                     if (tracks.isNotEmpty()) {
@@ -259,10 +262,20 @@ class MusicLockOverlayService : AccessibilityService() {
                     MusicPlayerController.togglePlayPause(applicationContext)
                 }
             }
-            MusicWallpaperHit.Previous -> MusicPlayerController.previous(applicationContext)
-            MusicWallpaperHit.Next -> MusicPlayerController.next(applicationContext)
-            MusicWallpaperHit.CyclePlayMode -> MusicPlayerController.cyclePlayMode()
+            MusicWallpaperHit.Previous -> {
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPrevNext)
+                MusicPlayerController.previous(applicationContext)
+            }
+            MusicWallpaperHit.Next -> {
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPrevNext)
+                MusicPlayerController.next(applicationContext)
+            }
+            MusicWallpaperHit.CyclePlayMode -> {
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxMode)
+                MusicPlayerController.cyclePlayMode()
+            }
             MusicWallpaperHit.OpenQueue -> {
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxQueue)
                 runCatching {
                     startActivity(MusicQueueSheetActivity.createIntent(applicationContext))
                 }

@@ -79,11 +79,26 @@ internal class MusicNowPlayingDialog(
         val btnQueue = view.findViewById<ImageButton>(R.id.btn_now_queue)
 
         btnDismiss.setOnClickListener { dlg.dismiss() }
-        btnMode.setOnClickListener { MusicPlayerController.cyclePlayMode() }
-        btnPrev.setOnClickListener { MusicPlayerController.previous(context) }
-        btnPlayPause.setOnClickListener { MusicPlayerController.togglePlayPause(context) }
-        btnNext.setOnClickListener { MusicPlayerController.next(context) }
-        btnQueue.setOnClickListener { MusicQueueSheet.show(context) }
+        btnMode.setOnClickListener {
+            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxMode)
+            MusicPlayerController.cyclePlayMode()
+        }
+        btnPrev.setOnClickListener {
+            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxPrevNext)
+            MusicPlayerController.previous(context)
+        }
+        btnPlayPause.setOnClickListener {
+            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxPlayPause)
+            MusicPlayerController.togglePlayPause(context)
+        }
+        btnNext.setOnClickListener {
+            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxPrevNext)
+            MusicPlayerController.next(context)
+        }
+        btnQueue.setOnClickListener {
+            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxQueue)
+            MusicQueueSheet.show(context)
+        }
 
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {

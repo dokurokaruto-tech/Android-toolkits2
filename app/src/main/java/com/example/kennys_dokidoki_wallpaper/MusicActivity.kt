@@ -138,6 +138,8 @@ class MusicActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_music)
         MusicLibraryStore.ensureLoaded(this)
+        MusicWallpaperLayoutStore.ensureLoaded(this)
+        MusicTapSoundPlayer.preload(this)
 
         setupInsets()
         bindViews()
@@ -320,8 +322,14 @@ class MusicActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_detail_shuffle).setOnClickListener { playDetailTracks(shuffled = true) }
 
         miniPlayer.setOnClickListener { openNowPlaying() }
-        btnMiniPlayPause.setOnClickListener { MusicPlayerController.togglePlayPause(this) }
-        findViewById<View>(R.id.btn_mini_next).setOnClickListener { MusicPlayerController.next(this) }
+        btnMiniPlayPause.setOnClickListener {
+            MusicTapSoundPlayer.play(this, MusicWallpaperLayoutStore.activeLayout.value.sfxPlayPause)
+            MusicPlayerController.togglePlayPause(this)
+        }
+        findViewById<View>(R.id.btn_mini_next).setOnClickListener {
+            MusicTapSoundPlayer.play(this, MusicWallpaperLayoutStore.activeLayout.value.sfxPrevNext)
+            MusicPlayerController.next(this)
+        }
 
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
