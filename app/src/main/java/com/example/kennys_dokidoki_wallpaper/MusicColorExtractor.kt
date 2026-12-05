@@ -15,10 +15,7 @@ data class MusicThemeColors(
 
 data class MusicFluidPalette(
     val baseArgb: Int,
-    val orb1Argb: Int,
-    val orb2Argb: Int,
-    val orb3Argb: Int,
-    val orb4Argb: Int
+    val orbArgb: Int
 )
 
 /**
@@ -39,82 +36,157 @@ internal object MusicColorExtractor {
     private val cache = ConcurrentHashMap<String, Pair<Int, Int>>()
     private val fluidCache = ConcurrentHashMap<String, MusicFluidPalette>()
 
-    /** QQ音楽風の動くグラデーション用に、ジャケットの4象限＋代表色から調和する4〜5色を抽出する */
+    private const val FLUID_GRID = 32
+    private const val FLUID_HUE_BUCKETS = 36
+    private const val MIN_DISTINCT_HUE_DEG = 45f
+    private const val RELAXED_DISTINCT_HUE_DEG = 25f
+    private const val FALLBACK_HUE_SHIFT_DEG = 135f
+    private const val MIN_SECONDARY_RATIO = 0.04f
+
+    /**
+     * QQ音楽風の2色流体グラデーション用に、ジャケット内で主に使われている
+     * できるだけ色相の離れた2色（ベース色＋周回オーブ色）を抽出する。
+     */
     fun extractFluidPalette(cacheKey: String?, bitmap: Bitmap?): MusicFluidPalette {
         if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
             return MusicFluidPalette(
-                baseArgb = 0xFF161322.toInt(),
-                orb1Argb = 0xFF3A2C5E.toInt(),
-                orb2Argb = 0xFF224258.toInt(),
-                orb3Argb = 0xFF5A2A48.toInt(),
-                orb4Argb = 0xFF28345C.toInt()
+                baseArgb = 0xFF5A2E44.toInt(),
+                orbArgb = 0xFF2E5C68.toInt()
             )
         }
         if (!cacheKey.isNullOrBlank()) {
             fluidCache[cacheKey]?.let { return it }
         }
 
-        val w = bitmap.width
-        val h = bitmap.height
-        val q1 = sampleRegionColor(bitmap, 0, 0, w / 2, h / 2)
-        val q2 = sampleRegionColor(bitmap, w / 2, 0, w, h / 2)
-        val q3 = sampleRegionColor(bitmap, 0, h / 2, w / 2, h)
-        val q4 = sampleRegionColor(bitmap, w / 2, h / 2, w, h)
+        val weights = FloatArray(FLUID_HUE_BUCKETS)
+        val satSum = FloatArray(FLUID_HUE_BUCKETS)
+        val valSum = FloatArray(FLUID_HUE_BUCKETS)
+        val hsv = FloatArray(3)
+        val stepX = max(1, bitmap.width / FLUID_GRID)
+        val stepY = max(1, bitmap.height / FLUID_GRID)
 
-        val base = tuneFluidColor(q1, minVal = 0.16f, maxVal = 0.26f, satBoost = 0.95f)
-        val orb1 = tuneFluidColor(q1, minVal = 0.34f, maxVal = 0.54f, satBoost = 1.25f)
-        val orb2 = tuneFluidColor(q2, minVal = 0.32f, maxVal = 0.52f, satBoost = 1.25f)
-        val orb3 = tuneFluidColor(q3, minVal = 0.30f, maxVal = 0.50f, satBoost = 1.20f)
-        val orb4 = tuneFluidColor(q4, minVal = 0.34f, maxVal = 0.54f, satBoost = 1.25f)
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                val pixel = bitmap.getPixel(x, y)
+                if (Color.alpha(pixel) >= 200) {
+                    Color.RGBToHSV(Color.red(pixel), Color.green(pixel), Color.blue(pixel), hsv)
+                    val sat = hsv[1]
+                    val value = hsv[2]
+                    if (sat >= 0.16f && value >= 0.12f) {
+                        val bucket = ((hsv[0] / 360f) * FLUID_HUE_BUCKETS)
+                            .toInt()
+                            .coerceIn(0, FLUID_HUE_BUCKETS - 1)
+                        val w = (sat * sat) * (0.35f + 0.65f * value)
+                        weights[bucket] += w
+                        satSum[bucket] += sat * w
+                        valSum[bucket] += value * w
+                    }
+                }
+                x += stepX
+            }
+            y += stepY
+        }
 
-        val palette = MusicFluidPalette(base, orb1, orb2, orb3, orb4)
+        // 隣接バケットを軽く平滑化して支配色のピークを安定させる
+        val smoothed = FloatArray(FLUID_HUE_BUCKETS) { i ->
+            val prev = (i - 1 + FLUID_HUE_BUCKETS) % FLUID_HUE_BUCKETS
+            val next = (i + 1) % FLUID_HUE_BUCKETS
+            weights[prev] * 0.2f + weights[i] * 0.6f + weights[next] * 0.2f
+        }
+
+        val primaryIdx = smoothed.indices.maxByOrNull { smoothed[it] } ?: -1
+        val palette = if (primaryIdx < 0 || smoothed[primaryIdx] <= 0.1f) {
+            // 無彩色ジャケット向けフォールバック（明暗差のある2色）
+            MusicFluidPalette(
+                baseArgb = 0xFF282A36.toInt(),
+                orbArgb = 0xFF4F556B.toInt()
+            )
+        } else {
+            val primaryColor = bucketToFluidColor(primaryIdx, weights, satSum, valSum)
+            val secondaryIdx = pickDistinctSecondaryBucket(
+                primaryIdx = primaryIdx,
+                smoothed = smoothed,
+                minDeg = MIN_DISTINCT_HUE_DEG
+            ) ?: pickDistinctSecondaryBucket(
+                primaryIdx = primaryIdx,
+                smoothed = smoothed,
+                minDeg = RELAXED_DISTINCT_HUE_DEG
+            )
+
+            val secondaryColor = if (secondaryIdx != null) {
+                bucketToFluidColor(secondaryIdx, weights, satSum, valSum)
+            } else {
+                // 単色ジャケットでも2つのオーブが視認できるよう補色寄りにシフトする
+                val fallbackHsv = FloatArray(3)
+                Color.colorToHSV(primaryColor, fallbackHsv)
+                fallbackHsv[0] = (fallbackHsv[0] + FALLBACK_HUE_SHIFT_DEG) % 360f
+                fallbackHsv[1] = fallbackHsv[1].coerceIn(0.38f, 0.58f)
+                fallbackHsv[2] = (fallbackHsv[2] + 0.08f).coerceIn(0.42f, 0.54f)
+                Color.HSVToColor(fallbackHsv)
+            }
+            MusicFluidPalette(baseArgb = primaryColor, orbArgb = secondaryColor)
+        }
+
         if (!cacheKey.isNullOrBlank()) {
             fluidCache[cacheKey] = palette
         }
         return palette
     }
 
-    private fun sampleRegionColor(bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int): Int {
-        val rw = (right - left).coerceAtLeast(1)
-        val rh = (bottom - top).coerceAtLeast(1)
-        val stepX = max(1, rw / 12)
-        val stepY = max(1, rh / 12)
-        var rSum = 0L
-        var gSum = 0L
-        var bSum = 0L
-        var wSum = 0L
-        val hsv = FloatArray(3)
+    private fun pickDistinctSecondaryBucket(
+        primaryIdx: Int,
+        smoothed: FloatArray,
+        minDeg: Float
+    ): Int? {
+        val primaryWeight = smoothed[primaryIdx]
+        val minWeight = primaryWeight * MIN_SECONDARY_RATIO
+        var bestIdx = -1
+        var bestScore = 0f
 
-        var y = top
-        while (y < bottom) {
-            var x = left
-            while (x < right) {
-                val pixel = bitmap.getPixel(x, y)
-                val r = Color.red(pixel)
-                val g = Color.green(pixel)
-                val b = Color.blue(pixel)
-                Color.RGBToHSV(r, g, b, hsv)
-                val satWeight = (1 + (hsv[1] * 4f).toInt()).toLong()
-                rSum += r * satWeight
-                gSum += g * satWeight
-                bSum += b * satWeight
-                wSum += satWeight
-                x += stepX
+        for (i in smoothed.indices) {
+            val w = smoothed[i]
+            if (w < minWeight) {
+                continue
             }
-            y += stepY
+            val distDeg = hueBucketDistanceDeg(primaryIdx, i)
+            if (distDeg < minDeg) {
+                continue
+            }
+            // 色相の遠さと面積バランスを掛け合わせ、最も対照的な第2の支配色を選ぶ
+            val distNorm = distDeg / 180f
+            val score = kotlin.math.sqrt(w.toDouble()).toFloat() * (0.20f + 0.80f * distNorm * distNorm)
+            if (score > bestScore) {
+                bestScore = score
+                bestIdx = i
+            }
         }
-        if (wSum <= 0L) {
-            return DEFAULT_BG
-        }
-        return Color.rgb((rSum / wSum).toInt(), (gSum / wSum).toInt(), (bSum / wSum).toInt())
+        return bestIdx.takeIf { it >= 0 }
     }
 
-    private fun tuneFluidColor(argb: Int, minVal: Float, maxVal: Float, satBoost: Float): Int {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(argb, hsv)
-        hsv[1] = (hsv[1] * satBoost).coerceIn(0.22f, 0.72f)
-        hsv[2] = hsv[2].coerceIn(minVal, maxVal)
-        return Color.HSVToColor(hsv)
+    private fun hueBucketDistanceDeg(a: Int, b: Int): Float {
+        val diff = kotlin.math.abs(a - b)
+        val wrapped = min(diff, FLUID_HUE_BUCKETS - diff)
+        return wrapped * (360f / FLUID_HUE_BUCKETS)
+    }
+
+    private fun bucketToFluidColor(
+        idx: Int,
+        weights: FloatArray,
+        satSum: FloatArray,
+        valSum: FloatArray
+    ): Int {
+        val prev = (idx - 1 + FLUID_HUE_BUCKETS) % FLUID_HUE_BUCKETS
+        val next = (idx + 1) % FLUID_HUE_BUCKETS
+        val wTotal = weights[prev] + weights[idx] + weights[next]
+        val avgSat = if (wTotal > 0f) (satSum[prev] + satSum[idx] + satSum[next]) / wTotal else 0.5f
+        val avgVal = if (wTotal > 0f) (valSum[prev] + valSum[idx] + valSum[next]) / wTotal else 0.5f
+
+        val hue = (idx + 0.5f) * (360f / FLUID_HUE_BUCKETS)
+        val tunedSat = (avgSat * 0.78f).coerceIn(0.36f, 0.62f)
+        val tunedVal = (0.36f + avgVal * 0.16f).coerceIn(0.38f, 0.50f)
+        return Color.HSVToColor(floatArrayOf(hue, tunedSat, tunedVal))
     }
 
     fun resolve(track: MusicTrack?, artBitmap: Bitmap?): MusicThemeColors {

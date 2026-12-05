@@ -6,24 +6,30 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.os.SystemClock
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * QQ音楽・Apple Music 風の「ジャケット色から抽出した動く流体グラデーション背景」レンダラー。
- * 単位 RadialGradient シェーダーを曲変更時に1回だけ生成し、毎フレームは Matrix 更新のみで
- * ゼロアロケーション・GPU高速描画する。
+ * QQ音楽風の2色流体グラデーション背景レンダラー。
+ * ジャケットから抽出した第1色をベースに塗り、対照的な第2色を持つ2つの柔らかな円形オーブを
+ * 180度対角配置で画面中心のまわりに反時計回りで周回させる。
+ * 単位 RadialGradient シェーダーを1回だけ生成し、毎フレームは Matrix 更新のみで描画する。
  */
 internal class MusicFluidBgRenderer {
 
     private companion object {
-        const val SCRIM_COLOR = 0x1A000000
+        const val REVOLUTION_SECONDS = 16.0
+        const val ORBIT_RADIUS_X_RATIO = 0.50f
+        const val ORBIT_RADIUS_Y_RATIO = 0.44f
+        const val ORB_SIZE_RATIO = 0.64f
+        const val SCRIM_COLOR = 0x14000000
     }
 
-    private var cachedPalette: MusicFluidPalette? = null
-    private val orbPaints = Array(4) { Paint(Paint.ANTI_ALIAS_FLAG) }
-    private val orbShaders = arrayOfNulls<RadialGradient>(4)
+    private var cachedOrbArgb: Int? = null
+    private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var orbShader: RadialGradient? = null
     private val matrix = Matrix()
     private val scrimPaint = Paint().apply { color = SCRIM_COLOR }
 
@@ -31,91 +37,63 @@ internal class MusicFluidBgRenderer {
         if (w <= 0f || h <= 0f) {
             return
         }
-        ensureShaders(palette)
-        val t = SystemClock.uptimeMillis() / 1000.0
+        ensureShader(palette.orbArgb)
 
-        // ベース色
+        // 第1色（ベース色）で全面を塗る
         canvas.drawColor(palette.baseArgb)
 
-        val maxDim = max(w, h)
+        // 画面座標系 (+Yが下) で角度が増えると反時計回りになるよう y 成分にマイナスを掛ける
+        val t = SystemClock.uptimeMillis() / 1000.0
+        val angle = (t / REVOLUTION_SECONDS) * (2.0 * PI)
+        val centerX = w * 0.5f
+        val centerY = h * 0.5f
+        val orbitRx = w * ORBIT_RADIUS_X_RATIO
+        val orbitRy = h * ORBIT_RADIUS_Y_RATIO
+        val orbRadius = max(w, h) * ORB_SIZE_RATIO
 
-        // 4つの大きなカラーオーブが滑らかなリサージュ軌道でゆっくり溶け合いながら移動する
-        drawOrb(
-            canvas = canvas,
-            index = 0,
-            cx = w * (0.28f + 0.34f * sin(t * 0.27).toFloat()),
-            cy = h * (0.24f + 0.28f * cos(t * 0.21).toFloat()),
-            radius = maxDim * (0.72f + 0.08f * sin(t * 0.19).toFloat()),
-            w = w,
-            h = h
-        )
-        drawOrb(
-            canvas = canvas,
-            index = 1,
-            cx = w * (0.76f + 0.30f * cos(t * 0.23 + 1.1).toFloat()),
-            cy = h * (0.34f + 0.32f * sin(t * 0.18 + 0.7).toFloat()),
-            radius = maxDim * (0.76f + 0.08f * cos(t * 0.16).toFloat()),
-            w = w,
-            h = h
-        )
-        drawOrb(
-            canvas = canvas,
-            index = 2,
-            cx = w * (0.32f + 0.34f * cos(t * 0.19 + 2.4).toFloat()),
-            cy = h * (0.74f + 0.24f * sin(t * 0.25 + 1.8).toFloat()),
-            radius = maxDim * (0.78f + 0.07f * sin(t * 0.22 + 1.0).toFloat()),
-            w = w,
-            h = h
-        )
-        drawOrb(
-            canvas = canvas,
-            index = 3,
-            cx = w * (0.72f + 0.32f * sin(t * 0.21 + 3.6).toFloat()),
-            cy = h * (0.78f + 0.22f * cos(t * 0.24 + 2.9).toFloat()),
-            radius = maxDim * (0.70f + 0.09f * cos(t * 0.17 + 0.5).toFloat()),
-            w = w,
-            h = h
-        )
+        val dx = orbitRx * cos(angle).toFloat()
+        val dy = -orbitRy * sin(angle).toFloat()
 
-        // テキスト視認性を整える極薄スクリム
+        // 180度対角に配置された第2色の2つのオーブを反時計回りで描画
+        drawOrb(canvas, centerX + dx, centerY + dy, orbRadius, w, h)
+        drawOrb(canvas, centerX - dx, centerY - dy, orbRadius, w, h)
+
+        // 白文字の視認性を保つ極薄スクリム
         canvas.drawRect(0f, 0f, w, h, scrimPaint)
     }
 
     private fun drawOrb(
         canvas: Canvas,
-        index: Int,
         cx: Float,
         cy: Float,
         radius: Float,
         w: Float,
         h: Float
     ) {
-        val shader = orbShaders[index] ?: return
+        val shader = orbShader ?: return
         matrix.reset()
         matrix.setScale(radius, radius)
         matrix.postTranslate(cx, cy)
         shader.setLocalMatrix(matrix)
-        canvas.drawRect(0f, 0f, w, h, orbPaints[index])
+        canvas.drawRect(0f, 0f, w, h, orbPaint)
     }
 
-    private fun ensureShaders(palette: MusicFluidPalette) {
-        if (cachedPalette == palette && orbShaders[0] != null) {
+    private fun ensureShader(orbArgb: Int) {
+        if (cachedOrbArgb == orbArgb && orbShader != null) {
             return
         }
-        cachedPalette = palette
-        val colors = intArrayOf(palette.orb1Argb, palette.orb2Argb, palette.orb3Argb, palette.orb4Argb)
-        val stops = floatArrayOf(0f, 0.38f, 0.72f, 1f)
-        for (i in 0 until 4) {
-            val rgb = colors[i] and 0x00FFFFFF
-            val stopsColors = intArrayOf(
-                rgb or (0xD8 shl 24),
-                rgb or (0x98 shl 24),
-                rgb or (0x38 shl 24),
-                rgb
-            )
-            val grad = RadialGradient(0f, 0f, 1f, stopsColors, stops, Shader.TileMode.CLAMP)
-            orbShaders[i] = grad
-            orbPaints[i].shader = grad
-        }
+        cachedOrbArgb = orbArgb
+        val rgb = orbArgb and 0x00FFFFFF
+        val stops = floatArrayOf(0f, 0.30f, 0.60f, 0.84f, 1f)
+        val colors = intArrayOf(
+            rgb or (0xFA shl 24),
+            rgb or (0xD4 shl 24),
+            rgb or (0x72 shl 24),
+            rgb or (0x20 shl 24),
+            rgb
+        )
+        val grad = RadialGradient(0f, 0f, 1f, colors, stops, Shader.TileMode.CLAMP)
+        orbShader = grad
+        orbPaint.shader = grad
     }
 }
