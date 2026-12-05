@@ -147,30 +147,6 @@ class MusicActivity : AppCompatActivity() {
         observeFlows()
 
         bottomNav.selectedItemId = R.id.music_nav_library
-        promptLockAccessibilityIfNeeded()
-    }
-
-    private fun promptLockAccessibilityIfNeeded() {
-        if (MusicLockOverlayService.isEnabled(this)) {
-            return
-        }
-        val prefs = getSharedPreferences("music_ui_prefs", MODE_PRIVATE)
-        if (prefs.getBoolean("hide_lock_accessibility_prompt", false)) {
-            return
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Lock Screen Controls")
-            .setMessage(
-                "Enable \"Music Wallpaper Lock Controls\" in Accessibility Settings to tap the music wallpaper buttons directly on the lock screen while keeping your clock and notifications."
-            )
-            .setPositiveButton("Open Settings") { _, _ ->
-                MusicLockOverlayService.openAccessibilitySettings(this)
-            }
-            .setNeutralButton("Later", null)
-            .setNegativeButton("Don't Ask Again") { _, _ ->
-                prefs.edit().putBoolean("hide_lock_accessibility_prompt", true).apply()
-            }
-            .show()
     }
 
     private fun setupInsets() {

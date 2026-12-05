@@ -56,6 +56,8 @@ class HomeCarouselActivity : AppCompatActivity() {
         setupCarousel()
         applyOrder(HomeSectionOrder.load(this))
         window.decorView.post {
+            WallpaperSetupCoordinator.offerIfNeeded(this)
+            promptLockAccessibilityIfNeeded()
             DriveVaultDialog.showStartupPromptIfNeeded(this)
             lifecycleScope.launch {
                 val pulled = DriveBackupSync.pullNewerDiaryIfNeeded(this@HomeCarouselActivity)
@@ -68,6 +70,22 @@ class HomeCarouselActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun promptLockAccessibilityIfNeeded() {
+        if (MusicLockOverlayService.isEnabled(this)) {
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("ロック画面の音楽操作がオフです")
+            .setMessage(
+                "ロック画面で壁紙の音楽ボタンを直接タップ操作するには、ユーザー補助設定で「Music Wallpaper Lock Controls」を ON にしてください。"
+            )
+            .setPositiveButton("設定を開く") { _, _ ->
+                MusicLockOverlayService.openAccessibilitySettings(this)
+            }
+            .setNegativeButton("あとで", null)
+            .show()
     }
 
     private fun setupCharacterPicker() {

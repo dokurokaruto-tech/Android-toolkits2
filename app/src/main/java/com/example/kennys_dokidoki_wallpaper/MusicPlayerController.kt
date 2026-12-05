@@ -347,7 +347,6 @@ object MusicPlayerController {
         abandonAudioFocus()
         playHistory.clear()
         originalQueue = emptyList()
-        appContext?.let { MusicPlaybackService.stopService(it) }
         _state.value = MusicPlaybackState(
             playbackMode = _state.value.playbackMode,
             shuffleEnabled = _state.value.shuffleEnabled,
@@ -414,7 +413,6 @@ object MusicPlayerController {
             appContext?.let {
                 MusicLibraryStore.markPlayed(it, track.id)
                 MusicAudioVisualizer.start(it, mp.audioSessionId)
-                MusicPlaybackService.ensureStarted(it)
             }
             startFadeIn(mp)
             startTicker()
@@ -518,7 +516,6 @@ object MusicPlayerController {
         startTicker()
         appContext?.let { ctx ->
             MusicAudioVisualizer.start(ctx, mp.audioSessionId)
-            MusicPlaybackService.ensureStarted(ctx)
         }
         startFadeIn(mp)
     }
