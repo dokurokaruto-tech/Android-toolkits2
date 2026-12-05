@@ -20,6 +20,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomnavigation.BottomNavigationView
@@ -51,6 +52,9 @@ class MusicActivity : AppCompatActivity() {
     private var activeTabId: Int = R.id.music_nav_library
     private var detailScreen: DetailScreen? = null
     private var lastMiniArtPath: String? = null
+    private var pendingCoverTag: String? = null
+    private var draggingTagTracks = false
+    private lateinit var detailTouchHelper: ItemTouchHelper
 
     private lateinit var tabHome: View
     private lateinit var tabLibrary: View
@@ -102,6 +106,30 @@ class MusicActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val count = MusicLocalImporter.importUris(this@MusicActivity, uris)
             Toast.makeText(this@MusicActivity, "Imported $count songs", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val tagCoverImagePicker = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val tag = pendingCoverTag
+        pendingCoverTag = null
+        if (uri == null || tag.isNullOrBlank()) {
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            val bytes = MusicTrackEditor.readImageBytes(this@MusicActivity, uri)
+            if (bytes == null) {
+                Toast.makeText(this@MusicActivity, "Failed to load image", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val key = "tag_${tag.lowercase().hashCode()}_${System.currentTimeMillis()}"
+            val artFile = MusicLibraryStore.artFileFor(this@MusicActivity, key)
+            val thumbFile = MusicLibraryStore.thumbFileFor(this@MusicActivity, key)
+            val (savedArt, _) = MusicMetadataReader.saveArtFromBytes(bytes, artFile, thumbFile)
+            if (savedArt != null) {
+                MusicLibraryStore.setTagCustomCover(this@MusicActivity, tag, savedArt)
+            }
         }
     }
 
@@ -188,8 +216,56 @@ class MusicActivity : AppCompatActivity() {
                 }
                 MusicPlayerController.playQueue(this, list, idx, queueLabel = label)
             },
-            onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
+            onMoreClick = { track, anchor -> showTrackMenu(track, anchor) },
+            onStartDrag = { holder -> detailTouchHelper.startDrag(holder) }
         )
+
+        detailTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
+            ItemTouchHelper.UP or ItemTouchHelper.DOWN,
+            0
+        ) {
+            override fun isLongPressDragEnabled(): Boolean = false
+
+            override fun onMove(
+                rv: RecyclerView,
+                viewHolder: RecyclerView.ViewHolder,
+                target: RecyclerView.ViewHolder
+            ): Boolean {
+                if (detailScreen !is DetailScreen.Tag) {
+                    return false
+                }
+                val from = viewHolder.bindingAdapterPosition
+                val to = target.bindingAdapterPosition
+                if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) {
+                    return false
+                }
+                detailTrackAdapter.moveLocal(from, to)
+                return true
+            }
+
+            override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
+
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                super.onSelectedChanged(viewHolder, actionState)
+                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
+                    draggingTagTracks = true
+                    viewHolder?.itemView?.setBackgroundColor(0xFF2C2C2E.toInt())
+                }
+            }
+
+            override fun clearView(rv: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+                super.clearView(rv, viewHolder)
+                viewHolder.itemView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                draggingTagTracks = false
+                val tagScreen = detailScreen as? DetailScreen.Tag ?: return
+                MusicLibraryStore.setTagTrackOrder(
+                    this@MusicActivity,
+                    tagScreen.tagName,
+                    detailTrackAdapter.currentTrackIds()
+                )
+            }
+        })
+        detailTouchHelper.attachToRecyclerView(recyclerDetail)
 
         detailTagAdapter = MusicTagListAdapter(
             onTagClick = { tag -> openDetail(DetailScreen.Tag(tag)) },
@@ -374,10 +450,14 @@ class MusicActivity : AppCompatActivity() {
             is DetailScreen.Tag -> {
                 val tracks = snap.tracksWithTag(screen.tagName)
                 val cover = snap.coverPathForTag(screen.tagName)
-                cardDetailArt.visibility = if (cover != null) View.VISIBLE else View.GONE
+                cardDetailArt.visibility = View.VISIBLE
                 if (cover != null) {
                     MusicArtworkBinder.bind(ivDetailArt, null, cover)
+                } else {
+                    ivDetailArt.visibility = View.VISIBLE
+                    ivDetailArt.setImageResource(R.drawable.ic_home_music)
                 }
+                cardDetailArt.setOnClickListener { showTagCoverPickerMenu(screen.tagName) }
                 tvDetailTitle.text = "#${screen.tagName}"
                 val favBadge = if (snap.isFavoriteTag(screen.tagName)) "★ Favorite · " else ""
                 tvDetailSubtitle.text = "${favBadge}${tracks.size} songs"
@@ -387,19 +467,55 @@ class MusicActivity : AppCompatActivity() {
                 btnDetailKebab.visibility = View.VISIBLE
                 btnDetailKebab.setOnClickListener { anchor -> showTagMenu(screen.tagName, anchor) }
                 detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
-                showTrackDetailList(tracks, currentId, "No songs with this tag. Tap + Songs to add.")
+                if (!draggingTagTracks) {
+                    showTrackDetailList(
+                        tracks = tracks,
+                        currentId = currentId,
+                        emptyMsg = "No songs with this tag. Tap + Songs to add.",
+                        enableReorder = true
+                    )
+                }
             }
         }
     }
 
-    private fun showTrackDetailList(tracks: List<MusicTrack>, currentId: String?, emptyMsg: String) {
+    private fun showTrackDetailList(
+        tracks: List<MusicTrack>,
+        currentId: String?,
+        emptyMsg: String,
+        enableReorder: Boolean = false
+    ) {
         if (recyclerDetail.adapter !== detailTrackAdapter) {
             recyclerDetail.layoutManager = LinearLayoutManager(this)
             recyclerDetail.adapter = detailTrackAdapter
         }
-        detailTrackAdapter.submit(tracks, currentId)
+        detailTrackAdapter.submit(tracks, currentId, enableReorder)
         tvDetailEmpty.visibility = if (tracks.isEmpty()) View.VISIBLE else View.GONE
         tvDetailEmpty.text = emptyMsg
+    }
+
+    private fun showTagCoverPickerMenu(tagName: String) {
+        val hasCustom = MusicLibraryStore.snapshot.value.customCoverPathForTag(tagName) != null
+        val options = buildList {
+            add("Choose from Songs in App")
+            add("Choose from Device Storage")
+            if (hasCustom) {
+                add("Reset to First Song Artwork")
+            }
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("List Cover Artwork")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> MusicCoverPickerSheet.showForTag(this, tagName)
+                    1 -> {
+                        pendingCoverTag = tagName
+                        tagCoverImagePicker.launch("image/*")
+                    }
+                    2 -> MusicLibraryStore.setTagCustomCover(this, tagName, null)
+                }
+            }
+            .show()
     }
 
     private fun renderMiniPlayer(st: MusicPlaybackState) {

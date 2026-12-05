@@ -276,6 +276,36 @@ object MusicLibraryStore {
         return nowInList
     }
 
+    /** タグ（Favorite List）内の楽曲並び順を永続化する */
+    fun setTagTrackOrder(context: Context, tag: String, orderedTrackIds: List<String>) {
+        val key = tag.trim().removePrefix("#").trim().lowercase()
+        if (key.isEmpty()) {
+            return
+        }
+        update(context) { current ->
+            val nextOrders = current.tagTrackOrders.toMutableMap()
+            nextOrders[key] = orderedTrackIds.distinct()
+            current.copy(tagTrackOrders = nextOrders)
+        }
+    }
+
+    /** タグ（Favorite List）のカスタムジャケットを設定・解除（null）する */
+    fun setTagCustomCover(context: Context, tag: String, coverPath: String?) {
+        val key = tag.trim().removePrefix("#").trim().lowercase()
+        if (key.isEmpty()) {
+            return
+        }
+        update(context) { current ->
+            val nextCovers = current.tagCustomCovers.toMutableMap()
+            if (coverPath.isNullOrBlank()) {
+                nextCovers.remove(key)
+            } else {
+                nextCovers[key] = coverPath
+            }
+            current.copy(tagCustomCovers = nextCovers)
+        }
+    }
+
     fun setFavoriteTags(context: Context, tags: List<String>) {
         val cleaned = tags.map { it.trim().removePrefix("#").trim() }
             .filter { it.isNotEmpty() }
@@ -578,6 +608,16 @@ object MusicLibraryStore {
         root.put("favoriteTags", JSONArray(snapshot.favoriteTags))
         root.put("favoriteListTags", JSONArray(snapshot.favoriteListTags))
         root.put("tagPool", JSONArray(snapshot.tagPool))
+        root.put("tagTrackOrders", JSONObject().apply {
+            snapshot.tagTrackOrders.forEach { (k, ids) ->
+                put(k, JSONArray(ids))
+            }
+        })
+        root.put("tagCustomCovers", JSONObject().apply {
+            snapshot.tagCustomCovers.forEach { (k, path) ->
+                put(k, path)
+            }
+        })
         return root.toString()
     }
 
@@ -702,13 +742,47 @@ object MusicLibraryStore {
                 }
             }
 
+            val tagTrackOrders = LinkedHashMap<String, List<String>>()
+            val ordersObj = root.optJSONObject("tagTrackOrders")
+            if (ordersObj != null) {
+                val keys = ordersObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val arr = ordersObj.optJSONArray(key) ?: continue
+                    val ids = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i).trim()
+                        if (id.isNotEmpty()) {
+                            ids.add(id)
+                        }
+                    }
+                    if (ids.isNotEmpty()) {
+                        tagTrackOrders[key] = ids
+                    }
+                }
+            }
+            val tagCustomCovers = LinkedHashMap<String, String>()
+            val coversObj = root.optJSONObject("tagCustomCovers")
+            if (coversObj != null) {
+                val keys = coversObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val path = coversObj.optString(key).trim()
+                    if (path.isNotEmpty()) {
+                        tagCustomCovers[key] = path
+                    }
+                }
+            }
+
             MusicLibrarySnapshot(
                 tracks = tracks,
                 playlists = playlists,
                 driveFolders = driveFolders,
                 favoriteTags = favTags,
                 favoriteListTags = favListTags,
-                tagPool = poolTags
+                tagPool = poolTags,
+                tagTrackOrders = tagTrackOrders,
+                tagCustomCovers = tagCustomCovers
             )
         } catch (_: Exception) {
             MusicLibrarySnapshot()

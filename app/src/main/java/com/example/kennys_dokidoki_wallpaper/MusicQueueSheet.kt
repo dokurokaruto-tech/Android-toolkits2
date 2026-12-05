@@ -328,8 +328,7 @@ internal object MusicQueueSheet {
                         Toast.makeText(context, "No songs in $chosenTag", Toast.LENGTH_SHORT).show()
                         return@FavoriteListPickerAdapter
                     }
-                    MusicPlayerController.switchQueuePreservingMode(
-                        context = context,
+                    MusicPlayerController.loadQueueWithoutAutoPlay(
                         tracks = tracks,
                         queueLabel = "#$chosenTag"
                     )

@@ -108,6 +108,32 @@ object MusicPlayerController {
         startTrackAt(index, HistoryMode.SKIP)
     }
 
+    /** 自動再生せずに表示中の再生リスト（キュー）だけを差し替える */
+    fun loadQueueWithoutAutoPlay(tracks: List<MusicTrack>, queueLabel: String) {
+        if (tracks.isEmpty()) {
+            return
+        }
+        val current = _state.value
+        originalQueue = tracks.toList()
+        val nextQueue = if (current.playbackMode == PlaybackMode.SHUFFLE) {
+            tracks.shuffled()
+        } else {
+            tracks.toList()
+        }
+        val activeId = current.currentTrack?.id
+        val matchingIndex = if (activeId != null) {
+            nextQueue.indexOfFirst { it.id == activeId }
+        } else {
+            -1
+        }
+        playHistory.clear()
+        _state.value = current.copy(
+            queue = nextQueue,
+            queueIndex = matchingIndex,
+            queueLabel = queueLabel.ifBlank { "Local Songs" }
+        )
+    }
+
     /** 現在の再生モード（Shuffle / Repeat One / Repeat All）を保ったままキューを丸ごと切り替える */
     fun switchQueuePreservingMode(
         context: Context,

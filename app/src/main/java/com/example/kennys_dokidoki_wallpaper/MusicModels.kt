@@ -153,11 +153,22 @@ data class MusicLibrarySnapshot(
     val driveFolders: List<DriveFolderSource> = emptyList(),
     val favoriteTags: List<String> = emptyList(),
     val favoriteListTags: List<String> = emptyList(),
-    val tagPool: List<String> = emptyList()
+    val tagPool: List<String> = emptyList(),
+    val tagTrackOrders: Map<String, List<String>> = emptyMap(),
+    val tagCustomCovers: Map<String, String> = emptyMap()
 ) {
     fun favoriteTracks(): List<MusicTrack> = tracks.filter { it.isFavorite }
 
-    fun tracksWithTag(tag: String): List<MusicTrack> = tracks.filter { it.hasTag(tag) }
+    fun tracksWithTag(tag: String): List<MusicTrack> {
+        val matched = tracks.filter { it.hasTag(tag) }
+        val savedOrder = tagTrackOrders[tag.trim().lowercase()] ?: return matched
+        if (savedOrder.isEmpty()) {
+            return matched
+        }
+        val orderMap = HashMap<String, Int>(savedOrder.size)
+        savedOrder.forEachIndexed { idx, id -> orderMap.putIfAbsent(id, idx) }
+        return matched.sortedBy { orderMap[it.id] ?: Int.MAX_VALUE }
+    }
 
     fun isFavoriteTag(tag: String): Boolean {
         val clean = tag.trim()
@@ -175,7 +186,13 @@ data class MusicLibrarySnapshot(
         return favoriteListTags.any { it.equals(clean, ignoreCase = true) }
     }
 
+    fun customCoverPathForTag(tag: String): String? {
+        val path = tagCustomCovers[tag.trim().lowercase()] ?: return null
+        return if (path.isNotBlank() && java.io.File(path).isFile) path else null
+    }
+
     fun coverPathForTag(tag: String): String? {
+        customCoverPathForTag(tag)?.let { return it }
         val matched = tracksWithTag(tag)
         return matched.firstOrNull { !it.artPath.isNullOrBlank() }?.artPath
             ?: matched.firstOrNull { !it.thumbPath.isNullOrBlank() }?.thumbPath

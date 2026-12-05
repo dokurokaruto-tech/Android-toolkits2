@@ -1,6 +1,8 @@
 package com.example.kennys_dokidoki_wallpaper
 
+import android.annotation.SuppressLint
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
@@ -103,17 +105,31 @@ internal class MusicPlaylistGridAdapter(
  */
 internal class MusicTrackAdapter(
     private val onTrackClick: (MusicTrack, List<MusicTrack>, Int) -> Unit,
-    private val onMoreClick: (MusicTrack, View) -> Unit
+    private val onMoreClick: (MusicTrack, View) -> Unit,
+    private val onStartDrag: ((RecyclerView.ViewHolder) -> Unit)? = null
 ) : RecyclerView.Adapter<MusicTrackAdapter.Holder>() {
 
-    private var items: List<MusicTrack> = emptyList()
+    private var items: MutableList<MusicTrack> = mutableListOf()
     private var playingTrackId: String? = null
+    private var reorderEnabled: Boolean = false
 
-    fun submit(tracks: List<MusicTrack>, currentTrackId: String?) {
-        items = tracks
+    fun submit(tracks: List<MusicTrack>, currentTrackId: String?, enableReorder: Boolean = false) {
+        items = tracks.toMutableList()
         playingTrackId = currentTrackId
+        reorderEnabled = enableReorder
         notifyDataSetChanged()
     }
+
+    fun moveLocal(from: Int, to: Int) {
+        if (from !in items.indices || to !in items.indices || from == to) {
+            return
+        }
+        val moved = items.removeAt(from)
+        items.add(to, moved)
+        notifyItemMoved(from, to)
+    }
+
+    fun currentTrackIds(): List<String> = items.map { it.id }
 
     fun updatePlaying(currentTrackId: String?) {
         if (playingTrackId == currentTrackId) {
@@ -131,6 +147,7 @@ internal class MusicTrackAdapter(
 
     override fun getItemCount(): Int = items.size
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val track = items[position]
         val ctx = holder.itemView.context
@@ -152,8 +169,31 @@ internal class MusicTrackAdapter(
 
         MusicArtworkBinder.bind(holder.art, holder.placeholder, track.thumbPath, track.artPath)
 
-        holder.itemView.setOnClickListener { onTrackClick(track, items, position) }
-        holder.more.setOnClickListener { view -> onMoreClick(track, view) }
+        holder.itemView.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos in items.indices) {
+                onTrackClick(items[pos], items.toList(), pos)
+            }
+        }
+        holder.more.setOnClickListener { view ->
+            val pos = holder.bindingAdapterPosition
+            if (pos in items.indices) {
+                onMoreClick(items[pos], view)
+            }
+        }
+
+        val showHandle = reorderEnabled && onStartDrag != null
+        holder.dragHandle.visibility = if (showHandle) View.VISIBLE else View.GONE
+        if (showHandle) {
+            holder.dragHandle.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    onStartDrag?.invoke(holder)
+                }
+                false
+            }
+        } else {
+            holder.dragHandle.setOnTouchListener(null)
+        }
     }
 
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
@@ -162,6 +202,7 @@ internal class MusicTrackAdapter(
         val title: TextView = view.findViewById(R.id.tv_track_title)
         val subtitle: TextView = view.findViewById(R.id.tv_track_subtitle)
         val more: ImageButton = view.findViewById(R.id.btn_track_more)
+        val dragHandle: ImageView = view.findViewById(R.id.iv_track_drag_handle)
     }
 }
 
