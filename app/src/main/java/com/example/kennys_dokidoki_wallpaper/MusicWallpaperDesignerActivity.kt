@@ -74,7 +74,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
     private lateinit var spinSfxPrevNext: Spinner
     private lateinit var spinSfxMode: Spinner
     private lateinit var spinSfxQueue: Spinner
+    private lateinit var spinSfxQueueItem: Spinner
     private lateinit var spinSfxPalette: Spinner
+    private lateinit var seekSfxVolume: SeekBar
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -406,8 +408,19 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             }
         )
 
-        // ボタンタップ効果音設定（プリセットごとに保存）
+        // ボタンタップ効果音設定（プリセットごとに保存・音量は全ボタン共通）
         panel.addView(sectionLabel("Button Tap Sounds", dp))
+        seekSfxVolume = addLabeledSlider(
+            parent = panel,
+            label = "Tap Sound Volume",
+            max = 100,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(sfxVolume = p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(sfxVolume = defaults.sfxVolume))
+                syncControlsFromDraft()
+            }
+        )
         spinSfxPlayPause = addSoundSelector(
             parent = panel,
             label = "Play / Pause",
@@ -445,6 +458,16 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             onSelect = { s -> updateDraft(draft.copy(sfxQueue = s)) },
             onReset = {
                 updateDraft(draft.copy(sfxQueue = defaults.sfxQueue))
+                syncControlsFromDraft()
+            }
+        )
+        spinSfxQueueItem = addSoundSelector(
+            parent = panel,
+            label = "Playlist / List Buttons",
+            dp = dp,
+            onSelect = { s -> updateDraft(draft.copy(sfxQueueItem = s)) },
+            onReset = {
+                updateDraft(draft.copy(sfxQueueItem = defaults.sfxQueueItem))
                 syncControlsFromDraft()
             }
         )
@@ -595,10 +618,12 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         switchPaletteIcon.isChecked = draft.showPaletteIcon
         seekPaletteX.progress = ((draft.paletteX - 0.10f) * 100f).toInt().coerceIn(0, 80)
         seekPaletteY.progress = ((draft.paletteY - 0.05f) * 100f).toInt().coerceIn(0, 89)
+        seekSfxVolume.progress = (draft.sfxVolume * 100f).toInt().coerceIn(0, 100)
         spinSfxPlayPause.setSelection(MusicTapSound.entries.indexOf(draft.sfxPlayPause).coerceAtLeast(0))
         spinSfxPrevNext.setSelection(MusicTapSound.entries.indexOf(draft.sfxPrevNext).coerceAtLeast(0))
         spinSfxMode.setSelection(MusicTapSound.entries.indexOf(draft.sfxMode).coerceAtLeast(0))
         spinSfxQueue.setSelection(MusicTapSound.entries.indexOf(draft.sfxQueue).coerceAtLeast(0))
+        spinSfxQueueItem.setSelection(MusicTapSound.entries.indexOf(draft.sfxQueueItem).coerceAtLeast(0))
         spinSfxPalette.setSelection(MusicTapSound.entries.indexOf(draft.sfxPalette).coerceAtLeast(0))
         bindingUi = false
     }
@@ -761,7 +786,7 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                         return
                     }
                     val chosen = options.getOrNull(pos) ?: return
-                    MusicTapSoundPlayer.play(this@MusicWallpaperDesignerActivity, chosen)
+                    MusicTapSoundPlayer.play(this@MusicWallpaperDesignerActivity, chosen, draft.sfxVolume)
                     onSelect(chosen)
                 }
 

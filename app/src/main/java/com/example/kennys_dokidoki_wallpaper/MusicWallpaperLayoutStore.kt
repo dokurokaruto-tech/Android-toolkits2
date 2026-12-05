@@ -35,7 +35,9 @@ data class MusicWallpaperLayout(
     val sfxPrevNext: MusicTapSound = MusicTapSound.NONE,
     val sfxMode: MusicTapSound = MusicTapSound.NONE,
     val sfxQueue: MusicTapSound = MusicTapSound.NONE,
-    val sfxPalette: MusicTapSound = MusicTapSound.NONE
+    val sfxQueueItem: MusicTapSound = MusicTapSound.NONE,
+    val sfxPalette: MusicTapSound = MusicTapSound.NONE,
+    val sfxVolume: Float = 0.85f
 ) {
     companion object {
         val DEFAULT_VALUES = MusicWallpaperLayout(id = "defaults", name = "Default")
@@ -316,7 +318,9 @@ internal object MusicWallpaperLayoutStore {
                     .put("sfxPrevNext", p.sfxPrevNext.key)
                     .put("sfxMode", p.sfxMode.key)
                     .put("sfxQueue", p.sfxQueue.key)
+                    .put("sfxQueueItem", p.sfxQueueItem.key)
                     .put("sfxPalette", p.sfxPalette.key)
+                    .put("sfxVolume", p.sfxVolume.toDouble())
             )
         }
         context.applicationContext
@@ -358,7 +362,9 @@ internal object MusicWallpaperLayoutStore {
                     sfxPrevNext = MusicTapSound.fromKey(o.optString("sfxPrevNext")),
                     sfxMode = MusicTapSound.fromKey(o.optString("sfxMode")),
                     sfxQueue = MusicTapSound.fromKey(o.optString("sfxQueue")),
-                    sfxPalette = MusicTapSound.fromKey(o.optString("sfxPalette"))
+                    sfxQueueItem = MusicTapSound.fromKey(o.optString("sfxQueueItem")),
+                    sfxPalette = MusicTapSound.fromKey(o.optString("sfxPalette")),
+                    sfxVolume = o.optDouble("sfxVolume", 0.85).toFloat().coerceIn(0f, 1f)
                 )
             )
         }

@@ -252,7 +252,7 @@ class MusicLockOverlayService : AccessibilityService() {
         val lockLayout = MusicWallpaperLayoutStore.activeLockLayout.value
         when (hit) {
             MusicWallpaperHit.PlayPause -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPlayPause)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPlayPause, lockLayout.sfxVolume)
                 if (MusicPlayerController.state.value.currentTrack == null) {
                     val tracks = MusicLibraryStore.snapshot.value.tracks
                     if (tracks.isNotEmpty()) {
@@ -263,19 +263,19 @@ class MusicLockOverlayService : AccessibilityService() {
                 }
             }
             MusicWallpaperHit.Previous -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPrevNext)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPrevNext, lockLayout.sfxVolume)
                 MusicPlayerController.previous(applicationContext)
             }
             MusicWallpaperHit.Next -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPrevNext)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPrevNext, lockLayout.sfxVolume)
                 MusicPlayerController.next(applicationContext)
             }
             MusicWallpaperHit.CyclePlayMode -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxMode)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxMode, lockLayout.sfxVolume)
                 MusicPlayerController.cyclePlayMode()
             }
             MusicWallpaperHit.OpenQueue -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxQueue)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxQueue, lockLayout.sfxVolume)
                 runCatching {
                     startActivity(MusicQueueSheetActivity.createIntent(applicationContext))
                 }

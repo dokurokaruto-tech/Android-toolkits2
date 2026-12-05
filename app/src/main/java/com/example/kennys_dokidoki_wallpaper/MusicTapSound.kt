@@ -19,7 +19,8 @@ enum class MusicTapSound(val key: String, val label: String) {
 
 /**
  * ミュージックプレイヤー専用ボタンタップ効果音の低遅延 SoundPool 再生ドライバ。
- * AudioFocus を奪わず音楽再生に重ねて即時発音する。
+ * USAGE_MEDIA ストリームを使うことでマナーモード（バイブ／通知OFF）でも確実に発音し、
+ * AudioFocus は奪わず音楽再生に重ねて鳴らす。
  */
 internal object MusicTapSoundPlayer {
 
@@ -32,6 +33,7 @@ internal object MusicTapSoundPlayer {
     private var notesId: Int = 0
     private val loadedIds = HashSet<Int>()
     private var pendingSound: MusicTapSound = MusicTapSound.NONE
+    private var pendingVolume: Float = DEFAULT_VOLUME
 
     fun preload(context: Context) {
         synchronized(lock) {
@@ -39,8 +41,12 @@ internal object MusicTapSoundPlayer {
         }
     }
 
-    fun play(context: Context, sound: MusicTapSound) {
+    fun play(context: Context, sound: MusicTapSound, volume: Float = DEFAULT_VOLUME) {
         if (sound == MusicTapSound.NONE) {
+            return
+        }
+        val clampedVol = volume.coerceIn(0f, 1f)
+        if (clampedVol <= 0.001f) {
             return
         }
         synchronized(lock) {
@@ -51,9 +57,10 @@ internal object MusicTapSoundPlayer {
                 return
             }
             if (sampleId in loadedIds) {
-                sp.play(sampleId, DEFAULT_VOLUME, DEFAULT_VOLUME, 1, 0, 1.0f)
+                sp.play(sampleId, clampedVol, clampedVol, 1, 0, 1.0f)
             } else {
                 pendingSound = sound
+                pendingVolume = clampedVol
             }
         }
     }
@@ -69,8 +76,8 @@ internal object MusicTapSoundPlayer {
             return
         }
         val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build()
         val sp = SoundPool.Builder()
             .setMaxStreams(MAX_STREAMS)
@@ -83,8 +90,9 @@ internal object MusicTapSoundPlayer {
             synchronized(lock) {
                 loadedIds.add(sampleId)
                 if (sampleId == sampleIdFor(pendingSound)) {
+                    val vol = pendingVolume
                     pendingSound = MusicTapSound.NONE
-                    loadedPool.play(sampleId, DEFAULT_VOLUME, DEFAULT_VOLUME, 1, 0, 1.0f)
+                    loadedPool.play(sampleId, vol, vol, 1, 0, 1.0f)
                 }
             }
         }

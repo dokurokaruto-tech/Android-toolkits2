@@ -85,7 +85,11 @@ internal object MusicQueueSheet {
             textSize = 13f
             setTextColor(COLOR_SECONDARY)
             setPadding(0, (2 * dp).toInt(), 0, 0)
-            setOnClickListener { MusicPlayerController.cyclePlayMode() }
+            setOnClickListener {
+                val layout = activeSfxLayout(context)
+                MusicTapSoundPlayer.play(context, layout.sfxMode, layout.sfxVolume)
+                MusicPlayerController.cyclePlayMode()
+            }
         }
         titleCol.addView(tvTitle)
         titleCol.addView(tvSubtitle)
@@ -189,10 +193,12 @@ internal object MusicQueueSheet {
 
         // 右端の大きめなリスト切替ボタン（タップでプレビュー表示のみ更新。再生開始まで実キューは変えない）
         listButton.setOnClickListener {
+            playListSound(context)
             showFavoriteListPicker(
                 context = context,
                 displayedLabel = previewLabel ?: MusicPlayerController.state.value.queueLabel
             ) { chosenTag, tracks ->
+                playListSound(context)
                 previewLabel = "#$chosenTag"
                 previewTracks = tracks.toMutableList()
                 renderCurrentView(MusicPlayerController.state.value)
@@ -203,6 +209,7 @@ internal object MusicQueueSheet {
         adapter = QueueAdapter(
             accentColor = accent,
             onItemClick = { pos ->
+                playListSound(context)
                 val pTracks = previewTracks
                 val pLabel = previewLabel
                 if (pTracks != null && pLabel != null && pos in pTracks.indices) {
@@ -401,6 +408,20 @@ internal object MusicQueueSheet {
         pickerDialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
         pickerDialog.behavior.skipCollapsed = true
         pickerDialog.show()
+    }
+
+    private fun activeSfxLayout(context: Context): MusicWallpaperLayout {
+        val km = context.getSystemService(android.app.KeyguardManager::class.java)
+        return if (km?.isKeyguardLocked == true) {
+            MusicWallpaperLayoutStore.activeLockLayout.value
+        } else {
+            MusicWallpaperLayoutStore.activeLayout.value
+        }
+    }
+
+    private fun playListSound(context: Context) {
+        val layout = activeSfxLayout(context)
+        MusicTapSoundPlayer.play(context, layout.sfxQueueItem, layout.sfxVolume)
     }
 
     private fun buildGrabber(context: Context, dp: Float): View = View(context).apply {

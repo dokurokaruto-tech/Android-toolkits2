@@ -80,23 +80,28 @@ internal class MusicNowPlayingDialog(
 
         btnDismiss.setOnClickListener { dlg.dismiss() }
         btnMode.setOnClickListener {
-            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxMode)
+            val l = MusicWallpaperLayoutStore.activeLayout.value
+            MusicTapSoundPlayer.play(context, l.sfxMode, l.sfxVolume)
             MusicPlayerController.cyclePlayMode()
         }
         btnPrev.setOnClickListener {
-            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxPrevNext)
+            val l = MusicWallpaperLayoutStore.activeLayout.value
+            MusicTapSoundPlayer.play(context, l.sfxPrevNext, l.sfxVolume)
             MusicPlayerController.previous(context)
         }
         btnPlayPause.setOnClickListener {
-            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxPlayPause)
+            val l = MusicWallpaperLayoutStore.activeLayout.value
+            MusicTapSoundPlayer.play(context, l.sfxPlayPause, l.sfxVolume)
             MusicPlayerController.togglePlayPause(context)
         }
         btnNext.setOnClickListener {
-            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxPrevNext)
+            val l = MusicWallpaperLayoutStore.activeLayout.value
+            MusicTapSoundPlayer.play(context, l.sfxPrevNext, l.sfxVolume)
             MusicPlayerController.next(context)
         }
         btnQueue.setOnClickListener {
-            MusicTapSoundPlayer.play(context, MusicWallpaperLayoutStore.activeLayout.value.sfxQueue)
+            val l = MusicWallpaperLayoutStore.activeLayout.value
+            MusicTapSoundPlayer.play(context, l.sfxQueue, l.sfxVolume)
             MusicQueueSheet.show(context)
         }
 

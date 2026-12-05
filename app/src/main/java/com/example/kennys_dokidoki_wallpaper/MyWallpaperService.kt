@@ -1793,7 +1793,7 @@ class MyWallpaperService : WallpaperService() {
             val layout = MusicWallpaperLayoutStore.activeLayout.value
             return when (val hit = musicRenderer.hitTest(x, y)) {
                 MusicWallpaperHit.PlayPause -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.sfxPlayPause)
+                    MusicTapSoundPlayer.play(applicationContext, layout.sfxPlayPause, layout.sfxVolume)
                     MusicLibraryStore.ensureLoaded(applicationContext)
                     if (MusicPlayerController.state.value.currentTrack == null) {
                         val tracks = MusicLibraryStore.snapshot.value.tracks
@@ -1806,22 +1806,22 @@ class MyWallpaperService : WallpaperService() {
                     true
                 }
                 MusicWallpaperHit.Previous -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.sfxPrevNext)
+                    MusicTapSoundPlayer.play(applicationContext, layout.sfxPrevNext, layout.sfxVolume)
                     MusicPlayerController.previous(applicationContext)
                     true
                 }
                 MusicWallpaperHit.Next -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.sfxPrevNext)
+                    MusicTapSoundPlayer.play(applicationContext, layout.sfxPrevNext, layout.sfxVolume)
                     MusicPlayerController.next(applicationContext)
                     true
                 }
                 MusicWallpaperHit.CyclePlayMode -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.sfxMode)
+                    MusicTapSoundPlayer.play(applicationContext, layout.sfxMode, layout.sfxVolume)
                     MusicPlayerController.cyclePlayMode()
                     true
                 }
                 MusicWallpaperHit.OpenQueue -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.sfxQueue)
+                    MusicTapSoundPlayer.play(applicationContext, layout.sfxQueue, layout.sfxVolume)
                     runCatching {
                         startActivity(MusicQueueSheetActivity.createIntent(applicationContext))
                     }
@@ -1835,7 +1835,7 @@ class MyWallpaperService : WallpaperService() {
                     true
                 }
                 MusicWallpaperHit.OpenColorPicker -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.sfxPalette)
+                    MusicTapSoundPlayer.play(applicationContext, layout.sfxPalette, layout.sfxVolume)
                     MusicLibraryStore.ensureLoaded(applicationContext)
                     val track = MusicPlayerController.state.value.currentTrack
                         ?: MusicLibraryStore.snapshot.value.tracks.firstOrNull()
