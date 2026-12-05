@@ -74,6 +74,11 @@ private object ToolFinderSpec {
 
 class MyWallpaperService : WallpaperService() {
 
+    private enum class DrawForceMode {
+        VISIBLE_ONLY,
+        FORCE
+    }
+
     override fun onCreateEngine(): Engine {
         return MyEngine()
     }
@@ -181,9 +186,17 @@ class MyWallpaperService : WallpaperService() {
                         powerHandler.post {
                             onScreenTurnedOff()
                             if (activeSourceKind == WallpaperSourceKind.MUSIC) {
-                                lockMorphAnimator?.cancel()
-                                lockMorphAnimator = null
-                                lockMorphProgress = 1f
+                                prepareLockFrameForNextWake()
+                            }
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        powerHandler.post {
+                            if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                val km = getSystemService(android.app.KeyguardManager::class.java)
+                                if (km?.isKeyguardLocked == true && lockMorphProgress < 0.999f) {
+                                    prepareLockFrameForNextWake()
+                                }
                             }
                         }
                     }
@@ -279,6 +292,7 @@ class MyWallpaperService : WallpaperService() {
             ContextCompat.registerReceiver(applicationContext, tapReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             val lockFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
             }
             ContextCompat.registerReceiver(applicationContext, systemLockReceiver, lockFilter, ContextCompat.RECEIVER_EXPORTED)
@@ -1050,8 +1064,10 @@ class MyWallpaperService : WallpaperService() {
             }
         }
 
-        private fun draw() {
-            if (!engineVisible) return
+        private fun draw(forceMode: DrawForceMode = DrawForceMode.VISIBLE_ONLY) {
+            if (!engineVisible && forceMode == DrawForceMode.VISIBLE_ONLY) {
+                return
+            }
             val canvas: Canvas = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) surfaceHolder.lockHardwareCanvas() else surfaceHolder.lockCanvas()
             } catch (e: Exception) { null } ?: return
@@ -1721,6 +1737,20 @@ class MyWallpaperService : WallpaperService() {
             }
             musicVizScheduled = true
             android.view.Choreographer.getInstance().postFrameCallback(musicVizFrameCallback)
+        }
+
+        /**
+         * 画面消灯時・点灯直前に Surface のフロントバッファ自体をロック画面レイアウトへ
+         * 先行描画しておく。これにより次回の電源ON時にホーム画面レイアウトが一瞬映るのを防ぐ。
+         */
+        private fun prepareLockFrameForNextWake() {
+            lockMorphAnimator?.cancel()
+            lockMorphAnimator = null
+            lockMorphProgress = 1f
+            musicVizBands.fill(0f)
+            if (surfaceHolder.surface?.isValid == true) {
+                draw(DrawForceMode.FORCE)
+            }
         }
 
         /** ロック解除時にロック画面レイアウト(1f)からホーム画面レイアウト(0f)へ滑らかにモーフィングする */
