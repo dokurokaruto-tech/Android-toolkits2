@@ -214,6 +214,82 @@ object MusicLibraryStore {
         }
     }
 
+    fun toggleFavoriteTag(context: Context, tag: String): Boolean {
+        val clean = tag.trim().removePrefix("#").trim()
+        if (clean.isEmpty()) {
+            return false
+        }
+        var nowFavorite = false
+        update(context) { current ->
+            val exists = current.favoriteTags.any { it.equals(clean, ignoreCase = true) }
+            val nextFavs = if (exists) {
+                nowFavorite = false
+                current.favoriteTags.filterNot { it.equals(clean, ignoreCase = true) }
+            } else {
+                nowFavorite = true
+                current.favoriteTags + clean
+            }
+            val nextPool = if (current.tagPool.none { it.equals(clean, ignoreCase = true) }) {
+                current.tagPool + clean
+            } else {
+                current.tagPool
+            }
+            current.copy(favoriteTags = nextFavs, tagPool = nextPool)
+        }
+        return nowFavorite
+    }
+
+    fun setFavoriteTags(context: Context, tags: List<String>) {
+        val cleaned = tags.map { it.trim().removePrefix("#").trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        update(context) { current ->
+            val nextPool = (current.tagPool + cleaned).distinctBy { it.lowercase() }
+            current.copy(favoriteTags = cleaned, tagPool = nextPool)
+        }
+    }
+
+    fun addTagToPool(context: Context, tag: String) {
+        val clean = tag.trim().removePrefix("#").trim()
+        if (clean.isEmpty()) {
+            return
+        }
+        update(context) { current ->
+            if (current.tagPool.any { it.equals(clean, ignoreCase = true) }) {
+                current
+            } else {
+                current.copy(tagPool = current.tagPool + clean)
+            }
+        }
+    }
+
+    /** 指定タグを付与する楽曲セットを一括更新する（ジャケット複数選択用） */
+    fun setTracksForTag(context: Context, tag: String, selectedTrackIds: Set<String>) {
+        val clean = tag.trim().removePrefix("#").trim()
+        if (clean.isEmpty()) {
+            return
+        }
+        update(context) { current ->
+            val nextPool = if (current.tagPool.none { it.equals(clean, ignoreCase = true) }) {
+                current.tagPool + clean
+            } else {
+                current.tagPool
+            }
+            val updatedTracks = current.tracks.map { track ->
+                val shouldHave = track.id in selectedTrackIds
+                val hasCustom = track.tags.any { it.equals(clean, ignoreCase = true) }
+                when {
+                    shouldHave && !hasCustom -> track.copy(tags = track.tags + clean)
+                    !shouldHave && hasCustom -> track.copy(
+                        tags = track.tags.filterNot { it.equals(clean, ignoreCase = true) }
+                    )
+                    else -> track
+                }
+            }
+            current.copy(tracks = updatedTracks, tagPool = nextPool)
+        }
+    }
+
     fun toggleFavorite(context: Context, trackId: String) {
         update(context) { current ->
             current.copy(
@@ -462,6 +538,8 @@ object MusicLibraryStore {
                 })
             }
         })
+        root.put("favoriteTags", JSONArray(snapshot.favoriteTags))
+        root.put("tagPool", JSONArray(snapshot.tagPool))
         return root.toString()
     }
 
@@ -555,7 +633,34 @@ object MusicLibraryStore {
                 }
             }
 
-            MusicLibrarySnapshot(tracks = tracks, playlists = playlists, driveFolders = driveFolders)
+            val favTags = mutableListOf<String>()
+            val favArr = root.optJSONArray("favoriteTags")
+            if (favArr != null) {
+                for (i in 0 until favArr.length()) {
+                    val t = favArr.optString(i).trim()
+                    if (t.isNotEmpty()) {
+                        favTags.add(t)
+                    }
+                }
+            }
+            val poolTags = mutableListOf<String>()
+            val poolArr = root.optJSONArray("tagPool")
+            if (poolArr != null) {
+                for (i in 0 until poolArr.length()) {
+                    val t = poolArr.optString(i).trim()
+                    if (t.isNotEmpty()) {
+                        poolTags.add(t)
+                    }
+                }
+            }
+
+            MusicLibrarySnapshot(
+                tracks = tracks,
+                playlists = playlists,
+                driveFolders = driveFolders,
+                favoriteTags = favTags,
+                tagPool = poolTags
+            )
         } catch (_: Exception) {
             MusicLibrarySnapshot()
         }

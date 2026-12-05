@@ -29,7 +29,6 @@ import kotlinx.coroutines.launch
  */
 internal class MusicNowPlayingDialog(
     private val context: Context,
-    private val onAddToPlaylist: (MusicTrack) -> Unit,
     private val onEditTags: (MusicTrack) -> Unit = {}
 ) {
 
@@ -64,7 +63,6 @@ internal class MusicNowPlayingDialog(
         }
 
         val btnDismiss = view.findViewById<ImageButton>(R.id.btn_now_dismiss)
-        val btnAddPlaylist = view.findViewById<ImageButton>(R.id.btn_now_add_playlist)
         val ivPlaceholder = view.findViewById<ImageView>(R.id.iv_now_placeholder)
         val ivArt = view.findViewById<ImageView>(R.id.iv_now_art)
         val tvTitle = view.findViewById<TextView>(R.id.tv_now_title)
@@ -81,9 +79,6 @@ internal class MusicNowPlayingDialog(
         val btnQueue = view.findViewById<ImageButton>(R.id.btn_now_queue)
 
         btnDismiss.setOnClickListener { dlg.dismiss() }
-        btnAddPlaylist.setOnClickListener {
-            MusicPlayerController.state.value.currentTrack?.let(onAddToPlaylist)
-        }
         btnMode.setOnClickListener { MusicPlayerController.cyclePlayMode() }
         btnPrev.setOnClickListener { MusicPlayerController.previous(context) }
         btnPlayPause.setOnClickListener { MusicPlayerController.togglePlayPause(context) }
@@ -142,7 +137,6 @@ internal class MusicNowPlayingDialog(
                     tvElapsed.setTextColor(theme.mutedForegroundArgb)
                     tvDuration.setTextColor(theme.mutedForegroundArgb)
                     btnDismiss.setColorFilter(theme.foregroundArgb)
-                    btnAddPlaylist.setColorFilter(theme.foregroundArgb)
                     btnPrev.setColorFilter(theme.foregroundArgb)
                     btnNext.setColorFilter(theme.foregroundArgb)
                     btnQueue.setColorFilter(theme.foregroundArgb)

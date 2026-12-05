@@ -321,7 +321,7 @@ internal class MusicSmartImportDialog(
             folderId = sample.folderId,
             folderName = sample.folderName,
             entries = folderItems.map { it.entry },
-            syncPlaylist = true,
+            syncPlaylist = false,
             coverEntry = sample.coverEntry
         ) { _, _ ->
             if (rest.isNotEmpty()) {

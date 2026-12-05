@@ -31,7 +31,7 @@ internal object MusicSongPickerSheet {
 
     private const val GRID_COLUMNS = 3
 
-    fun show(context: Context, playlist: MusicPlaylist) {
+    fun showForTag(context: Context, tagName: String) {
         val allTracks = MusicLibraryStore.snapshot.value.tracks
         if (allTracks.isEmpty()) {
             Toast.makeText(context, "No songs available", Toast.LENGTH_SHORT).show()
@@ -39,7 +39,9 @@ internal object MusicSongPickerSheet {
         }
 
         val dp = context.resources.displayMetrics.density
-        val selectedIds = LinkedHashSet<String>(playlist.trackIds)
+        val selectedIds = LinkedHashSet<String>(
+            allTracks.filter { it.hasTag(tagName) }.map { it.id }
+        )
         val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
 
         val root = LinearLayout(context).apply {
@@ -66,7 +68,7 @@ internal object MusicSongPickerSheet {
             setOnClickListener { dialog.dismiss() }
         }
         val tvTitle = TextView(context).apply {
-            text = playlist.name
+            text = "#$tagName"
             textSize = 17f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
@@ -88,12 +90,7 @@ internal object MusicSongPickerSheet {
         refreshDoneLabel()
 
         btnDone.setOnClickListener {
-            val removedIds = playlist.trackIds.filterNot { it in selectedIds }
-            removedIds.forEach { MusicLibraryStore.removeTrackFromPlaylist(context, playlist.id, it) }
-            val addedIds = selectedIds.filterNot { it in playlist.trackIds }
-            if (addedIds.isNotEmpty()) {
-                MusicLibraryStore.addTracksToPlaylist(context, playlist.id, addedIds)
-            }
+            MusicLibraryStore.setTracksForTag(context, tagName, selectedIds)
             dialog.dismiss()
         }
 

@@ -33,16 +33,6 @@
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:layout_weight="1" />
-
-        <ImageButton
-            android:id="@+id/btn_now_add_playlist"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Add to playlist"
-            android:src="@drawable/ic_md3_playlist_add"
-            app:tint="@color/music_accent"
-            tools:ignore="HardcodedText" />
     </LinearLayout>
 
     <!-- アルバムアート (1:1 正方形) -->

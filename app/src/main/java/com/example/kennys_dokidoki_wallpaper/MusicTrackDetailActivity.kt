@@ -29,6 +29,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -65,6 +66,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
 
     private lateinit var originalTrack: MusicTrack
     private var pendingCoverBytes: ByteArray? = null
+    private val selectedTags = LinkedHashMap<String, String>()
     private var loopEnabled: Boolean = false
     private var loopStartMs: Long = 0L
     private var loopEndMs: Long = 0L
@@ -75,7 +77,8 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     private lateinit var etTitle: EditText
     private lateinit var etArtist: EditText
     private lateinit var etAlbum: EditText
-    private lateinit var etTags: EditText
+    private lateinit var chipGroupTags: ChipGroup
+    private lateinit var tvTagPoolEmpty: TextView
     private lateinit var tvAutoTags: TextView
     private lateinit var switchLoop: SwitchMaterial
     private lateinit var loopControlsContainer: View
@@ -121,6 +124,13 @@ class MusicTrackDetailActivity : AppCompatActivity() {
             return
         }
         originalTrack = found
+        selectedTags.clear()
+        for (t in found.tags) {
+            val clean = t.trim()
+            if (clean.isNotEmpty()) {
+                selectedTags[clean.lowercase()] = clean
+            }
+        }
         loopEnabled = found.loopEnabled
         loopStartMs = found.loopStartMs.coerceAtLeast(0L)
         loopEndMs = if (found.loopEndMs > 0L) {
@@ -245,28 +255,51 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         etAlbum = addField(infoCard, "Album", "Album name", dp)
         content.addView(infoCard)
 
-        // タグカード
+        // タグカード（既存タグからタップ選択・お気に入りタグを最上部に優先表示）
         content.addView(sectionHeader("TAGS", dp))
         val tagCard = cardBox(dp)
-        etTags = addField(tagCard, "Custom Tags (comma-separated)", "e.g. Pop, Chill, Focus", dp)
+        val tagHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (8 * dp).toInt())
+        }
+        tagHeaderRow.addView(TextView(this).apply {
+            text = "Tap to select tags (★ Favorites first)"
+            textSize = 12f
+            setTextColor(Color.parseColor("#9A96A8"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        tagHeaderRow.addView(TextView(this).apply {
+            text = "+ New Tag"
+            textSize = 12.5f
+            setTextColor(accent)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding((8 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt())
+            setOnClickListener { showCreateTagDialog() }
+        })
+        tagCard.addView(tagHeaderRow)
+
+        chipGroupTags = ChipGroup(this).apply {
+            chipSpacingHorizontal = (6 * dp).toInt()
+            chipSpacingVertical = (6 * dp).toInt()
+        }
+        tagCard.addView(chipGroupTags)
+
+        tvTagPoolEmpty = TextView(this).apply {
+            text = "No tags yet. Tap + New Tag to create one."
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#7D798A"))
+            setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
+            visibility = View.GONE
+        }
+        tagCard.addView(tvTagPoolEmpty)
+
         tvAutoTags = TextView(this).apply {
             textSize = 11.5f
             setTextColor(Color.parseColor("#8E8A9B"))
-            setPadding(0, (6 * dp).toInt(), 0, 0)
+            setPadding(0, (10 * dp).toInt(), 0, 0)
         }
         tagCard.addView(tvAutoTags)
-
-        val existingCustom = MusicLibraryStore.snapshot.value.allCustomTags()
-        if (existingCustom.isNotEmpty()) {
-            val tvPickTag = TextView(this).apply {
-                text = "+ Pick Existing Tag"
-                textSize = 12.5f
-                setTextColor(accent)
-                setPadding(0, (10 * dp).toInt(), 0, (2 * dp).toInt())
-                setOnClickListener { showExistingTagPicker(existingCustom) }
-            }
-            tagCard.addView(tvPickTag)
-        }
         content.addView(tagCard)
 
         // シームレスループカード (Repeat One)
@@ -450,7 +483,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         etTitle.setText(originalTrack.title)
         etArtist.setText(originalTrack.artist)
         etAlbum.setText(originalTrack.album)
-        etTags.setText(originalTrack.tags.joinToString(", "))
+        renderTagChips()
 
         val autoTags = originalTrack.autoTags()
         tvAutoTags.text = if (autoTags.isNotEmpty()) {
@@ -564,11 +597,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         val title = etTitle.text?.toString().orEmpty().trim()
         val artist = etArtist.text?.toString().orEmpty().trim()
         val album = etAlbum.text?.toString().orEmpty().trim()
-        val customTags = etTags.text?.toString().orEmpty()
-            .split(',', '、', '\n')
-            .map { it.trim().removePrefix("#").trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
+        val customTags = selectedTags.values.toList()
 
         if (title.isEmpty()) {
             Toast.makeText(this, "Enter a song title", Toast.LENGTH_SHORT).show()
@@ -638,16 +667,79 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         btnSyncDrive.isEnabled = !busy
     }
 
-    private fun showExistingTagPicker(tags: List<String>) {
-        AlertDialog.Builder(this)
-            .setTitle("Select Existing Tag")
-            .setItems(tags.toTypedArray()) { _, which ->
-                val picked = tags[which]
-                val cur = etTags.text.toString().trim()
-                val next = if (cur.isEmpty()) picked else "$cur, $picked"
-                etTags.setText(next)
-                etTags.setSelection(next.length)
+    private fun renderTagChips() {
+        chipGroupTags.removeAllViews()
+        val dp = resources.displayMetrics.density
+        val accent = ContextCompat.getColor(this, R.color.music_accent)
+        val snap = MusicLibraryStore.snapshot.value
+        val autoLower = originalTrack.autoTags().map { it.lowercase() }.toHashSet()
+        val titleLower = originalTrack.title.trim().lowercase()
+
+        // お気に入りタグ最優先でプール全タグを並べる（曲名と一致するものは除外）
+        val allPool = snap.allTagsWithCount()
+            .map { it.first }
+            .filter { it.lowercase() != titleLower && it.lowercase() !in autoLower }
+            .toMutableList()
+        for (sel in selectedTags.values) {
+            if (allPool.none { it.equals(sel, ignoreCase = true) }) {
+                allPool.add(sel)
             }
+        }
+
+        tvTagPoolEmpty.visibility = if (allPool.isEmpty()) View.VISIBLE else View.GONE
+        for (tag in allPool) {
+            val key = tag.lowercase()
+            val isSelected = key in selectedTags
+            val isFav = snap.isFavoriteTag(tag)
+            val prefix = when {
+                isSelected && isFav -> "✓ ★ "
+                isSelected -> "✓ "
+                isFav -> "★ "
+                else -> ""
+            }
+            val pill = TextView(this).apply {
+                text = "$prefix#$tag"
+                textSize = 13f
+                setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#CAC4D0"))
+                setPadding((12 * dp).toInt(), (7 * dp).toInt(), (12 * dp).toInt(), (7 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 16 * dp
+                    setColor(if (isSelected) accent else 0xFF282634.toInt())
+                    if (!isSelected && isFav) {
+                        setStroke((1 * dp).toInt(), accent)
+                    }
+                }
+                setOnClickListener {
+                    if (key in selectedTags) {
+                        selectedTags.remove(key)
+                    } else {
+                        selectedTags[key] = tag
+                    }
+                    renderTagChips()
+                }
+            }
+            chipGroupTags.addView(pill)
+        }
+    }
+
+    private fun showCreateTagDialog() {
+        val input = EditText(this).apply {
+            hint = "New tag name"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("New Tag")
+            .setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val name = input.text?.toString().orEmpty().trim().removePrefix("#").trim()
+                if (name.isEmpty()) {
+                    return@setPositiveButton
+                }
+                MusicLibraryStore.addTagToPool(this, name)
+                selectedTags[name.lowercase()] = name
+                renderTagChips()
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 

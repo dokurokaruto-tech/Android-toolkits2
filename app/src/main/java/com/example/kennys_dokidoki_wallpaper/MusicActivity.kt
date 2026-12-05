@@ -43,11 +43,9 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private sealed class DetailScreen {
-        data object AllPlaylists : DetailScreen()
         data object LocalSongs : DetailScreen()
         data object AllTags : DetailScreen()
         data class Tag(val tagName: String) : DetailScreen()
-        data class Playlist(val playlistId: String) : DetailScreen()
     }
 
     private var activeTabId: Int = R.id.music_nav_library
@@ -60,10 +58,9 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var detailPanel: View
     private lateinit var bottomNav: BottomNavigationView
 
-    private lateinit var tvPlaylistsCount: TextView
     private lateinit var tvLocalSongsCount: TextView
     private lateinit var tvTagsCount: TextView
-    private lateinit var libraryPlaylistEmpty: View
+    private lateinit var libraryFavoriteEmpty: View
 
     private lateinit var tvHomeDriveEmpty: View
     private lateinit var tvHomeTracksEmpty: View
@@ -89,8 +86,7 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var btnMiniPlayPause: ImageButton
     private lateinit var progressMini: ProgressBar
 
-    private lateinit var libraryPlaylistAdapter: MusicPlaylistGridAdapter
-    private lateinit var detailPlaylistAdapter: MusicPlaylistGridAdapter
+    private lateinit var favoriteTagAdapter: MusicFavoriteTagGridAdapter
     private lateinit var detailTrackAdapter: MusicTrackAdapter
     private lateinit var detailTagAdapter: MusicTagListAdapter
     private lateinit var homeDriveAdapter: MusicSavedDriveAdapter
@@ -145,10 +141,9 @@ class MusicActivity : AppCompatActivity() {
         tabSearch = findViewById(R.id.music_tab_search)
         detailPanel = findViewById(R.id.music_detail_panel)
 
-        tvPlaylistsCount = findViewById(R.id.tv_playlists_count)
         tvLocalSongsCount = findViewById(R.id.tv_local_songs_count)
         tvTagsCount = findViewById(R.id.tv_tags_count)
-        libraryPlaylistEmpty = findViewById(R.id.layout_library_playlist_empty)
+        libraryFavoriteEmpty = findViewById(R.id.layout_library_playlist_empty)
 
         tvHomeDriveEmpty = findViewById(R.id.tv_home_drive_empty)
         tvHomeTracksEmpty = findViewById(R.id.tv_home_tracks_empty)
@@ -176,19 +171,14 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun setupAdapters() {
-        libraryPlaylistAdapter = MusicPlaylistGridAdapter(
-            onClick = { openDetail(DetailScreen.Playlist(it.id)) },
-            onLongClick = { pl, anchor -> showPlaylistMenu(pl, anchor) }
+        favoriteTagAdapter = MusicFavoriteTagGridAdapter(
+            onClick = { tag -> openDetail(DetailScreen.Tag(tag)) },
+            onLongClick = { tag, anchor -> showTagMenu(tag, anchor) }
         )
         findViewById<RecyclerView>(R.id.recycler_library_playlists).apply {
             layoutManager = GridLayoutManager(this@MusicActivity, PLAYLIST_GRID_COLUMNS)
-            adapter = libraryPlaylistAdapter
+            adapter = favoriteTagAdapter
         }
-
-        detailPlaylistAdapter = MusicPlaylistGridAdapter(
-            onClick = { openDetail(DetailScreen.Playlist(it.id)) },
-            onLongClick = { pl, anchor -> showPlaylistMenu(pl, anchor) }
-        )
 
         detailTrackAdapter = MusicTrackAdapter(
             onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx) },
@@ -197,7 +187,8 @@ class MusicActivity : AppCompatActivity() {
 
         detailTagAdapter = MusicTagListAdapter(
             onTagClick = { tag -> openDetail(DetailScreen.Tag(tag)) },
-            onTagPlayClick = { tag -> playTracksForTag(tag, shuffled = false) }
+            onTagPlayClick = { tag -> playTracksForTag(tag, shuffled = false) },
+            onTagFavoriteClick = { tag -> MusicLibraryStore.toggleFavoriteTag(this, tag) }
         )
 
         homeDriveAdapter = MusicSavedDriveAdapter(
@@ -231,10 +222,14 @@ class MusicActivity : AppCompatActivity() {
     private fun setupListeners() {
         findViewById<View>(R.id.btn_library_import).setOnClickListener { openDriveDialog(null) }
         findViewById<View>(R.id.btn_home_import_drive).setOnClickListener { openDriveDialog(null) }
-        findViewById<View>(R.id.btn_empty_import_drive).setOnClickListener { openDriveDialog(null) }
+        findViewById<View>(R.id.btn_favorite_list_add).setOnClickListener {
+            MusicTagPickerSheet.showForFavoriteList(this)
+        }
+        findViewById<View>(R.id.btn_empty_import_drive).setOnClickListener {
+            MusicTagPickerSheet.showForFavoriteList(this)
+        }
         findViewById<View>(R.id.btn_library_add).setOnClickListener { showAddMenu(it) }
 
-        findViewById<View>(R.id.row_music_playlists).setOnClickListener { openDetail(DetailScreen.AllPlaylists) }
         findViewById<View>(R.id.row_music_local_songs).setOnClickListener { openDetail(DetailScreen.LocalSongs) }
         findViewById<View>(R.id.row_music_tags).setOnClickListener { openDetail(DetailScreen.AllTags) }
 
@@ -304,12 +299,11 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun renderLibrary(snap: MusicLibrarySnapshot) {
-        tvPlaylistsCount.text = snap.playlists.size.toString()
         tvLocalSongsCount.text = snap.tracks.size.toString()
         tvTagsCount.text = snap.allTagsWithCount().size.toString()
 
-        libraryPlaylistAdapter.submit(snap)
-        libraryPlaylistEmpty.visibility = if (snap.playlists.isEmpty()) View.VISIBLE else View.GONE
+        favoriteTagAdapter.submit(snap)
+        libraryFavoriteEmpty.visibility = if (snap.favoriteTags.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun renderHome(snap: MusicLibrarySnapshot) {
@@ -353,76 +347,41 @@ class MusicActivity : AppCompatActivity() {
                 detailPlayButtons.visibility = if (snap.tracks.isEmpty()) View.GONE else View.VISIBLE
                 showTrackDetailList(snap.tracks, currentId, "Import songs from Google Drive or device storage.")
             }
-            DetailScreen.AllPlaylists -> {
-                cardDetailArt.visibility = View.GONE
-                tvDetailTitle.text = getString(R.string.music_playlists)
-                tvDetailSubtitle.text = "${snap.playlists.size} playlists"
-                btnDetailAction.visibility = View.VISIBLE
-                btnDetailKebab.visibility = View.GONE
-                btnDetailAction.text = "+ New"
-                btnDetailAction.setOnClickListener { showCreatePlaylistDialog() }
-                detailPlayButtons.visibility = View.GONE
-                if (recyclerDetail.adapter !== detailPlaylistAdapter) {
-                    recyclerDetail.layoutManager = GridLayoutManager(this, PLAYLIST_GRID_COLUMNS)
-                    recyclerDetail.adapter = detailPlaylistAdapter
-                }
-                detailPlaylistAdapter.submit(snap)
-                tvDetailEmpty.visibility = if (snap.playlists.isEmpty()) View.VISIBLE else View.GONE
-                tvDetailEmpty.text = "No playlists yet."
-            }
             DetailScreen.AllTags -> {
                 val tags = snap.allTagsWithCount()
                 cardDetailArt.visibility = View.GONE
                 tvDetailTitle.text = "Tags"
-                tvDetailSubtitle.text = "${tags.size} tags (artist & album auto-tagged)"
-                btnDetailAction.visibility = View.GONE
+                tvDetailSubtitle.text = "${tags.size} tags · ★ Favorites pinned to top"
+                btnDetailAction.visibility = View.VISIBLE
+                btnDetailAction.text = "+ New Tag"
+                btnDetailAction.setOnClickListener { showCreateTagDialog() }
                 btnDetailKebab.visibility = View.GONE
                 detailPlayButtons.visibility = View.GONE
                 if (recyclerDetail.adapter !== detailTagAdapter) {
                     recyclerDetail.layoutManager = LinearLayoutManager(this)
                     recyclerDetail.adapter = detailTagAdapter
                 }
-                detailTagAdapter.submit(tags)
+                detailTagAdapter.submit(tags, snap.favoriteTags)
                 tvDetailEmpty.visibility = if (tags.isEmpty()) View.VISIBLE else View.GONE
-                tvDetailEmpty.text = "No tags yet. Add tags from any song menu."
+                tvDetailEmpty.text = "No tags yet. Tap + New Tag to create one."
             }
             is DetailScreen.Tag -> {
                 val tracks = snap.tracksWithTag(screen.tagName)
-                cardDetailArt.visibility = View.GONE
-                tvDetailTitle.text = "#${screen.tagName}"
-                tvDetailSubtitle.text = "${tracks.size} songs"
-                btnDetailAction.visibility = View.VISIBLE
-                btnDetailKebab.visibility = View.GONE
-                btnDetailAction.text = "All Tags"
-                btnDetailAction.setOnClickListener { openDetail(DetailScreen.AllTags) }
-                detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
-                showTrackDetailList(tracks, currentId, "No songs with this tag.")
-            }
-            is DetailScreen.Playlist -> {
-                val playlist = snap.playlists.firstOrNull { it.id == screen.playlistId }
-                if (playlist == null) {
-                    closeDetail()
-                    return
-                }
-                val tracks = snap.tracksForPlaylist(playlist)
-                val cover = snap.coverPathForPlaylist(playlist)
+                val cover = snap.coverPathForTag(screen.tagName)
                 cardDetailArt.visibility = if (cover != null) View.VISIBLE else View.GONE
                 if (cover != null) {
                     MusicArtworkBinder.bind(ivDetailArt, null, cover)
                 }
-                tvDetailTitle.text = playlist.name
-                tvDetailSubtitle.text = if (playlist.subtitle.isNotBlank()) {
-                    "${playlist.subtitle} · ${tracks.size} songs"
-                } else {
-                    "${tracks.size} songs"
-                }
+                tvDetailTitle.text = "#${screen.tagName}"
+                val favBadge = if (snap.isFavoriteTag(screen.tagName)) "★ Favorite · " else ""
+                tvDetailSubtitle.text = "${favBadge}${tracks.size} songs"
                 btnDetailAction.visibility = View.VISIBLE
-                btnDetailAction.text = "+ Add"
-                btnDetailAction.setOnClickListener { MusicSongPickerSheet.show(this, playlist) }
+                btnDetailAction.text = "+ Songs"
+                btnDetailAction.setOnClickListener { MusicSongPickerSheet.showForTag(this, screen.tagName) }
                 btnDetailKebab.visibility = View.VISIBLE
-                btnDetailKebab.setOnClickListener { anchor -> showPlaylistMenu(playlist, anchor) }
+                btnDetailKebab.setOnClickListener { anchor -> showTagMenu(screen.tagName, anchor) }
                 detailPlayButtons.visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
-                showTrackDetailList(tracks, currentId, "No songs in this playlist yet.")
+                showTrackDetailList(tracks, currentId, "No songs with this tag. Tap + Songs to add.")
             }
         }
     }
@@ -486,10 +445,6 @@ class MusicActivity : AppCompatActivity() {
         val tracks = when (val screen = detailScreen) {
             DetailScreen.LocalSongs -> snap.tracks
             is DetailScreen.Tag -> snap.tracksWithTag(screen.tagName)
-            is DetailScreen.Playlist -> snap.playlists
-                .firstOrNull { it.id == screen.playlistId }
-                ?.let { snap.tracksForPlaylist(it) }
-                .orEmpty()
             else -> emptyList()
         }
         if (tracks.isEmpty()) {
@@ -512,7 +467,6 @@ class MusicActivity : AppCompatActivity() {
         }
         MusicNowPlayingDialog(
             context = this,
-            onAddToPlaylist = { track -> showAddToPlaylistDialog(track) },
             onEditTags = { track -> openTrackDetail(track) }
         ).show()
     }
@@ -530,14 +484,12 @@ class MusicActivity : AppCompatActivity() {
     private fun showAddMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 5, 0, "Wallpaper Designer")
-        popup.menu.add(0, 1, 1, "New Playlist")
-        popup.menu.add(0, 2, 2, "Sync Google Drive")
-        popup.menu.add(0, 3, 3, "Add Local Audio")
-        popup.menu.add(0, 4, 4, "Drive Sync Settings (GAS)")
+        popup.menu.add(0, 2, 1, "Sync Google Drive")
+        popup.menu.add(0, 3, 2, "Add Local Audio")
+        popup.menu.add(0, 4, 3, "Drive Sync Settings (GAS)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
-                1 -> showCreatePlaylistDialog()
                 2 -> openDriveDialog(null)
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))
                 4 -> MusicTrackEditDialog.showDriveConfigDialog(this)
@@ -547,73 +499,48 @@ class MusicActivity : AppCompatActivity() {
         popup.show()
     }
 
-    private fun showCreatePlaylistDialog(onCreated: (MusicPlaylist) -> Unit = {}) {
+    private fun showCreateTagDialog() {
         val input = EditText(this).apply {
-            hint = "Playlist name"
+            hint = "Tag name"
             setSingleLine(true)
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("New Playlist")
+            .setTitle("New Tag")
             .setView(input)
             .setPositiveButton("Create") { _, _ ->
-                val name = input.text?.toString().orEmpty().trim()
+                val name = input.text?.toString().orEmpty().trim().removePrefix("#").trim()
                 if (name.isEmpty()) {
                     return@setPositiveButton
                 }
-                val pl = MusicLibraryStore.createPlaylist(this, name)
-                onCreated(pl)
+                MusicLibraryStore.addTagToPool(this, name)
+                MusicSongPickerSheet.showForTag(this, name)
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun showPlaylistMenu(playlist: MusicPlaylist, anchor: View) {
+    private fun showTagMenu(tag: String, anchor: View) {
+        val isFav = MusicLibraryStore.snapshot.value.isFavoriteTag(tag)
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "Rename")
-        popup.menu.add(0, 2, 1, "Edit Songs")
-        popup.menu.add(0, 3, 2, "Delete Playlist")
+        popup.menu.add(0, 1, 0, "Assign Songs")
+        popup.menu.add(0, 2, 1, if (isFav) "Remove from Favorite List" else "Add to Favorite List")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                1 -> showRenamePlaylistDialog(playlist)
-                2 -> showPickTracksDialog(playlist)
-                3 -> MusicLibraryStore.deletePlaylist(this, playlist.id)
+                1 -> MusicSongPickerSheet.showForTag(this, tag)
+                2 -> MusicLibraryStore.toggleFavoriteTag(this, tag)
             }
             true
         }
         popup.show()
     }
 
-    private fun showRenamePlaylistDialog(playlist: MusicPlaylist) {
-        val input = EditText(this).apply {
-            setText(playlist.name)
-            setSingleLine(true)
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Rename Playlist")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                MusicLibraryStore.renamePlaylist(this, playlist.id, input.text?.toString().orEmpty())
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     private fun showTrackMenu(track: MusicTrack, anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 4, 0, "Song Info")
-        popup.menu.add(0, 1, 1, "Add to Playlist")
-        val currentPlaylist = (detailScreen as? DetailScreen.Playlist)?.playlistId
-        if (currentPlaylist != null) {
-            popup.menu.add(0, 2, 2, "Remove from Playlist")
-        }
-        popup.menu.add(0, 3, 3, "Delete from Device")
+        popup.menu.add(0, 3, 1, "Delete from Device")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 4 -> openTrackDetail(track)
-                1 -> showAddToPlaylistDialog(track)
-                2 -> if (currentPlaylist != null) {
-                    MusicLibraryStore.removeTrackFromPlaylist(this, currentPlaylist, track.id)
-                }
                 3 -> confirmDeleteTrack(track)
             }
             true
@@ -623,30 +550,6 @@ class MusicActivity : AppCompatActivity() {
 
     private fun openTrackDetail(track: MusicTrack) {
         startActivity(MusicTrackDetailActivity.createIntent(this, track.id))
-    }
-
-    private fun showAddToPlaylistDialog(track: MusicTrack) {
-        val playlists = MusicLibraryStore.snapshot.value.playlists
-        val names = playlists.map { it.name }.toTypedArray() + arrayOf("+ New Playlist")
-        AlertDialog.Builder(this)
-            .setTitle("Add to Playlist")
-            .setItems(names) { _, which ->
-                if (which == playlists.size) {
-                    showCreatePlaylistDialog { created ->
-                        MusicLibraryStore.addTracksToPlaylist(this, created.id, listOf(track.id))
-                        Toast.makeText(this, "Added to \"${created.name}\"", Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    val pl = playlists[which]
-                    MusicLibraryStore.addTracksToPlaylist(this, pl.id, listOf(track.id))
-                    Toast.makeText(this, "Added to \"${pl.name}\"", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .show()
-    }
-
-    private fun showPickTracksDialog(playlist: MusicPlaylist) {
-        MusicSongPickerSheet.show(this, playlist)
     }
 
     private fun confirmDeleteTrack(track: MusicTrack) {

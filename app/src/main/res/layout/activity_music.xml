@@ -217,57 +217,6 @@
                     android:layout_height="1dp"
                     android:background="@color/music_divider" />
 
-                <!-- Playlists 行 -->
-                <LinearLayout
-                    android:id="@+id/row_music_playlists"
-                    android:layout_width="match_parent"
-                    android:layout_height="56dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <ImageView
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_music_playlist"
-                        app:tint="@color/music_accent" />
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="16dp"
-                        android:layout_weight="1"
-                        android:text="@string/music_playlists"
-                        android:textColor="@color/music_text_primary"
-                        android:textSize="17sp" />
-
-                    <TextView
-                        android:id="@+id/tv_playlists_count"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:text="0"
-                        android:textColor="@color/music_text_secondary"
-                        android:textSize="15sp"
-                        tools:ignore="HardcodedText" />
-
-                    <ImageView
-                        android:layout_width="18dp"
-                        android:layout_height="18dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_music_chevron_right"
-                        app:tint="@color/music_text_secondary" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:layout_marginStart="40dp"
-                    android:background="@color/music_divider" />
-
                 <!-- Local Songs 行 -->
                 <LinearLayout
                     android:id="@+id/row_music_local_songs"
@@ -370,17 +319,36 @@
                     android:layout_height="1dp"
                     android:background="@color/music_divider" />
 
-                <!-- Recently Added の代わりに Playlist セクション (2列グリッド) -->
-                <TextView
-                    android:id="@+id/tv_library_playlist_header"
-                    android:layout_width="wrap_content"
+                <!-- Favorite List セクション (2列ジャケットグリッド + 登録用プラスボタン) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="24dp"
-                    android:layout_marginBottom="14dp"
-                    android:fontFamily="sans-serif-light"
-                    android:text="@string/music_section_playlist"
-                    android:textColor="@color/music_text_primary"
-                    android:textSize="23sp" />
+                    android:layout_marginTop="22dp"
+                    android:layout_marginBottom="10dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tv_library_playlist_header"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="sans-serif-light"
+                        android:text="Favorite List"
+                        android:textColor="@color/music_text_primary"
+                        android:textSize="23sp"
+                        tools:ignore="HardcodedText" />
+
+                    <ImageButton
+                        android:id="@+id/btn_favorite_list_add"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Add favorite tag"
+                        android:src="@drawable/ic_md3_add"
+                        app:tint="@color/music_accent"
+                        tools:ignore="HardcodedText" />
+                </LinearLayout>
 
                 <androidx.recyclerview.widget.RecyclerView
                     android:id="@+id/recycler_library_playlists"
@@ -410,7 +378,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:text="No Playlists Yet"
+                        android:text="No Favorite Tags Yet"
                         android:textColor="@color/music_text_primary"
                         android:textSize="15sp"
                         android:textStyle="bold"
@@ -421,7 +389,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:gravity="center"
-                        android:text="Tap &quot;Import&quot; to sync from Google Drive or the menu button to create one."
+                        android:text="Tap + to add your favorite tags to this list."
                         android:textColor="@color/music_text_secondary"
                         android:textSize="12sp"
                         tools:ignore="HardcodedText" />
@@ -431,7 +399,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="Sync Google Drive"
+                        android:text="Add Favorite Tags"
                         android:textColor="@color/music_text_primary"
                         app:backgroundTint="@color/music_accent"
                         app:cornerRadius="20dp"

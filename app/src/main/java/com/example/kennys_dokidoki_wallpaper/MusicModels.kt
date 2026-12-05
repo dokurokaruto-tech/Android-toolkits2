@@ -150,14 +150,42 @@ data class MusicPlaylist(
 data class MusicLibrarySnapshot(
     val tracks: List<MusicTrack> = emptyList(),
     val playlists: List<MusicPlaylist> = emptyList(),
-    val driveFolders: List<DriveFolderSource> = emptyList()
+    val driveFolders: List<DriveFolderSource> = emptyList(),
+    val favoriteTags: List<String> = emptyList(),
+    val tagPool: List<String> = emptyList()
 ) {
     fun favoriteTracks(): List<MusicTrack> = tracks.filter { it.isFavorite }
 
     fun tracksWithTag(tag: String): List<MusicTrack> = tracks.filter { it.hasTag(tag) }
 
+    fun isFavoriteTag(tag: String): Boolean {
+        val clean = tag.trim()
+        if (clean.isEmpty()) {
+            return false
+        }
+        return favoriteTags.any { it.equals(clean, ignoreCase = true) }
+    }
+
+    fun coverPathForTag(tag: String): String? {
+        val matched = tracksWithTag(tag)
+        return matched.firstOrNull { !it.artPath.isNullOrBlank() }?.artPath
+            ?: matched.firstOrNull { !it.thumbPath.isNullOrBlank() }?.thumbPath
+    }
+
     fun allCustomTags(): List<String> {
         val set = LinkedHashMap<String, String>()
+        for (tag in favoriteTags) {
+            val clean = tag.trim()
+            if (clean.isNotEmpty()) {
+                set.putIfAbsent(clean.lowercase(), clean)
+            }
+        }
+        for (tag in tagPool) {
+            val clean = tag.trim()
+            if (clean.isNotEmpty()) {
+                set.putIfAbsent(clean.lowercase(), clean)
+            }
+        }
         for (track in tracks) {
             for (tag in track.tags) {
                 val clean = tag.trim()
@@ -166,21 +194,41 @@ data class MusicLibrarySnapshot(
                 }
             }
         }
-        return set.values.sortedBy { it.lowercase() }
+        return set.values.sortedWith(
+            compareByDescending<String> { isFavoriteTag(it) }
+                .thenBy { it.lowercase() }
+        )
     }
 
-    /** 全楽曲の音楽タグ（ユーザー編集タグ優先・曲数降順）を返す */
+    /** 全タグプール（お気に入りタグ最優先 → 曲数降順 → 名前順）を返す */
     fun allTagsWithCount(): List<Pair<String, Int>> {
-        val customLower = HashSet<String>()
+        val favOrder = HashMap<String, Int>()
+        favoriteTags.forEachIndexed { idx, tag ->
+            val clean = tag.trim()
+            if (clean.isNotEmpty()) {
+                favOrder.putIfAbsent(clean.lowercase(), idx)
+            }
+        }
         val displayNames = LinkedHashMap<String, String>()
         val counts = HashMap<String, Int>()
-        for (track in tracks) {
-            for (c in track.tags) {
-                val clean = c.trim()
-                if (clean.isNotEmpty()) {
-                    customLower.add(clean.lowercase())
-                }
+
+        for (tag in favoriteTags) {
+            val clean = tag.trim()
+            if (clean.isNotEmpty()) {
+                val key = clean.lowercase()
+                displayNames.putIfAbsent(key, clean)
+                counts.putIfAbsent(key, 0)
             }
+        }
+        for (tag in tagPool) {
+            val clean = tag.trim()
+            if (clean.isNotEmpty()) {
+                val key = clean.lowercase()
+                displayNames.putIfAbsent(key, clean)
+                counts.putIfAbsent(key, 0)
+            }
+        }
+        for (track in tracks) {
             for (tag in track.effectiveTags()) {
                 val key = tag.lowercase()
                 displayNames.putIfAbsent(key, tag)
@@ -189,7 +237,7 @@ data class MusicLibrarySnapshot(
         }
         return counts.entries
             .sortedWith(
-                compareByDescending<Map.Entry<String, Int>> { it.key in customLower }
+                compareBy<Map.Entry<String, Int>> { favOrder[it.key] ?: Int.MAX_VALUE }
                     .thenByDescending { it.value }
                     .thenBy { it.key }
             )
