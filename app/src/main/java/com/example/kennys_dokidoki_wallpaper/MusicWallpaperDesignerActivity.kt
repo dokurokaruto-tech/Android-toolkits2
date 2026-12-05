@@ -67,6 +67,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
     private lateinit var seekArtX: SeekBar
     private lateinit var seekArtY: SeekBar
     private lateinit var seekCorner: SeekBar
+    private lateinit var seekShadowAlpha: SeekBar
+    private lateinit var seekShadowX: SeekBar
+    private lateinit var seekShadowY: SeekBar
     private lateinit var seekControlsX: SeekBar
     private lateinit var seekControlsY: SeekBar
     private lateinit var seekControlsMarginX: SeekBar
@@ -358,6 +361,39 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
                 syncControlsFromDraft()
             }
         )
+        seekShadowAlpha = addLabeledSlider(
+            parent = panel,
+            label = "Shadow Opacity",
+            max = 85,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(artShadowAlpha = p / 100f)) },
+            onReset = {
+                updateDraft(draft.copy(artShadowAlpha = defaults.artShadowAlpha))
+                syncControlsFromDraft()
+            }
+        )
+        seekShadowX = addLabeledSlider(
+            parent = panel,
+            label = "Shadow Offset X",
+            max = 80,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(artShadowOffsetX = (p - 40) / 1000f)) },
+            onReset = {
+                updateDraft(draft.copy(artShadowOffsetX = defaults.artShadowOffsetX))
+                syncControlsFromDraft()
+            }
+        )
+        seekShadowY = addLabeledSlider(
+            parent = panel,
+            label = "Shadow Offset Y",
+            max = 80,
+            dp = dp,
+            onChange = { p -> updateDraft(draft.copy(artShadowOffsetY = (p - 40) / 1000f)) },
+            onReset = {
+                updateDraft(draft.copy(artShadowOffsetY = defaults.artShadowOffsetY))
+                syncControlsFromDraft()
+            }
+        )
 
         // 操作パネル設定
         panel.addView(sectionLabel("Controls", dp))
@@ -640,6 +676,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekArtX.progress = ((draft.artCenterX - 0.15f) * 100f).toInt().coerceIn(0, 70)
         seekArtY.progress = ((draft.artCenterY - 0.18f) * 100f).toInt().coerceIn(0, 57)
         seekCorner.progress = draft.cornerRadiusDp.toInt().coerceIn(0, 32)
+        seekShadowAlpha.progress = (draft.artShadowAlpha * 100f).toInt().coerceIn(0, 85)
+        seekShadowX.progress = ((draft.artShadowOffsetX * 1000f) + 40f).toInt().coerceIn(0, 80)
+        seekShadowY.progress = ((draft.artShadowOffsetY * 1000f) + 40f).toInt().coerceIn(0, 80)
         seekControlsX.progress = ((draft.controlsCenterX - 0.20f) * 100f).toInt().coerceIn(0, 60)
         seekControlsY.progress = ((draft.controlsY - 0.20f) * 100f).toInt().coerceIn(0, 75)
         seekControlsMarginX.progress = ((draft.controlsMarginX - 0.04f) * 100f).toInt().coerceIn(0, 26)

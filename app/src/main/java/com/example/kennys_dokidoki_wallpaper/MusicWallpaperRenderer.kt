@@ -361,7 +361,7 @@ internal class MusicWallpaperRenderer {
             paletteRect.setEmpty()
         }
         val cornerPx = (layout.cornerRadiusDp * (unit / 360f)).coerceAtLeast(0f)
-        drawAlbumArt(canvas, art, artRect, cornerPx, theme)
+        drawAlbumArt(canvas, art, artRect, cornerPx, layout, theme)
         drawStaticTitle(canvas, w, h, unit, layout, track, theme)
     }
 
@@ -503,16 +503,17 @@ internal class MusicWallpaperRenderer {
         art: Bitmap?,
         rect: RectF,
         radius: Float,
+        layout: MusicWallpaperLayout,
         theme: MusicThemeColors
     ) {
-        val shadowOffset = rect.width() * 0.012f
-        val shadowRect = RectF(
-            rect.left + shadowOffset * 0.3f,
-            rect.top + shadowOffset,
-            rect.right + shadowOffset * 0.3f,
-            rect.bottom + shadowOffset
-        )
-        canvas.drawRoundRect(shadowRect, radius, radius, shadowPaint)
+        val shadowAlpha = layout.artShadowAlpha.coerceIn(0f, 0.85f)
+        if (shadowAlpha > 0.001f) {
+            val dx = rect.width() * layout.artShadowOffsetX.coerceIn(-0.04f, 0.04f)
+            val dy = rect.width() * layout.artShadowOffsetY.coerceIn(-0.04f, 0.04f)
+            reusableShadowRect.set(rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy)
+            shadowPaint.color = withAlpha(0xFF000000.toInt(), (shadowAlpha * 255f).toInt())
+            canvas.drawRoundRect(reusableShadowRect, radius, radius, shadowPaint)
+        }
         canvas.drawRoundRect(rect, radius, radius, cardPaint)
 
         if (art == null || art.isRecycled) {

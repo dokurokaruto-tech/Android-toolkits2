@@ -35,6 +35,9 @@ data class MusicWallpaperLayout(
     val artCenterX: Float = 0.50f,
     val artCenterY: Float = 0.37f,
     val cornerRadiusDp: Float = 6f,
+    val artShadowAlpha: Float = 0.33f,
+    val artShadowOffsetX: Float = 0.004f,
+    val artShadowOffsetY: Float = 0.012f,
     val controlsCenterX: Float = 0.50f,
     val controlsY: Float = 0.875f,
     val controlsMarginX: Float = 0.15f,
@@ -69,6 +72,9 @@ data class MusicWallpaperLayout(
                 artCenterX = lerpFloat(from.artCenterX, to.artCenterX, f),
                 artCenterY = lerpFloat(from.artCenterY, to.artCenterY, f),
                 cornerRadiusDp = lerpFloat(from.cornerRadiusDp, to.cornerRadiusDp, f),
+                artShadowAlpha = lerpFloat(from.artShadowAlpha, to.artShadowAlpha, f),
+                artShadowOffsetX = lerpFloat(from.artShadowOffsetX, to.artShadowOffsetX, f),
+                artShadowOffsetY = lerpFloat(from.artShadowOffsetY, to.artShadowOffsetY, f),
                 controlsCenterX = lerpFloat(from.controlsCenterX, to.controlsCenterX, f),
                 controlsY = lerpFloat(from.controlsY, to.controlsY, f),
                 controlsMarginX = lerpFloat(from.controlsMarginX, to.controlsMarginX, f),
@@ -320,6 +326,9 @@ internal object MusicWallpaperLayoutStore {
                     .put("artCenterX", p.artCenterX.toDouble())
                     .put("artCenterY", p.artCenterY.toDouble())
                     .put("cornerRadiusDp", p.cornerRadiusDp.toDouble())
+                    .put("artShadowAlpha", p.artShadowAlpha.toDouble())
+                    .put("artShadowOffsetX", p.artShadowOffsetX.toDouble())
+                    .put("artShadowOffsetY", p.artShadowOffsetY.toDouble())
                     .put("controlsCenterX", p.controlsCenterX.toDouble())
                     .put("controlsY", p.controlsY.toDouble())
                     .put("controlsMarginX", p.controlsMarginX.toDouble())
@@ -365,6 +374,9 @@ internal object MusicWallpaperLayoutStore {
                     artCenterX = o.optDouble("artCenterX", 0.50).toFloat().coerceIn(0.15f, 0.85f),
                     artCenterY = o.optDouble("artCenterY", 0.37).toFloat().coerceIn(0.18f, 0.75f),
                     cornerRadiusDp = o.optDouble("cornerRadiusDp", 6.0).toFloat().coerceIn(0f, 32f),
+                    artShadowAlpha = o.optDouble("artShadowAlpha", 0.33).toFloat().coerceIn(0f, 0.85f),
+                    artShadowOffsetX = o.optDouble("artShadowOffsetX", 0.004).toFloat().coerceIn(-0.04f, 0.04f),
+                    artShadowOffsetY = o.optDouble("artShadowOffsetY", 0.012).toFloat().coerceIn(-0.04f, 0.04f),
                     controlsCenterX = o.optDouble("controlsCenterX", 0.50).toFloat().coerceIn(0.20f, 0.80f),
                     controlsY = o.optDouble("controlsY", 0.875).toFloat().coerceIn(0.20f, 0.95f),
                     controlsMarginX = o.optDouble("controlsMarginX", 0.15).toFloat().coerceIn(0.04f, 0.30f),
