@@ -29,11 +29,47 @@ internal object MusicTagPickerSheet {
 
     fun showForFavoriteList(context: Context) {
         val snap = MusicLibraryStore.snapshot.value
+        showPicker(
+            context = context,
+            title = "Favorite List",
+            initialSelected = snap.favoriteListTags,
+            excludedLower = emptySet()
+        ) { chosen ->
+            MusicLibraryStore.setFavoriteListTags(context, chosen)
+        }
+    }
+
+    /** Song Info から呼び出し、この楽曲へ付与するタグをプール（お気に入り優先）から選択する */
+    fun showForTrackTags(
+        context: Context,
+        initialSelected: List<String>,
+        excludedLower: Set<String> = emptySet(),
+        onDone: (List<String>) -> Unit
+    ) {
+        showPicker(
+            context = context,
+            title = "Select Tags",
+            initialSelected = initialSelected,
+            excludedLower = excludedLower,
+            onDone = onDone
+        )
+    }
+
+    private fun showPicker(
+        context: Context,
+        title: String,
+        initialSelected: List<String>,
+        excludedLower: Set<String>,
+        onDone: (List<String>) -> Unit
+    ) {
         val dp = context.resources.displayMetrics.density
         val accent = ContextCompat.getColor(context, R.color.music_accent)
         val selectedLower = LinkedHashMap<String, String>()
-        for (item in snap.favoriteListTags) {
-            selectedLower[item.lowercase()] = item
+        for (item in initialSelected) {
+            val clean = item.trim()
+            if (clean.isNotEmpty()) {
+                selectedLower[clean.lowercase()] = clean
+            }
         }
 
         val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -61,7 +97,7 @@ internal object MusicTagPickerSheet {
             setOnClickListener { dialog.dismiss() }
         }
         val tvTitle = TextView(context).apply {
-            text = "Favorite List"
+            text = title
             textSize = 17f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
@@ -80,7 +116,7 @@ internal object MusicTagPickerSheet {
         refreshDoneLabel()
 
         btnDone.setOnClickListener {
-            MusicLibraryStore.setFavoriteListTags(context, selectedLower.values.toList())
+            onDone(selectedLower.values.toList())
             dialog.dismiss()
         }
         topBar.addView(btnCancel)
@@ -122,6 +158,7 @@ internal object MusicTagPickerSheet {
         fun currentSortedTags(query: String): List<Pair<String, Int>> {
             val currentSnap = MusicLibraryStore.snapshot.value
             val all = currentSnap.allTagsWithCount()
+                .filterNot { it.first.lowercase() in excludedLower }
             val q = query.trim().lowercase()
             // allTagsWithCount() が既にお気に入り星タグ最優先でソート済み
             return if (q.isEmpty()) all else all.filter { it.first.lowercase().contains(q) }
