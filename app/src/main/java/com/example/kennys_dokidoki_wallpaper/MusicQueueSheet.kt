@@ -103,12 +103,20 @@ internal object MusicQueueSheet {
             setBackgroundColor(0x22FFFFFF)
         })
 
-        val sheetHeight = (context.resources.displayMetrics.heightPixels * 0.62f).toInt()
-        val recycler = RecyclerView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, sheetHeight)
+        val maxSheetHeight = (context.resources.displayMetrics.heightPixels * 0.62f).toInt()
+        val recycler = object : RecyclerView(context) {
+            override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+                val cappedHeightSpec = MeasureSpec.makeMeasureSpec(maxSheetHeight, MeasureSpec.AT_MOST)
+                super.onMeasure(widthSpec, cappedHeightSpec)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             layoutManager = LinearLayoutManager(context)
             clipToPadding = false
-            setPadding(0, (6 * dp).toInt(), 0, (24 * dp).toInt())
+            setPadding(0, (6 * dp).toInt(), 0, (12 * dp).toInt())
         }
         root.addView(recycler)
 
