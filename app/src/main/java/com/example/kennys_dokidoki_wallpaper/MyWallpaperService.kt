@@ -206,7 +206,19 @@ class MyWallpaperService : WallpaperService() {
                         powerHandler.post { onManualThreePurge() }
                     }
                     Intent.ACTION_SCREEN_OFF -> {
-                        powerHandler.post { onScreenTurnedOff() }
+                        powerHandler.post {
+                            onScreenTurnedOff()
+                            if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                launchMusicLockOverlay(fromScreenOff = true)
+                            }
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        powerHandler.post {
+                            if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                                launchMusicLockOverlay(fromScreenOff = false)
+                            }
+                        }
                     }
                     else -> {}
                 }
@@ -233,6 +245,7 @@ class MyWallpaperService : WallpaperService() {
                 addAction(ThreeJsPowerStore.ACTION_POWER_CHANGED)
                 addAction(ThreeJsPowerStore.ACTION_PURGE_NOW)
                 addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
                 addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             }
             ContextCompat.registerReceiver(applicationContext, tapReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -893,6 +906,9 @@ class MyWallpaperService : WallpaperService() {
                         resetHomeIdleTimer()
                     }
                     draw()
+                }
+                if (activeSourceKind == WallpaperSourceKind.MUSIC) {
+                    launchMusicLockOverlay(fromScreenOff = false)
                 }
             } else {
                 goQuiet()
@@ -1644,6 +1660,26 @@ class MyWallpaperService : WallpaperService() {
             }
             musicVizScheduled = true
             android.view.Choreographer.getInstance().postFrameCallback(musicVizFrameCallback)
+        }
+
+        private var lastLockOverlayLaunchMs = 0L
+
+        /**
+         * ロック画面でミュージック壁紙が有効なとき、完全透明なタッチ受け皿Activityを上に重ねる。
+         * メディアコントロール等を表示せず壁紙デザインそのままの座標タップ操作を可能にする。
+         */
+        private fun launchMusicLockOverlay(fromScreenOff: Boolean) {
+            val km = getSystemService(android.app.KeyguardManager::class.java)
+            if (!fromScreenOff && km?.isKeyguardLocked != true) {
+                return
+            }
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastLockOverlayLaunchMs < 350L) {
+                return
+            }
+            lastLockOverlayLaunchMs = now
+            val intent = MusicLockTouchActivity.createIntent(applicationContext, fromScreenOff = fromScreenOff)
+            launchActivityFromWallpaper(intent, 141)
         }
 
         private fun stopMusicObserver() {

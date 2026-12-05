@@ -34,6 +34,82 @@ internal class MusicWallpaperRenderer {
         private const val MAX_ART_DECODE_PX = 960
         private const val HIT_SLOP_RATIO = 0.25f
         private const val MIN_VISUALIZER_BAR_RATIO = 0.003f
+
+        /** 画面サイズと現在レイアウトから直接タップ判定を行う（ロック画面透明オーバーレイ共用） */
+        fun hitTestForBounds(
+            w: Float,
+            h: Float,
+            x: Float,
+            y: Float,
+            layout: MusicWallpaperLayout = MusicWallpaperLayoutStore.activeLayout.value
+        ): MusicWallpaperHit {
+            if (w <= 0f || h <= 0f) {
+                return MusicWallpaperHit.None
+            }
+            val unit = min(w, h)
+
+            if (layout.showPaletteIcon) {
+                val pSize = unit * 0.092f
+                val px = w * layout.paletteX.coerceIn(0.10f, 0.90f)
+                val py = h * layout.paletteY.coerceIn(0.05f, 0.94f)
+                val pRect = RectF(px - pSize / 2f, py - pSize / 2f, px + pSize / 2f, py + pSize / 2f)
+                if (rectContainsWithSlop(pRect, x, y)) {
+                    return MusicWallpaperHit.OpenColorPicker
+                }
+            }
+
+            val safeMargin = w * layout.controlsMarginX.coerceIn(0.04f, 0.30f)
+            val panelWidth = (w - safeMargin * 2f).coerceAtLeast(unit * 0.38f)
+            val panelCenterX = (w * layout.controlsCenterX.coerceIn(0.20f, 0.80f))
+                .coerceIn(panelWidth / 2f, (w - panelWidth / 2f).coerceAtLeast(panelWidth / 2f))
+            val panelLeft = panelCenterX - panelWidth / 2f
+            val panelRight = panelCenterX + panelWidth / 2f
+
+            val controlsY = h * layout.controlsY.coerceIn(0.20f, 0.95f)
+            val seekY = controlsY - unit * 0.095f
+            val timeBlockW = unit * 0.105f
+            val barLeft = panelLeft + timeBlockW
+            val barRight = (panelRight - timeBlockW).coerceAtLeast(barLeft + unit * 0.12f)
+            val barHeight = (unit * 0.011f).coerceAtLeast(4f)
+            val sRect = RectF(barLeft, seekY - barHeight / 2f, barRight, seekY + barHeight / 2f)
+
+            val btnSize = unit * 0.090f
+            val half = btnSize / 2f
+            val span = ((panelWidth - btnSize * 0.4f) / 4f).coerceAtLeast(btnSize * 0.85f)
+            val startX = panelCenterX - span * 2f
+
+            val mRect = RectF(startX - half, controlsY - half, startX + half, controlsY + half)
+            val prRect = RectF(startX + span - half, controlsY - half, startX + span + half, controlsY + half)
+            val ppRect = RectF(panelCenterX - half * 1.15f, controlsY - half * 1.15f, panelCenterX + half * 1.15f, controlsY + half * 1.15f)
+            val nxRect = RectF(startX + span * 3f - half, controlsY - half, startX + span * 3f + half, controlsY + half)
+            val qRect = RectF(startX + span * 4f - half, controlsY - half, startX + span * 4f + half, controlsY + half)
+
+            return when {
+                rectContainsWithSlop(ppRect, x, y) -> MusicWallpaperHit.PlayPause
+                rectContainsWithSlop(prRect, x, y) -> MusicWallpaperHit.Previous
+                rectContainsWithSlop(nxRect, x, y) -> MusicWallpaperHit.Next
+                rectContainsWithSlop(mRect, x, y) -> MusicWallpaperHit.CyclePlayMode
+                rectContainsWithSlop(qRect, x, y) -> MusicWallpaperHit.OpenQueue
+                x >= sRect.left && x <= sRect.right &&
+                    y >= sRect.top - sRect.height() * 2.5f &&
+                    y <= sRect.bottom + sRect.height() * 2.5f -> {
+                    val frac = ((x - sRect.left) / sRect.width()).coerceIn(0f, 1f)
+                    MusicWallpaperHit.Seek(frac)
+                }
+                else -> MusicWallpaperHit.None
+            }
+        }
+
+        private fun rectContainsWithSlop(rect: RectF, x: Float, y: Float): Boolean {
+            if (rect.isEmpty) {
+                return false
+            }
+            val slop = rect.width() * HIT_SLOP_RATIO
+            return x >= rect.left - slop &&
+                x <= rect.right + slop &&
+                y >= rect.top - slop &&
+                y <= rect.bottom + slop
+        }
     }
 
     private var cachedArtPath: String? = null

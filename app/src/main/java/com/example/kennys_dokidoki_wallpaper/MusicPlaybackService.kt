@@ -221,17 +221,11 @@ class MusicPlaybackService : Service() {
             buildQueuePendingIntent()
         ).build()
 
-        val mediaStyle = Notification.MediaStyle()
-            .setShowActionsInCompactView(0, 1, 2)
-        mediaSession?.sessionToken?.let { token ->
-            mediaStyle.setMediaSession(token)
-        }
-
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_home_music)
             .setContentTitle(title)
             .setContentText(if (artist.isNotEmpty()) "$artist · $subText" else subText)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_SECRET)
             .setOngoing(st.isPlaying)
             .setContentIntent(buildQueuePendingIntent())
             .setDeleteIntent(buildServicePendingIntent(ACTION_STOP, 105))
@@ -239,7 +233,6 @@ class MusicPlaybackService : Service() {
             .addAction(playPauseAction)
             .addAction(nextAction)
             .addAction(queueAction)
-            .setStyle(mediaStyle)
 
         if (art != null && !art.isRecycled) {
             builder.setLargeIcon(art)
@@ -277,10 +270,10 @@ class MusicPlaybackService : Service() {
         val channel = NotificationChannel(
             CHANNEL_ID,
             CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_MIN
         ).apply {
             setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
         nm.createNotificationChannel(channel)
     }
