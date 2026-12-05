@@ -181,7 +181,13 @@ class MusicActivity : AppCompatActivity() {
         }
 
         detailTrackAdapter = MusicTrackAdapter(
-            onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx) },
+            onTrackClick = { _, list, idx ->
+                val label = when (val screen = detailScreen) {
+                    is DetailScreen.Tag -> "#${screen.tagName}"
+                    else -> "Local Songs"
+                }
+                MusicPlayerController.playQueue(this, list, idx, queueLabel = label)
+            },
             onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
         )
 
@@ -201,7 +207,7 @@ class MusicActivity : AppCompatActivity() {
         }
 
         homeTrackAdapter = MusicTrackAdapter(
-            onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx) },
+            onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx, queueLabel = "Downloaded") },
             onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
         )
         findViewById<RecyclerView>(R.id.recycler_home_recent_tracks).apply {
@@ -210,7 +216,7 @@ class MusicActivity : AppCompatActivity() {
         }
 
         searchTrackAdapter = MusicTrackAdapter(
-            onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx) },
+            onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx, queueLabel = "Search") },
             onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
         )
         findViewById<RecyclerView>(R.id.recycler_music_search).apply {
@@ -442,15 +448,15 @@ class MusicActivity : AppCompatActivity() {
 
     private fun playDetailTracks(shuffled: Boolean) {
         val snap = MusicLibraryStore.snapshot.value
-        val tracks = when (val screen = detailScreen) {
-            DetailScreen.LocalSongs -> snap.tracks
-            is DetailScreen.Tag -> snap.tracksWithTag(screen.tagName)
-            else -> emptyList()
+        val (tracks, label) = when (val screen = detailScreen) {
+            DetailScreen.LocalSongs -> snap.tracks to "Local Songs"
+            is DetailScreen.Tag -> snap.tracksWithTag(screen.tagName) to "#${screen.tagName}"
+            else -> emptyList<MusicTrack>() to "Local Songs"
         }
         if (tracks.isEmpty()) {
             return
         }
-        MusicPlayerController.playQueue(this, tracks, startIndex = 0, startShuffled = shuffled)
+        MusicPlayerController.playQueue(this, tracks, startIndex = 0, startShuffled = shuffled, queueLabel = label)
     }
 
     private fun openDriveDialog(folderId: String?) {
@@ -477,7 +483,13 @@ class MusicActivity : AppCompatActivity() {
             Toast.makeText(this, "No songs for #$tagName", Toast.LENGTH_SHORT).show()
             return
         }
-        MusicPlayerController.playQueue(this, tracks, startIndex = 0, startShuffled = shuffled)
+        MusicPlayerController.playQueue(
+            this,
+            tracks,
+            startIndex = 0,
+            startShuffled = shuffled,
+            queueLabel = "#$tagName"
+        )
         Toast.makeText(this, "Playing #$tagName (${tracks.size} songs)", Toast.LENGTH_SHORT).show()
     }
 

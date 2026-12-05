@@ -78,7 +78,8 @@ object MusicPlayerController {
         context: Context,
         tracks: List<MusicTrack>,
         startIndex: Int = 0,
-        startShuffled: Boolean = false
+        startShuffled: Boolean = false,
+        queueLabel: String = "Local Songs"
     ) {
         if (tracks.isEmpty()) {
             return
@@ -99,11 +100,35 @@ object MusicPlayerController {
         _state.value = _state.value.copy(
             queue = queue,
             queueIndex = index,
+            queueLabel = queueLabel.ifBlank { "Local Songs" },
             playbackMode = mode,
             shuffleEnabled = startShuffled,
             repeatMode = RepeatMode.ALL
         )
         startTrackAt(index, HistoryMode.SKIP)
+    }
+
+    /** 現在の再生モード（Shuffle / Repeat One / Repeat All）を保ったままキューを丸ごと切り替える */
+    fun switchQueuePreservingMode(
+        context: Context,
+        tracks: List<MusicTrack>,
+        queueLabel: String
+    ) {
+        if (tracks.isEmpty()) {
+            return
+        }
+        val currentMode = _state.value.playbackMode
+        val shuffled = currentMode == PlaybackMode.SHUFFLE
+        playQueue(
+            context = context,
+            tracks = tracks,
+            startIndex = 0,
+            startShuffled = shuffled,
+            queueLabel = queueLabel
+        )
+        if (currentMode == PlaybackMode.REPEAT_ONE) {
+            setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        }
     }
 
     fun togglePlayPause(context: Context) {

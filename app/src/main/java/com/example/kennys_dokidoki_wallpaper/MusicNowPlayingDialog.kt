@@ -197,7 +197,7 @@ internal class MusicNowPlayingDialog(
                     return@buildTagPill
                 }
                 val startIdx = matching.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                MusicPlayerController.playQueue(context, matching, startIndex = startIdx)
+                MusicPlayerController.playQueue(context, matching, startIndex = startIdx, queueLabel = "#$tag")
                 Toast.makeText(context, "Playing #$tag (${matching.size} songs)", Toast.LENGTH_SHORT).show()
             }
             container.addView(pill)

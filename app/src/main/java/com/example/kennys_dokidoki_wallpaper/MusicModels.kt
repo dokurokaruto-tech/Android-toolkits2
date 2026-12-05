@@ -270,6 +270,7 @@ data class MusicPlaybackState(
     val currentTrack: MusicTrack? = null,
     val queue: List<MusicTrack> = emptyList(),
     val queueIndex: Int = -1,
+    val queueLabel: String = "Local Songs",
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
