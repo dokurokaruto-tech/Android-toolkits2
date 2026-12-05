@@ -223,7 +223,16 @@ internal class MusicWallpaperRenderer {
 
         // 2. 実音声FFT連動ビジュアライザー（ONかつ残存バーがある間のみ描画）
         if (layout.showVisualizer && hasVisibleVisualizer(visualizerBands)) {
-            drawAudioVisualizer(canvas, artRect, visualizerBands, layout.visualizerHeight, theme.accentArgb, unit)
+            val cornerPx = (layout.cornerRadiusDp * (unit / 360f)).coerceAtLeast(0f)
+            drawAudioVisualizer(
+                canvas = canvas,
+                artRect = artRect,
+                cornerPx = cornerPx,
+                bands = visualizerBands,
+                heightScale = layout.visualizerHeight,
+                accentArgb = theme.accentArgb,
+                unit = unit
+            )
         }
 
         // 3. 動的コントロール部（シークバー・再生時間・5ボタン）
@@ -457,6 +466,7 @@ internal class MusicWallpaperRenderer {
     private fun drawAudioVisualizer(
         canvas: Canvas,
         artRect: RectF,
+        cornerPx: Float,
         bands: FloatArray,
         heightScale: Float,
         accentArgb: Int,
@@ -466,7 +476,11 @@ internal class MusicWallpaperRenderer {
         if (count <= 0) {
             return
         }
-        val slotW = artRect.width() / count
+        // ジャケットの角丸半径ぶん左右を自動で内側に寄せ、上辺の直線部分だけに収める
+        val inset = cornerPx.coerceIn(0f, artRect.width() * 0.42f)
+        val spanW = (artRect.width() - inset * 2f).coerceAtLeast(artRect.width() * 0.16f)
+        val startX = artRect.left + (artRect.width() - spanW) / 2f
+        val slotW = spanW / count
         val barW = (slotW * 0.56f).coerceAtLeast(2f)
         val maxBarH = unit * 0.055f * heightScale.coerceIn(0.4f, 2.2f)
 
@@ -478,7 +492,7 @@ internal class MusicWallpaperRenderer {
             val fadeAlpha = (215f * (level / 0.14f).coerceIn(0f, 1f)).toInt()
             eqPaint.color = withAlpha(accentArgb, fadeAlpha)
             val bh = maxBarH * level
-            val left = artRect.left + i * slotW + (slotW - barW) / 2f
+            val left = startX + i * slotW + (slotW - barW) / 2f
             val top = artRect.top - bh
             canvas.drawRoundRect(left, top, left + barW, artRect.top + 1f, barW / 2f, barW / 2f, eqPaint)
         }
