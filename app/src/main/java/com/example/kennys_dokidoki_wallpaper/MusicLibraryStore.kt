@@ -31,22 +31,22 @@ object MusicLibraryStore {
     val snapshot: StateFlow<MusicLibrarySnapshot> = _snapshot.asStateFlow()
 
     fun ensureLoaded(context: Context) {
+        val app = context.applicationContext
         synchronized(lock) {
-            if (loaded) {
-                return
+            if (!loaded) {
+                val raw = AtomicFiles.readUtf8(libraryFile(app))
+                val parsed = if (raw != null) parseSnapshot(raw) else MusicLibrarySnapshot()
+                // 物理ファイルが消えた曲は静かに除外して不整合を防ぐ。
+                val validTracks = parsed.tracks.filter { File(it.localPath).isFile }
+                val validIds = validTracks.mapTo(mutableSetOf()) { it.id }
+                val cleanPlaylists = parsed.playlists.map { pl ->
+                    pl.copy(trackIds = pl.trackIds.filter { it in validIds })
+                }
+                _snapshot.value = parsed.copy(tracks = validTracks, playlists = cleanPlaylists)
+                loaded = true
             }
-            val app = context.applicationContext
-            val raw = AtomicFiles.readUtf8(libraryFile(app))
-            val parsed = if (raw != null) parseSnapshot(raw) else MusicLibrarySnapshot()
-            // 物理ファイルが消えた曲は静かに除外して不整合を防ぐ。
-            val validTracks = parsed.tracks.filter { File(it.localPath).isFile }
-            val validIds = validTracks.mapTo(mutableSetOf()) { it.id }
-            val cleanPlaylists = parsed.playlists.map { pl ->
-                pl.copy(trackIds = pl.trackIds.filter { it in validIds })
-            }
-            _snapshot.value = parsed.copy(tracks = validTracks, playlists = cleanPlaylists)
-            loaded = true
         }
+        MusicPlayerController.ensureRestored(app, _snapshot.value.tracks)
     }
 
     fun audioFileFor(context: Context, trackId: String, extension: String): File {

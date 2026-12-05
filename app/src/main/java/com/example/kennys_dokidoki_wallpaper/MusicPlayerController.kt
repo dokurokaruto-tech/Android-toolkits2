@@ -58,6 +58,26 @@ object MusicPlayerController {
     private var currentVolume: Float = 1f
     private var appContext: Context? = null
     private var focusRequest: AudioFocusRequest? = null
+    private val restoreLock = Any()
+    private var hasRestored: Boolean = false
+
+    /** 端末再起動・プロセス再生成後に、直前の再生曲・再生リストを停止状態で復元する */
+    fun ensureRestored(context: Context, libraryTracks: List<MusicTrack>) {
+        val app = context.applicationContext
+        synchronized(restoreLock) {
+            appContext = app
+            if (hasRestored || _state.value.queue.isNotEmpty()) {
+                hasRestored = true
+                return
+            }
+            hasRestored = true
+            val persisted = MusicPlaybackStateStore.load(app) ?: return
+            val restored = MusicPlaybackStateStore.resolve(persisted, libraryTracks) ?: return
+            originalQueue = restored.originalQueue
+            playHistory.clear()
+            _state.value = restored.state
+        }
+    }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
@@ -105,6 +125,7 @@ object MusicPlayerController {
             shuffleEnabled = startShuffled,
             repeatMode = RepeatMode.ALL
         )
+        persistCurrentState()
         startTrackAt(index, HistoryMode.SKIP)
     }
 
@@ -132,6 +153,7 @@ object MusicPlayerController {
             queueIndex = matchingIndex,
             queueLabel = queueLabel.ifBlank { "Local Songs" }
         )
+        persistCurrentState()
     }
 
     /** 現在の再生モード（Shuffle / Repeat One / Repeat All）を保ったままキューを丸ごと切り替える */
@@ -272,6 +294,7 @@ object MusicPlayerController {
             queue = list,
             queueIndex = newCur
         )
+        persistCurrentState()
     }
 
     private fun applyPlaybackMode(nextMode: PlaybackMode) {
@@ -316,6 +339,7 @@ object MusicPlayerController {
             shuffleEnabled = nextMode == PlaybackMode.SHUFFLE,
             repeatMode = if (nextMode == PlaybackMode.REPEAT_ONE) RepeatMode.ONE else RepeatMode.ALL
         )
+        persistCurrentState()
     }
 
     /** ライブラリの更新（お気に入り切替・削除など）を再生中状態へ反映する */
@@ -339,6 +363,9 @@ object MusicPlayerController {
             queue = updatedQueue,
             queueIndex = newIndex
         )
+        if (updatedQueue != current.queue || updatedTrack != current.currentTrack || newIndex != current.queueIndex) {
+            persistCurrentState()
+        }
     }
 
     fun stop() {
@@ -352,6 +379,7 @@ object MusicPlayerController {
             shuffleEnabled = _state.value.shuffleEnabled,
             repeatMode = _state.value.repeatMode
         )
+        persistCurrentState()
     }
 
     private fun startTrackAt(index: Int, historyMode: HistoryMode) {
@@ -410,6 +438,7 @@ object MusicPlayerController {
                 positionMs = 0L,
                 durationMs = duration
             )
+            persistCurrentState()
             appContext?.let {
                 MusicLibraryStore.markPlayed(it, track.id)
                 MusicAudioVisualizer.start(it, mp.audioSessionId)
@@ -618,6 +647,16 @@ object MusicPlayerController {
             .build()
         focusRequest = req
         return audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun persistCurrentState() {
+        val ctx = appContext ?: return
+        val current = _state.value
+        if (current.queue.isEmpty()) {
+            MusicPlaybackStateStore.clear(ctx)
+            return
+        }
+        MusicPlaybackStateStore.save(ctx, current, originalQueue)
     }
 
     private fun abandonAudioFocus() {
