@@ -2,11 +2,14 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * ライブ壁紙の再生リストアイコンからボトムシートを表示する軽量透明Activity。
+ * ライブ壁紙・ロック画面の再生リストアイコンからボトムシートを表示する軽量透明Activity。
+ * showWhenLocked を有効にしており、ロック解除せずそのままリスト切替・選曲ができる。
  */
 class MusicQueueSheetActivity : AppCompatActivity() {
 
@@ -19,6 +22,12 @@ class MusicQueueSheetActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        }
         super.onCreate(savedInstanceState)
         MusicLibraryStore.ensureLoaded(this)
         if (MusicPlayerController.state.value.queue.isEmpty()) {

@@ -104,7 +104,6 @@ internal object MusicQueueSheet {
             setPadding((16 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
             isClickable = true
             isFocusable = true
-            setOnClickListener { showFavoriteListPicker(context) }
         }
         val tvListLabel = TextView(context).apply {
             textSize = 16f
@@ -156,10 +155,75 @@ internal object MusicQueueSheet {
         root.addView(tvEmpty)
 
         var isDragging = false
+        var previewLabel: String? = null
+        var previewTracks: MutableList<MusicTrack>? = null
         lateinit var touchHelper: ItemTouchHelper
-        val adapter = QueueAdapter(
+        lateinit var adapter: QueueAdapter
+
+        fun renderCurrentView(st: MusicPlaybackState) {
+            val modeLabel = when (st.playbackMode) {
+                PlaybackMode.REPEAT_ALL -> "Repeat All"
+                PlaybackMode.REPEAT_ONE -> "Repeat One"
+                PlaybackMode.SHUFFLE -> "Shuffle"
+            }
+            val pTracks = previewTracks
+            val pLabel = previewLabel
+            val displayLabel = pLabel ?: st.queueLabel
+            val displayList = pTracks ?: st.queue
+            val activeIdx = if (pTracks != null) {
+                val curId = st.currentTrack?.id
+                if (curId != null) pTracks.indexOfFirst { it.id == curId } else -1
+            } else {
+                st.queueIndex
+            }
+
+            tvListLabel.text = displayLabel.removePrefix("#")
+            tvSubtitle.text = "${displayList.size} Songs · $modeLabel"
+            tvEmpty.visibility = if (displayList.isEmpty()) View.VISIBLE else View.GONE
+            recycler.visibility = if (displayList.isEmpty()) View.GONE else View.VISIBLE
+
+            if (!isDragging) {
+                adapter.submit(displayList, activeIdx)
+            }
+        }
+
+        // 右端の大きめなリスト切替ボタン（タップでプレビュー表示のみ更新。再生開始まで実キューは変えない）
+        listButton.setOnClickListener {
+            showFavoriteListPicker(
+                context = context,
+                displayedLabel = previewLabel ?: MusicPlayerController.state.value.queueLabel
+            ) { chosenTag, tracks ->
+                previewLabel = "#$chosenTag"
+                previewTracks = tracks.toMutableList()
+                renderCurrentView(MusicPlayerController.state.value)
+                recycler.scrollToPosition(0)
+            }
+        }
+
+        adapter = QueueAdapter(
             accentColor = accent,
-            onItemClick = { pos -> MusicPlayerController.playAtQueueIndex(context, pos) },
+            onItemClick = { pos ->
+                val pTracks = previewTracks
+                val pLabel = previewLabel
+                if (pTracks != null && pLabel != null && pos in pTracks.indices) {
+                    val currentMode = MusicPlayerController.state.value.playbackMode
+                    val shuffled = currentMode == PlaybackMode.SHUFFLE
+                    MusicPlayerController.playQueue(
+                        context = context,
+                        tracks = pTracks.toList(),
+                        startIndex = pos,
+                        startShuffled = shuffled,
+                        queueLabel = pLabel
+                    )
+                    if (currentMode == PlaybackMode.REPEAT_ONE) {
+                        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+                    }
+                    previewTracks = null
+                    previewLabel = null
+                } else {
+                    MusicPlayerController.playAtQueueIndex(context, pos)
+                }
+            },
             onStartDrag = { holder -> touchHelper.startDrag(holder) }
         )
         recycler.adapter = adapter
@@ -181,7 +245,15 @@ internal object MusicQueueSheet {
                     return false
                 }
                 adapter.moveLocal(from, to)
-                MusicPlayerController.moveQueueItem(from, to)
+                val pTracks = previewTracks
+                if (pTracks != null) {
+                    if (from in pTracks.indices && to in pTracks.indices) {
+                        val moved = pTracks.removeAt(from)
+                        pTracks.add(to, moved)
+                    }
+                } else {
+                    MusicPlayerController.moveQueueItem(from, to)
+                }
                 return true
             }
 
@@ -205,28 +277,14 @@ internal object MusicQueueSheet {
                     elevation = 0f
                 }
                 isDragging = false
-                val st = MusicPlayerController.state.value
-                adapter.submit(st.queue, st.queueIndex)
+                renderCurrentView(MusicPlayerController.state.value)
             }
         })
         touchHelper.attachToRecyclerView(recycler)
 
         scope.launch {
             MusicPlayerController.state.collect { st ->
-                val modeLabel = when (st.playbackMode) {
-                    PlaybackMode.REPEAT_ALL -> "Repeat All"
-                    PlaybackMode.REPEAT_ONE -> "Repeat One"
-                    PlaybackMode.SHUFFLE -> "Shuffle"
-                }
-                tvListLabel.text = st.queueLabel.removePrefix("#")
-                tvSubtitle.text = "${st.queue.size} Songs · $modeLabel"
-
-                tvEmpty.visibility = if (st.queue.isEmpty()) View.VISIBLE else View.GONE
-                recycler.visibility = if (st.queue.isEmpty()) View.GONE else View.VISIBLE
-
-                if (!isDragging) {
-                    adapter.submit(st.queue, st.queueIndex)
-                }
+                renderCurrentView(st)
             }
         }
 
@@ -248,14 +306,18 @@ internal object MusicQueueSheet {
         }
     }
 
-    /** Apple Music 風の Favorite List 切替シート（先頭ジャケット付き） */
-    private fun showFavoriteListPicker(context: Context) {
+    /** Apple Music 風の Favorite List 切替シート（先頭ジャケット付き・選択時はプレビュー表示のみ） */
+    private fun showFavoriteListPicker(
+        context: Context,
+        displayedLabel: String,
+        onPreviewSelected: (tag: String, tracks: List<MusicTrack>) -> Unit
+    ) {
         MusicLibraryStore.ensureLoaded(context)
         val snap = MusicLibraryStore.snapshot.value
         val favList = snap.favoriteListTags
         val dp = context.resources.displayMetrics.density
         val accent = ContextCompat.getColor(context, R.color.music_accent)
-        val currentLabel = MusicPlayerController.state.value.queueLabel
+        val currentLabel = displayedLabel
 
         val pickerDialog = BottomSheetDialog(
             context,
@@ -328,10 +390,7 @@ internal object MusicQueueSheet {
                         Toast.makeText(context, "No songs in $chosenTag", Toast.LENGTH_SHORT).show()
                         return@FavoriteListPickerAdapter
                     }
-                    MusicPlayerController.loadQueueWithoutAutoPlay(
-                        tracks = tracks,
-                        queueLabel = "#$chosenTag"
-                    )
+                    onPreviewSelected(chosenTag, tracks)
                     pickerDialog.dismiss()
                 }
             }
