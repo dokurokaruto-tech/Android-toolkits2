@@ -1,21 +1,26 @@
 package com.example.kennys_dokidoki_wallpaper
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.os.SystemClock
+import java.util.Random
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
  * QQ音楽風の2色流体グラデーション背景レンダラー。
- * ジャケットから抽出した第1色をベースに塗り、対照的な第2色を持つ2つの柔らかな円形オーブを
- * 180度対角配置で画面中心のまわりに反時計回りで周回させる。
- * 単位 RadialGradient シェーダーを1回だけ生成し、毎フレームは Matrix 更新のみで描画する。
+ * 17分割の滑らかなガウス減衰カーブ（マッハバンド防止）と、静的128x128 TPDFディザテクスチャ
+ * （8bit量子化による同心円バンディング防止）を組み合わせ、ゼロアロケーションで滑らかに描画する。
  */
 internal class MusicFluidBgRenderer {
 
@@ -23,15 +28,48 @@ internal class MusicFluidBgRenderer {
         const val REVOLUTION_SECONDS = 16.0
         const val ORBIT_RADIUS_X_RATIO = 0.50f
         const val ORBIT_RADIUS_Y_RATIO = 0.44f
-        const val ORB_SIZE_RATIO = 0.64f
+        const val ORB_SIZE_RATIO = 0.72f
+        const val GRADIENT_STOP_COUNT = 17
+        const val MAX_ORB_ALPHA = 244
+        const val GAUSSIAN_FALLOFF = 3.2
         const val SCRIM_COLOR = 0x14000000
+        const val DITHER_TILE_SIZE = 128
+        const val DITHER_MAX_ALPHA = 7
+
+        /** 8bitグラデーションの同心円状の階調段差を消すための極薄ディザ用シェーダー（全インスタンス共有） */
+        val ditherShader: BitmapShader by lazy {
+            val bmp = Bitmap.createBitmap(DITHER_TILE_SIZE, DITHER_TILE_SIZE, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(DITHER_TILE_SIZE * DITHER_TILE_SIZE)
+            val rng = Random(0x517CC1B727220A95L)
+            for (i in pixels.indices) {
+                // 三角分布 (TPDF) の ±微細ノイズで8bit量子化境界を完全に分散させる
+                val tri = rng.nextFloat() - rng.nextFloat()
+                val alpha = (kotlin.math.abs(tri) * DITHER_MAX_ALPHA).roundToInt().coerceIn(0, DITHER_MAX_ALPHA)
+                pixels[i] = if (tri >= 0f) {
+                    Color.argb(alpha, 255, 255, 255)
+                } else {
+                    Color.argb(alpha, 0, 0, 0)
+                }
+            }
+            bmp.setPixels(pixels, 0, DITHER_TILE_SIZE, 0, 0, DITHER_TILE_SIZE, DITHER_TILE_SIZE)
+            BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        }
     }
 
     private var cachedOrbArgb: Int? = null
-    private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+        isDither = true
+    }
     private var orbShader: RadialGradient? = null
     private val matrix = Matrix()
-    private val scrimPaint = Paint().apply { color = SCRIM_COLOR }
+    private val scrimPaint = Paint(Paint.DITHER_FLAG).apply {
+        color = SCRIM_COLOR
+        isDither = true
+    }
+    private val ditherPaint = Paint(Paint.DITHER_FLAG).apply {
+        shader = ditherShader
+        isDither = true
+    }
 
     fun draw(canvas: Canvas, w: Float, h: Float, palette: MusicFluidPalette) {
         if (w <= 0f || h <= 0f) {
@@ -58,8 +96,9 @@ internal class MusicFluidBgRenderer {
         drawOrb(canvas, centerX + dx, centerY + dy, orbRadius, w, h)
         drawOrb(canvas, centerX - dx, centerY - dy, orbRadius, w, h)
 
-        // 白文字の視認性を保つ極薄スクリム
+        // 白文字の視認性を保つ極薄スクリム + バンディング除去ディザ
         canvas.drawRect(0f, 0f, w, h, scrimPaint)
+        canvas.drawRect(0f, 0f, w, h, ditherPaint)
     }
 
     private fun drawOrb(
@@ -84,14 +123,20 @@ internal class MusicFluidBgRenderer {
         }
         cachedOrbArgb = orbArgb
         val rgb = orbArgb and 0x00FFFFFF
-        val stops = floatArrayOf(0f, 0.30f, 0.60f, 0.84f, 1f)
-        val colors = intArrayOf(
-            rgb or (0xFA shl 24),
-            rgb or (0xD4 shl 24),
-            rgb or (0x72 shl 24),
-            rgb or (0x20 shl 24),
-            rgb
-        )
+        val stops = FloatArray(GRADIENT_STOP_COUNT)
+        val colors = IntArray(GRADIENT_STOP_COUNT)
+
+        // ガウス曲線 × コサイン窓で中心〜外縁の傾きを完全に連続にし、輪郭（マッハバンド）を無くす
+        for (i in 0 until GRADIENT_STOP_COUNT) {
+            val r = i.toFloat() / (GRADIENT_STOP_COUNT - 1).toFloat()
+            stops[i] = r
+            val gaussian = exp(-GAUSSIAN_FALLOFF * r * r)
+            val window = 0.5 * (1.0 + cos(PI * r))
+            val alpha = (MAX_ORB_ALPHA * gaussian * window).roundToInt().coerceIn(0, 255)
+            colors[i] = rgb or (alpha shl 24)
+        }
+        colors[GRADIENT_STOP_COUNT - 1] = rgb
+
         val grad = RadialGradient(0f, 0f, 1f, colors, stops, Shader.TileMode.CLAMP)
         orbShader = grad
         orbPaint.shader = grad
