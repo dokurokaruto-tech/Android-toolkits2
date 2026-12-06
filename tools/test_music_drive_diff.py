@@ -79,6 +79,13 @@ class AndroidDriveDiffSyncWiringTest(unittest.TestCase):
         self.assertIn('MusicFileHashCache.recordFileHash(', editor)
         self.assertIn('MusicFileHashCache.recordFileHash(', downloader)
 
+    def test_artwork_manager_displays_high_res_grid_and_selected_resolution(self):
+        sheet = (SOURCE / 'MusicCoverManagerSheet.kt').read_text(encoding='utf-8')
+        self.assertIn('.load(item.imageUrl)', sheet)
+        self.assertNotIn('.load(item.thumbUrl)', sheet)
+        self.assertIn('Target.SIZE_ORIGINAL', sheet)
+        self.assertIn('${resource.width}×${resource.height}', sheet)
+
 
 if __name__ == '__main__':
     unittest.main()

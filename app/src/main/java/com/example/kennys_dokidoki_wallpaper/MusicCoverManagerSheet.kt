@@ -1,6 +1,7 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -21,6 +22,10 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.CoroutineScope
@@ -366,6 +371,58 @@ internal object MusicCoverManagerSheet {
         searchRow.addView(btnSearch)
         root.addView(searchRow)
 
+        // 選択中ジャケットの Before → After プレビュー＋実解像度表示バー
+        val previewBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = 12 * dp
+                setColor(COLOR_SURFACE)
+            }
+            setPadding((12 * dp).toInt(), (8 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins((18 * dp).toInt(), 0, (18 * dp).toInt(), (8 * dp).toInt())
+            }
+        }
+        val ivSelectedPreview = ImageView(context).apply {
+            val s = (48 * dp).toInt()
+            layoutParams = LinearLayout.LayoutParams(s, s)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(COLOR_SHEET_BG)
+            }
+            clipToOutline = true
+        }
+        val previewInfo = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = (12 * dp).toInt()
+            }
+        }
+        val tvSelectedTitle = TextView(context).apply {
+            text = "Select an artwork below"
+            textSize = 13.5f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val tvSelectedRes = TextView(context).apply {
+            text = "Current: $curLabel"
+            textSize = 12f
+            setTextColor(COLOR_SECONDARY)
+            setPadding(0, (2 * dp).toInt(), 0, 0)
+        }
+        previewInfo.addView(tvSelectedTitle)
+        previewInfo.addView(tvSelectedRes)
+        previewBar.addView(ivSelectedPreview)
+        previewBar.addView(previewInfo)
+        root.addView(previewBar)
+
         val tvState = TextView(context).apply {
             text = "Searching iTunes..."
             textSize = 13f
@@ -403,6 +460,38 @@ internal object MusicCoverManagerSheet {
             selectedCandidate = cand
             btnApply.isEnabled = !applying
             btnApply.alpha = if (btnApply.isEnabled) 1f else 0.45f
+            tvSelectedTitle.text = cand.album.ifBlank { cand.title }
+            tvSelectedRes.text = "Current: $curLabel  →  Loading resolution..."
+            tvSelectedRes.setTextColor(COLOR_SECONDARY)
+            Glide.with(ivSelectedPreview)
+                .asBitmap()
+                .load(cand.imageUrl)
+                .override(Target.SIZE_ORIGINAL)
+                .listener(object : RequestListener<Bitmap> {
+                    override fun onLoadFailed(
+                        e: GlideException?,
+                        model: Any?,
+                        target: Target<Bitmap>,
+                        isFirstResource: Boolean
+                    ): Boolean {
+                        tvSelectedRes.text = "Current: $curLabel  →  Failed to load"
+                        return false
+                    }
+
+                    override fun onResourceReady(
+                        resource: Bitmap,
+                        model: Any,
+                        target: Target<Bitmap>?,
+                        dataSource: DataSource,
+                        isFirstResource: Boolean
+                    ): Boolean {
+                        val resLabel = "${resource.width}×${resource.height}"
+                        tvSelectedRes.text = "Current: $curLabel  →  Selected: $resLabel"
+                        tvSelectedRes.setTextColor(COLOR_BADGE_OK_FG)
+                        return false
+                    }
+                })
+                .into(ivSelectedPreview)
         }
 
         val maxGridHeight = (context.resources.displayMetrics.heightPixels * 0.44f).toInt()
@@ -710,7 +799,7 @@ internal object MusicCoverManagerSheet {
                 setColor(COLOR_SURFACE)
             }
             Glide.with(holder.iv)
-                .load(item.thumbUrl)
+                .load(item.imageUrl)
                 .centerCrop()
                 .into(holder.iv)
             holder.tv.text = item.album.ifBlank { item.title }
