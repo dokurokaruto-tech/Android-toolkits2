@@ -20,6 +20,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -119,52 +120,74 @@ internal object MusicDriveDiffDialog {
         root.addView(recycler)
 
         val footer = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (4 * dp).toInt())
             visibility = View.GONE
         }
         val btnApply = TextView(context).apply {
-            textSize = 15f
+            textSize = 14.5f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
-            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+            setPadding((14 * dp).toInt(), (11 * dp).toInt(), (14 * dp).toInt(), (11 * dp).toInt())
             background = GradientDrawable().apply {
                 cornerRadius = 12 * dp
                 setColor(accent)
             }
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (8 * dp).toInt()
+            }
+        }
+        val btnUploadDrive = TextView(context).apply {
+            textSize = 14.5f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding((14 * dp).toInt(), (11 * dp).toInt(), (14 * dp).toInt(), (11 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12 * dp
+                setColor(COLOR_CARD_BG)
+                setStroke((1 * dp).toInt(), 0x33FFFFFF)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
         footer.addView(btnApply)
+        footer.addView(btnUploadDrive)
         root.addView(footer)
 
         var currentCandidates: List<TrackDiffCandidate> = emptyList()
-        var applying = false
+        var busy = false
 
-        fun updateApplyButton() {
+        fun updateActionButtons() {
             val count = currentCandidates.count { it.selected }
-            btnApply.text = if (applying) {
-                "反映中..."
-            } else {
-                "選択した ${count} 曲をスマホへ反映"
-            }
-            btnApply.isEnabled = !applying && count > 0
-            btnApply.alpha = if (btnApply.isEnabled) 1f else 0.45f
+            val enabled = !busy && count > 0
+            btnApply.text = if (busy) "処理中..." else "Drive → スマホへ反映 (${count}曲)"
+            btnApply.isEnabled = enabled
+            btnApply.alpha = if (enabled) 1f else 0.45f
+
+            btnUploadDrive.text = if (busy) "処理中..." else "スマホ → Drive を上書き (${count}曲)"
+            btnUploadDrive.isEnabled = enabled
+            btnUploadDrive.alpha = if (enabled) 1f else 0.45f
         }
 
         val adapter = DiffCandidateAdapter(accentColor = accent) {
-            updateApplyButton()
+            updateActionButtons()
         }
         recycler.adapter = adapter
 
         btnApply.setOnClickListener {
             val chosen = currentCandidates.filter { it.selected }
-            if (chosen.isEmpty() || applying) {
+            if (chosen.isEmpty() || busy) {
                 return@setOnClickListener
             }
-            applying = true
-            updateApplyButton()
+            busy = true
+            updateActionButtons()
             scope.launch {
                 val applied = MusicDriveDiffSync.applySelected(context, chosen)
                 Toast.makeText(
@@ -174,6 +197,34 @@ internal object MusicDriveDiffDialog {
                 ).show()
                 dialog.dismiss()
             }
+        }
+
+        btnUploadDrive.setOnClickListener {
+            val chosen = currentCandidates.filter { it.selected }
+            if (chosen.isEmpty() || busy) {
+                return@setOnClickListener
+            }
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Google Drive を上書き")
+                .setMessage("選択した ${chosen.size} 曲について、Google Drive 上のファイルをスマホ側の編集済みデータで上書きしますか？")
+                .setNegativeButton("キャンセル", null)
+                .setPositiveButton("上書きする") { _, _ ->
+                    busy = true
+                    updateActionButtons()
+                    scope.launch {
+                        val (uploaded, failed) = MusicDriveDiffSync.uploadSelectedToDrive(context, chosen) { msg ->
+                            scope.launch { tvStatus.text = msg }
+                        }
+                        val msg = if (failed == 0) {
+                            "${uploaded} 曲を Google Drive へ上書きしました"
+                        } else {
+                            "${uploaded} 曲を上書き完了（${failed} 曲失敗）"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        dialog.dismiss()
+                    }
+                }
+                .show()
         }
 
         dialog.setContentView(root)
@@ -209,7 +260,7 @@ internal object MusicDriveDiffDialog {
             adapter.submit(result.candidates)
             recycler.visibility = View.VISIBLE
             footer.visibility = View.VISIBLE
-            updateApplyButton()
+            updateActionButtons()
         }
     }
 

@@ -57,8 +57,17 @@ class AndroidDriveDiffSyncWiringTest(unittest.TestCase):
 
     def test_music_activity_exposes_check_drive_updates_menu(self):
         activity = (SOURCE / 'MusicActivity.kt').read_text(encoding='utf-8')
+        self.assertIn('Artwork Manager', activity)
+        self.assertIn('MusicCoverManagerSheet.show(this)', activity)
         self.assertIn('Check Drive Updates', activity)
         self.assertIn('MusicDriveDiffDialog.show(this)', activity)
+
+    def test_drive_diff_supports_phone_to_drive_overwrite(self):
+        sync = (SOURCE / 'MusicDriveDiffSync.kt').read_text(encoding='utf-8')
+        dialog = (SOURCE / 'MusicDriveDiffDialog.kt').read_text(encoding='utf-8')
+        self.assertIn('suspend fun uploadSelectedToDrive(', sync)
+        self.assertIn('MusicTrackEditor.overwriteOnDrive(', sync)
+        self.assertIn('uploadSelectedToDrive(', dialog)
 
 
 if __name__ == '__main__':

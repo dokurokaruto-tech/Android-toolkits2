@@ -624,16 +624,18 @@ class MusicActivity : AppCompatActivity() {
         val lockStatus = if (MusicLockOverlayService.isEnabled(this)) "ON" else "OFF"
         popup.menu.add(0, 5, 0, "Wallpaper Designer")
         popup.menu.add(0, 6, 1, "Lock Screen Controls ($lockStatus)")
-        popup.menu.add(0, 2, 2, "Sync Google Drive")
+        popup.menu.add(0, 8, 2, "Artwork Manager")
         popup.menu.add(0, 7, 3, "Check Drive Updates")
-        popup.menu.add(0, 3, 4, "Add Local Audio")
-        popup.menu.add(0, 4, 5, "Drive Sync Settings (GAS)")
+        popup.menu.add(0, 2, 4, "Sync Google Drive")
+        popup.menu.add(0, 3, 5, "Add Local Audio")
+        popup.menu.add(0, 4, 6, "Drive Sync Settings (GAS)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
                 6 -> MusicLockOverlayService.openAccessibilitySettings(this)
-                2 -> openDriveDialog(null)
+                8 -> MusicCoverManagerSheet.show(this)
                 7 -> MusicDriveDiffDialog.show(this)
+                2 -> openDriveDialog(null)
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))
                 4 -> MusicTrackEditDialog.showDriveConfigDialog(this)
             }

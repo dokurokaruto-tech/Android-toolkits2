@@ -302,6 +302,30 @@ internal object MusicDriveDiffSync {
         applied
     }
 
+    /** ユーザーが選択した差分候補について、スマホ側の編集済みデータで Google Drive 上のファイルを上書きする */
+    suspend fun uploadSelectedToDrive(
+        context: Context,
+        selected: List<TrackDiffCandidate>,
+        onProgress: (String) -> Unit
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        var uploaded = 0
+        var failed = 0
+        selected.forEachIndexed { idx, item ->
+            onProgress("Drive を上書き中 (${idx + 1}/${selected.size}): ${item.track.title}")
+            val ok = runCatching {
+                MusicTrackEditor.overwriteOnDrive(context, item.track)
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                uploaded++
+            } else {
+                failed++
+            }
+        }
+        clearStage(context)
+        uploaded to failed
+    }
+
     fun clearStage(context: Context) {
         runCatching {
             val dir = stageDir(context.applicationContext)
