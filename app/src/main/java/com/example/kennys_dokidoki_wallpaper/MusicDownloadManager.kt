@@ -251,6 +251,7 @@ object MusicDownloadManager {
         val audioFile = MusicLibraryStore.audioFileFor(app, trackId, ext)
 
         downloadFileFast(accessToken, entry.id, audioFile)
+        MusicFileHashCache.recordFileHash(app, audioFile)
 
         val (fallbackTitle, fallbackArtist) = MusicDrivePolicy.parseFileNameMeta(entry.name, folderName)
         val artFile = MusicLibraryStore.artFileFor(app, trackId)

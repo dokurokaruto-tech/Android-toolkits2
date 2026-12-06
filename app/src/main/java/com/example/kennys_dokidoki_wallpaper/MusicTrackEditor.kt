@@ -81,6 +81,7 @@ internal object MusicTrackEditor {
                 coverMode = coverMode,
                 coverJpeg = coverJpegForAudio
             )
+            MusicFileHashCache.recordFileHash(app, audioFile)
             embeddedInAudio = true
         }
 

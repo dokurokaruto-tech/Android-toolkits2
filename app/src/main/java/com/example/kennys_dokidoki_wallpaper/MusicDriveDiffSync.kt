@@ -4,11 +4,17 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 internal data class TrackDiffCandidate(
     val track: MusicTrack,
@@ -41,7 +47,8 @@ internal data class DiffScanResult(
 internal object MusicDriveDiffSync {
 
     private const val DIR_STAGE = "music_diff_stage"
-    private const val HASH_BUFFER_BYTES = 16 * 1024
+    private const val HASH_PARALLELISM = 6
+    private const val PROGRESS_STEP = 25
 
     fun hasByteDiff(
         localMd5: String,
@@ -144,9 +151,10 @@ internal object MusicDriveDiffSync {
             }
         }
 
-        onProgress("スマホ内 ${driveTracks.size} 曲と照合中...")
-        val changedPairs = ArrayList<Pair<MusicTrack, DriveFileMeta>>()
-        var checkedCount = 0
+        MusicFileHashCache.ensureLoaded(app)
+        onProgress("スマホ内 ${driveTracks.size} 曲と高速照合中...")
+
+        val matchedTargets = ArrayList<Triple<MusicTrack, DriveFileMeta, File>>(driveTracks.size)
         for (track in driveTracks) {
             val fid = track.driveFileId ?: continue
             val remote = remoteById[fid] ?: continue
@@ -154,12 +162,38 @@ internal object MusicDriveDiffSync {
             if (!localFile.isFile) {
                 continue
             }
-            checkedCount++
-            val localMd5 = fileMd5(localFile)
-            if (hasByteDiff(localMd5, localFile.length(), remote.md5Checksum, remote.sizeBytes)) {
-                changedPairs.add(track to remote)
-            }
+            matchedTargets.add(Triple(track, remote, localFile))
         }
+
+        val checkedCount = matchedTargets.size
+        val changedPairs = Collections.synchronizedList(ArrayList<Pair<MusicTrack, DriveFileMeta>>())
+        val doneCounter = AtomicInteger(0)
+        val sem = Semaphore(HASH_PARALLELISM)
+
+        coroutineScope {
+            matchedTargets.map { (track, remote, localFile) ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        val localSize = localFile.length()
+                        // サイズ不一致はファイル読み込みなしで即「差分あり」と確定する
+                        val isDiff = if (remote.sizeBytes > 0L && localSize != remote.sizeBytes) {
+                            true
+                        } else {
+                            val localMd5 = MusicFileHashCache.getOrComputeMd5(app, localFile)
+                            hasByteDiff(localMd5, localSize, remote.md5Checksum, remote.sizeBytes)
+                        }
+                        if (isDiff) {
+                            changedPairs.add(track to remote)
+                        }
+                        val done = doneCounter.incrementAndGet()
+                        if (done % PROGRESS_STEP == 0 || done == checkedCount) {
+                            onProgress("スマホ内と照合中 ($done/$checkedCount)...")
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        MusicFileHashCache.flushIfDirty(app)
 
         if (changedPairs.isEmpty()) {
             return@withContext DiffScanResult(checkedTrackCount = checkedCount, candidates = emptyList())
@@ -266,6 +300,7 @@ internal object MusicDriveDiffSync {
             if (!copied) {
                 continue
             }
+            MusicFileHashCache.recordFileHash(app, destAudio)
 
             // 新しいキーでアート・サムネイルを再生成して Glide キャッシュを確実に更新する
             val artKey = "${item.track.id}_${System.currentTimeMillis()}"
@@ -378,21 +413,6 @@ internal object MusicDriveDiffSync {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(f.absolutePath, opts)
         return opts.outWidth.coerceAtLeast(0) to opts.outHeight.coerceAtLeast(0)
-    }
-
-    private fun fileMd5(file: File): String {
-        val md = MessageDigest.getInstance("MD5")
-        val buf = ByteArray(HASH_BUFFER_BYTES)
-        FileInputStream(file).use { input ->
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) {
-                    break
-                }
-                md.update(buf, 0, read)
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun bytesMd5(bytes: ByteArray): String {

@@ -69,6 +69,16 @@ class AndroidDriveDiffSyncWiringTest(unittest.TestCase):
         self.assertIn('MusicTrackEditor.overwriteOnDrive(', sync)
         self.assertIn('uploadSelectedToDrive(', dialog)
 
+    def test_hash_cache_used_across_sync_editor_and_downloader(self):
+        sync = (SOURCE / 'MusicDriveDiffSync.kt').read_text(encoding='utf-8')
+        editor = (SOURCE / 'MusicTrackEditor.kt').read_text(encoding='utf-8')
+        downloader = (SOURCE / 'MusicDownloadManager.kt').read_text(encoding='utf-8')
+        self.assertIn('MusicFileHashCache.getOrComputeMd5(', sync)
+        self.assertIn('MusicFileHashCache.flushIfDirty(', sync)
+        self.assertIn('Semaphore(HASH_PARALLELISM)', sync)
+        self.assertIn('MusicFileHashCache.recordFileHash(', editor)
+        self.assertIn('MusicFileHashCache.recordFileHash(', downloader)
+
 
 if __name__ == '__main__':
     unittest.main()
