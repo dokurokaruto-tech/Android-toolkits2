@@ -607,40 +607,55 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         }
 
         val previousTitle = originalTrack.title
+        val audioNeedsRewrite = title != originalTrack.title ||
+            artist != originalTrack.artist ||
+            album != originalTrack.album ||
+            pendingCoverBytes != null
+
         setBusy(UiBusyState.BUSY, "Saving to device...")
         lifecycleScope.launch {
             try {
-                val result = MusicTrackEditor.saveEdits(
-                    context = this@MusicTrackDetailActivity,
-                    track = originalTrack,
-                    newTitle = title,
-                    newArtist = artist,
-                    newAlbum = album,
-                    newCoverRawBytes = pendingCoverBytes,
-                    customMeta = OggCustomMeta(
-                        loopEnabled = loopEnabled,
-                        loopStartMs = loopStartMs,
-                        loopEndMs = loopEndMs,
-                        tags = customTags.toList(),
-                        hasLoopTags = true,
-                        hasCustomTags = true
+                val trackId: String
+                val embeddedInAudio: Boolean
+                if (audioNeedsRewrite) {
+                    val result = MusicTrackEditor.saveEdits(
+                        context = this@MusicTrackDetailActivity,
+                        track = originalTrack,
+                        newTitle = title,
+                        newArtist = artist,
+                        newAlbum = album,
+                        newCoverRawBytes = pendingCoverBytes,
+                        customMeta = OggCustomMeta(
+                            loopEnabled = loopEnabled,
+                            loopStartMs = loopStartMs,
+                            loopEndMs = loopEndMs,
+                            tags = customTags.toList(),
+                            hasLoopTags = true,
+                            hasCustomTags = true
+                        )
                     )
-                )
-                MusicLibraryStore.updateTrackTags(this@MusicTrackDetailActivity, result.track.id, customTags)
+                    trackId = result.track.id
+                    embeddedInAudio = result.embeddedInAudio
+                } else {
+                    // ループ時間・カスタムタグのみの変更は音声ファイルを書き換えず、Drive 再アップロードを避ける
+                    trackId = originalTrack.id
+                    embeddedInAudio = false
+                }
+                MusicLibraryStore.updateTrackTags(this@MusicTrackDetailActivity, trackId, customTags)
                 MusicLibraryStore.updateTrackLoop(
                     this@MusicTrackDetailActivity,
-                    result.track.id,
+                    trackId,
                     loopEnabled,
                     loopStartMs,
                     loopEndMs
                 )
                 MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
 
-                if (mode == SaveMode.LOCAL_ONLY) {
-                    val msg = if (result.embeddedInAudio) {
-                        "Saved to audio file & library"
-                    } else {
-                        "Saved to library"
+                if (mode == SaveMode.LOCAL_ONLY || !audioNeedsRewrite) {
+                    val msg = when {
+                        embeddedInAudio -> "Saved to audio file & library"
+                        !audioNeedsRewrite -> "Saved loop/tags locally (no audio re-upload needed)"
+                        else -> "Saved to library"
                     }
                     Toast.makeText(this@MusicTrackDetailActivity, msg, Toast.LENGTH_SHORT).show()
                     finish()
@@ -649,7 +664,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
 
                 setBusy(UiBusyState.BUSY, "Syncing to Google Drive...")
                 val latestTrack = MusicLibraryStore.snapshot.value.tracks
-                    .firstOrNull { it.id == result.track.id } ?: result.track
+                    .firstOrNull { it.id == trackId } ?: originalTrack
                 val remoteName = MusicTrackEditor.overwriteOnDrive(
                     context = this@MusicTrackDetailActivity,
                     track = latestTrack,
