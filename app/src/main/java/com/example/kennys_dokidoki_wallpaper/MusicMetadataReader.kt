@@ -22,8 +22,8 @@ data class ExtractedTrackMeta(
  */
 object MusicMetadataReader {
 
-    private const val ART_MAX_DIMENSION = 512
-    private const val ART_JPEG_QUALITY = 86
+    private const val ART_MAX_DIMENSION = 600
+    private const val ART_JPEG_QUALITY = 92
     private const val THUMB_MAX_DIMENSION = 150
     private const val THUMB_JPEG_QUALITY = 80
 
@@ -103,23 +103,41 @@ object MusicMetadataReader {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
             var sampleSize = 1
-            while (maxSide / sampleSize > ART_MAX_DIMENSION) {
+            // ART_MAX_DIMENSION (600px) を絶対に下回らない最大の 2 のべき乗でデコードし、超過分のみ精密縮小する
+            while (maxSide / (sampleSize * 2) >= ART_MAX_DIMENSION) {
                 sampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
                 ?: return null to null
+            val artBitmap = scaleDownToMax(decoded, ART_MAX_DIMENSION)
+            if (artBitmap !== decoded) {
+                decoded.recycle()
+            }
 
             try {
-                val artPath = writeJpeg(bitmap, artDestFile, ART_JPEG_QUALITY)
-                val thumbPath = saveThumb(bitmap, thumbDestFile)
+                val artPath = writeJpeg(artBitmap, artDestFile, ART_JPEG_QUALITY)
+                val thumbPath = saveThumb(artBitmap, thumbDestFile)
                 artPath to thumbPath
             } finally {
-                bitmap.recycle()
+                artBitmap.recycle()
             }
         } catch (_: Exception) {
             null to null
         }
+    }
+
+    private fun scaleDownToMax(source: Bitmap, maxDimension: Int): Bitmap {
+        val width = source.width
+        val height = source.height
+        val maxSide = maxOf(width, height)
+        if (width <= 0 || height <= 0 || maxSide <= maxDimension) {
+            return source
+        }
+        val scale = maxDimension.toFloat() / maxSide.toFloat()
+        val dstW = (width * scale).toInt().coerceAtLeast(1)
+        val dstH = (height * scale).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, dstW, dstH, true)
     }
 
     // 一覧・ミニプレイヤーの負荷を抑えるため、最大150pxの圧縮サムネイルを事前生成する。

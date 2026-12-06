@@ -94,6 +94,12 @@ class AndroidDriveDiffSyncWiringTest(unittest.TestCase):
         self.assertIn('MusicCoverManagerSheet.showForTrack(', detail)
         self.assertIn('coverPicker.launch("image/*")', detail)
 
+    def test_metadata_reader_preserves_600px_artwork_without_halving(self):
+        reader = (SOURCE / 'MusicMetadataReader.kt').read_text(encoding='utf-8')
+        self.assertIn('ART_MAX_DIMENSION = 600', reader)
+        self.assertIn('maxSide / (sampleSize * 2) >= ART_MAX_DIMENSION', reader)
+        self.assertIn('scaleDownToMax(', reader)
+
 
 if __name__ == '__main__':
     unittest.main()
