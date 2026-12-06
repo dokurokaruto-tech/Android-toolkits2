@@ -34,7 +34,8 @@ internal object MusicTrackEditor {
         newTitle: String,
         newArtist: String,
         newAlbum: String,
-        newCoverRawBytes: ByteArray?
+        newCoverRawBytes: ByteArray?,
+        customMeta: OggCustomMeta? = null
     ): TrackEditResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         val cleanTitle = newTitle.trim().ifEmpty { track.title }
@@ -79,7 +80,8 @@ internal object MusicTrackEditor {
                 artist = cleanArtist,
                 album = cleanAlbum,
                 coverMode = coverMode,
-                coverJpeg = coverJpegForAudio
+                coverJpeg = coverJpegForAudio,
+                customMeta = customMeta
             )
             MusicFileHashCache.recordFileHash(app, audioFile)
             embeddedInAudio = true

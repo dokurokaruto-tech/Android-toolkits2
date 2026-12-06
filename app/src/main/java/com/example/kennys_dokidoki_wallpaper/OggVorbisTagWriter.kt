@@ -14,6 +14,15 @@ enum class CoverUpdateMode {
     CLEAR
 }
 
+data class OggCustomMeta(
+    val loopEnabled: Boolean = false,
+    val loopStartMs: Long = 0L,
+    val loopEndMs: Long = 0L,
+    val tags: List<String> = emptyList(),
+    val hasLoopTags: Boolean = false,
+    val hasCustomTags: Boolean = false
+)
+
 /**
  * OGG Vorbis ファイルの Vorbis Comment（曲名・アーティスト・アルバム・埋め込みジャケット）を
  * 外部ライブラリなしで書き換えるドライバ層。
@@ -35,6 +44,10 @@ object OggVorbisTagWriter {
     private const val KEY_ARTIST = "ARTIST"
     private const val KEY_ALBUM = "ALBUM"
     private const val KEY_PICTURE = "METADATA_BLOCK_PICTURE"
+    private const val KEY_LOOP_ENABLED = "LUNARTUNE_LOOP_ENABLED"
+    private const val KEY_LOOP_START_MS = "LUNARTUNE_LOOP_START_MS"
+    private const val KEY_LOOP_END_MS = "LUNARTUNE_LOOP_END_MS"
+    private const val KEY_TAGS = "LUNARTUNE_TAGS"
     private const val CRC_POLY = 0x04C11DB7
 
     private val crcTable: IntArray = buildCrcTable()
@@ -49,13 +62,65 @@ object OggVorbisTagWriter {
         val payload: ByteArray
     )
 
+    fun readCustomMeta(oggFile: File): OggCustomMeta {
+        if (!oggFile.isFile || !oggFile.name.endsWith(".ogg", ignoreCase = true)) {
+            return OggCustomMeta()
+        }
+        return runCatching {
+            val pages = parsePages(oggFile.readBytes())
+            if (pages.size < 2) {
+                return OggCustomMeta()
+            }
+            val (headerPackets, _) = extractHeaderPackets(pages)
+            if (headerPackets.isEmpty()) {
+                return OggCustomMeta()
+            }
+            val (_, comments) = parseVorbisComment(headerPackets[0])
+            var loopEnabled = false
+            var loopStart = 0L
+            var loopEnd = 0L
+            var hasLoop = false
+            var hasTags = false
+            var tags = emptyList<String>()
+            for ((k, v) in comments) {
+                when (k.uppercase()) {
+                    KEY_LOOP_ENABLED -> {
+                        loopEnabled = v == "1" || v.equals("true", ignoreCase = true)
+                        hasLoop = true
+                    }
+                    KEY_LOOP_START_MS -> {
+                        loopStart = v.toLongOrNull() ?: 0L
+                        hasLoop = true
+                    }
+                    KEY_LOOP_END_MS -> {
+                        loopEnd = v.toLongOrNull() ?: 0L
+                        hasLoop = true
+                    }
+                    KEY_TAGS -> {
+                        tags = v.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        hasTags = true
+                    }
+                }
+            }
+            OggCustomMeta(
+                loopEnabled = loopEnabled,
+                loopStartMs = loopStart,
+                loopEndMs = loopEnd,
+                tags = tags,
+                hasLoopTags = hasLoop,
+                hasCustomTags = hasTags
+            )
+        }.getOrDefault(OggCustomMeta())
+    }
+
     fun updateTags(
         oggFile: File,
         title: String,
         artist: String,
         album: String,
         coverMode: CoverUpdateMode,
-        coverJpeg: ByteArray? = null
+        coverJpeg: ByteArray? = null,
+        customMeta: OggCustomMeta? = null
     ) {
         val raw = oggFile.readBytes()
         val pages = parsePages(raw)
@@ -77,7 +142,8 @@ object OggVorbisTagWriter {
             artist = artist,
             album = album,
             coverMode = coverMode,
-            coverJpeg = coverJpeg
+            coverJpeg = coverJpeg,
+            customMeta = customMeta
         )
 
         val newHeaderPages = buildHeaderPages(
@@ -182,7 +248,8 @@ object OggVorbisTagWriter {
         artist: String,
         album: String,
         coverMode: CoverUpdateMode,
-        coverJpeg: ByteArray?
+        coverJpeg: ByteArray?,
+        customMeta: OggCustomMeta?
     ): ByteArray {
         val (vendor, existingComments) = parseVorbisComment(oldPacket)
         val filtered = mutableListOf<Pair<String, String>>()
@@ -193,6 +260,15 @@ object OggVorbisTagWriter {
                 continue
             }
             if (upper == KEY_PICTURE && coverMode != CoverUpdateMode.KEEP) {
+                continue
+            }
+            if (customMeta != null && (
+                upper == KEY_LOOP_ENABLED ||
+                    upper == KEY_LOOP_START_MS ||
+                    upper == KEY_LOOP_END_MS ||
+                    upper == KEY_TAGS
+                )
+            ) {
                 continue
             }
             filtered.add(key to value)
@@ -209,6 +285,12 @@ object OggVorbisTagWriter {
         }
         if (coverMode == CoverUpdateMode.REPLACE && coverJpeg != null && coverJpeg.isNotEmpty()) {
             filtered.add(KEY_PICTURE to encodeFlacPicture(coverJpeg))
+        }
+        if (customMeta != null) {
+            filtered.add(KEY_LOOP_ENABLED to if (customMeta.loopEnabled) "1" else "0")
+            filtered.add(KEY_LOOP_START_MS to customMeta.loopStartMs.toString())
+            filtered.add(KEY_LOOP_END_MS to customMeta.loopEndMs.toString())
+            filtered.add(KEY_TAGS to customMeta.tags.joinToString(","))
         }
 
         return serializeVorbisComment(vendor, filtered)

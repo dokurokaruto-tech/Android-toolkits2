@@ -616,7 +616,15 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                     newTitle = title,
                     newArtist = artist,
                     newAlbum = album,
-                    newCoverRawBytes = pendingCoverBytes
+                    newCoverRawBytes = pendingCoverBytes,
+                    customMeta = OggCustomMeta(
+                        loopEnabled = loopEnabled,
+                        loopStartMs = loopStartMs,
+                        loopEndMs = loopEndMs,
+                        tags = customTags.toList(),
+                        hasLoopTags = true,
+                        hasCustomTags = true
+                    )
                 )
                 MusicLibraryStore.updateTrackTags(this@MusicTrackDetailActivity, result.track.id, customTags)
                 MusicLibraryStore.updateTrackLoop(

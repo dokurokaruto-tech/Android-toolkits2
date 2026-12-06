@@ -94,12 +94,15 @@ internal data class TrackDiffCandidate(
     val stagedArtFile: File?,
     val stagedThumbFile: File?,
     val remoteExtracted: ExtractedTrackMeta,
+    val remoteCustomMeta: OggCustomMeta = OggCustomMeta(),
     val localArtWidth: Int,
     val localArtHeight: Int,
     val remoteArtWidth: Int,
     val remoteArtHeight: Int,
     val localFileSizeBytes: Long,
     val remoteFileSizeBytes: Long,
+    val localModifiedMs: Long = 0L,
+    val remoteModifiedMs: Long = 0L,
     val coverChanged: Boolean,
     val contentChanged: Boolean,
     val nameChanged: Boolean,
@@ -133,6 +136,7 @@ internal object MusicDriveDiffSync {
     private const val DRIVE_META_PARALLELISM = 8
     private const val MAX_AUTO_PREVIEW_DOWNLOADS = 30
     private const val PROGRESS_STEP = 25
+    private const val TIMESTAMP_TOLERANCE_MS = 2_000L
     private val INVALID_FILENAME_CHARS = Regex("""[\\/:*?"<>|]""")
 
     fun expectedDriveFileName(track: MusicTrack): String {
@@ -159,15 +163,28 @@ internal object MusicDriveDiffSync {
     fun buildChangeReasons(
         localTrack: MusicTrack,
         remoteMeta: ExtractedTrackMeta,
+        remoteCustom: OggCustomMeta = OggCustomMeta(),
         localArtW: Int,
         localArtH: Int,
         remoteArtW: Int,
         remoteArtH: Int,
         coverChanged: Boolean,
         localBytes: Long,
-        remoteBytes: Long
+        remoteBytes: Long,
+        localModifiedMs: Long = 0L,
+        remoteModifiedMs: Long = 0L
     ): List<String> {
-        val reasons = ArrayList<String>(5)
+        val reasons = ArrayList<String>(8)
+        if (localModifiedMs > 0L && remoteModifiedMs > 0L) {
+            val newerLabel = when {
+                localModifiedMs > remoteModifiedMs + TIMESTAMP_TOLERANCE_MS -> "この端末が新しい"
+                remoteModifiedMs > localModifiedMs + TIMESTAMP_TOLERANCE_MS -> "クラウドが新しい"
+                else -> "更新日時ほぼ同じ"
+            }
+            reasons.add(
+                "更新日時: $newerLabel (端末 ${formatShortDate(localModifiedMs)} · クラウド ${formatShortDate(remoteModifiedMs)})"
+            )
+        }
         if (coverChanged) {
             val beforeLabel = formatArtSize(localArtW, localArtH)
             val afterLabel = formatArtSize(remoteArtW, remoteArtH)
@@ -176,19 +193,34 @@ internal object MusicDriveDiffSync {
                 remoteArtW > localArtW -> "ジャケット高画質化"
                 else -> "ジャケット変更"
             }
-            reasons.add("$verb ($beforeLabel → $afterLabel)")
+            reasons.add("$verb (端末 $beforeLabel ↔ クラウド $afterLabel)")
         }
         if (localTrack.title != remoteMeta.title) {
-            reasons.add("曲名: ${localTrack.title} → ${remoteMeta.title}")
+            reasons.add("曲名: 端末「${localTrack.title}」↔ クラウド「${remoteMeta.title}」")
         }
         if (localTrack.artist != remoteMeta.artist) {
-            reasons.add("アーティスト: ${localTrack.artist} → ${remoteMeta.artist}")
+            reasons.add("アーティスト: 端末「${localTrack.artist}」↔ クラウド「${remoteMeta.artist}」")
         }
         if (localTrack.album != remoteMeta.album) {
-            reasons.add("アルバム: ${localTrack.album} → ${remoteMeta.album}")
+            reasons.add("アルバム: 端末「${localTrack.album}」↔ クラウド「${remoteMeta.album}」")
         }
-        if (reasons.isEmpty() || localBytes != remoteBytes) {
-            reasons.add("ファイルデータ更新 (${formatMb(localBytes)} → ${formatMb(remoteBytes)})")
+        val loopDiff = localTrack.loopEnabled != remoteCustom.loopEnabled ||
+            localTrack.loopStartMs != remoteCustom.loopStartMs ||
+            localTrack.loopEndMs != remoteCustom.loopEndMs
+        if (loopDiff && (localTrack.loopEnabled || remoteCustom.loopEnabled || remoteCustom.hasLoopTags)) {
+            val localLoop = formatLoopRange(localTrack.loopEnabled, localTrack.loopStartMs, localTrack.loopEndMs)
+            val remoteLoop = formatLoopRange(remoteCustom.loopEnabled, remoteCustom.loopStartMs, remoteCustom.loopEndMs)
+            reasons.add("ループ時間: 端末 $localLoop ↔ クラウド $remoteLoop")
+        }
+        val localTagsNorm = localTrack.tags.map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+        val remoteTagsNorm = remoteCustom.tags.map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+        if (localTagsNorm != remoteTagsNorm && (localTagsNorm.isNotEmpty() || remoteCustom.hasCustomTags)) {
+            val lTxt = if (localTagsNorm.isEmpty()) "なし" else localTagsNorm.joinToString(", ") { "#$it" }
+            val rTxt = if (remoteTagsNorm.isEmpty()) "なし" else remoteTagsNorm.joinToString(", ") { "#$it" }
+            reasons.add("カスタムタグ: 端末 $lTxt ↔ クラウド $rTxt")
+        }
+        if (reasons.size <= 1 || localBytes != remoteBytes) {
+            reasons.add("ファイルサイズ: 端末 ${formatMb(localBytes)} ↔ クラウド ${formatMb(remoteBytes)}")
         }
         return reasons
     }
@@ -347,6 +379,8 @@ internal object MusicDriveDiffSync {
                     remoteArtHeight = artH,
                     localFileSizeBytes = localFile.length(),
                     remoteFileSizeBytes = remote.sizeBytes,
+                    localModifiedMs = localFile.lastModified(),
+                    remoteModifiedMs = remote.modifiedTimeMs,
                     coverChanged = false,
                     contentChanged = false,
                     nameChanged = true,
@@ -394,6 +428,8 @@ internal object MusicDriveDiffSync {
                     remoteArtHeight = 0,
                     localFileSizeBytes = localFile.length(),
                     remoteFileSizeBytes = remote.sizeBytes,
+                    localModifiedMs = localFile.lastModified(),
+                    remoteModifiedMs = remote.modifiedTimeMs,
                     coverChanged = false,
                     contentChanged = true,
                     nameChanged = nameDiff,
@@ -436,6 +472,7 @@ internal object MusicDriveDiffSync {
                                 val localFile = File(track.localPath)
                                 val localPic = readEmbeddedPictureInfo(localFile)
                                 val remotePic = readEmbeddedPictureInfo(stagedAudio)
+                                val remoteCustom = OggVorbisTagWriter.readCustomMeta(stagedAudio)
                                 val localArtW = if (localPic.width > 0) localPic.width else imageDimensions(track.artPath).first
                                 val localArtH = if (localPic.height > 0) localPic.height else imageDimensions(track.artPath).second
                                 val remoteArtW = remotePic.width
@@ -443,17 +480,22 @@ internal object MusicDriveDiffSync {
                                 val coverChanged = localPic.md5 != remotePic.md5 ||
                                     localArtW != remoteArtW ||
                                     localArtH != remoteArtH
+                                val localModMs = localFile.lastModified()
+                                val remoteModMs = remote.modifiedTimeMs
 
                                 val reasons = buildChangeReasons(
                                     localTrack = track,
                                     remoteMeta = remoteExtracted,
+                                    remoteCustom = remoteCustom,
                                     localArtW = localArtW,
                                     localArtH = localArtH,
                                     remoteArtW = remoteArtW,
                                     remoteArtH = remoteArtH,
                                     coverChanged = coverChanged,
                                     localBytes = localFile.length(),
-                                    remoteBytes = stagedAudio.length()
+                                    remoteBytes = stagedAudio.length(),
+                                    localModifiedMs = localModMs,
+                                    remoteModifiedMs = remoteModMs
                                 ).toMutableList()
                                 if (nameDiff) {
                                     reasons.add(0, "Drive ファイル名: ${remote.name} → $expectedName")
@@ -466,12 +508,15 @@ internal object MusicDriveDiffSync {
                                         stagedArtFile = remoteExtracted.artPath?.let { File(it) },
                                         stagedThumbFile = remoteExtracted.thumbPath?.let { File(it) },
                                         remoteExtracted = remoteExtracted,
+                                        remoteCustomMeta = remoteCustom,
                                         localArtWidth = localArtW,
                                         localArtHeight = localArtH,
                                         remoteArtWidth = remoteArtW,
                                         remoteArtHeight = remoteArtH,
                                         localFileSizeBytes = localFile.length(),
                                         remoteFileSizeBytes = stagedAudio.length(),
+                                        localModifiedMs = localModMs,
+                                        remoteModifiedMs = remoteModMs,
                                         coverChanged = coverChanged,
                                         contentChanged = true,
                                         nameChanged = nameDiff,
@@ -579,13 +624,18 @@ internal object MusicDriveDiffSync {
             deleteOldFile(item.track.artPath, refreshed.artPath)
             deleteOldFile(item.track.thumbPath, refreshed.thumbPath)
 
+            val remoteCustom = OggVorbisTagWriter.readCustomMeta(destAudio)
             val updated = item.track.copy(
                 title = refreshed.title,
                 artist = refreshed.artist,
                 album = refreshed.album,
                 durationMs = if (refreshed.durationMs > 0L) refreshed.durationMs else item.track.durationMs,
                 artPath = refreshed.artPath,
-                thumbPath = refreshed.thumbPath
+                thumbPath = refreshed.thumbPath,
+                loopEnabled = if (remoteCustom.hasLoopTags) remoteCustom.loopEnabled else item.track.loopEnabled,
+                loopStartMs = if (remoteCustom.hasLoopTags) remoteCustom.loopStartMs else item.track.loopStartMs,
+                loopEndMs = if (remoteCustom.hasLoopTags) remoteCustom.loopEndMs else item.track.loopEndMs,
+                tags = if (remoteCustom.hasCustomTags) remoteCustom.tags else item.track.tags
             )
             MusicLibraryStore.upsertTrack(app, updated)
             applied++
@@ -838,10 +888,16 @@ internal object MusicDriveDiffSync {
             )
         }
         for (cand in scan.candidates) {
-            val defaultAction = if (cand.contentChanged) {
-                SyncAction.DRIVE_TO_PHONE
-            } else {
-                SyncAction.PHONE_TO_DRIVE
+            // 最終更新日時が新しい側を初期選択する（端末が新しければ「この端末を反映」）
+            val defaultAction = when {
+                cand.localModifiedMs > 0L && cand.remoteModifiedMs > 0L &&
+                    cand.localModifiedMs > cand.remoteModifiedMs + TIMESTAMP_TOLERANCE_MS ->
+                    SyncAction.PHONE_TO_DRIVE
+                cand.localModifiedMs > 0L && cand.remoteModifiedMs > 0L &&
+                    cand.remoteModifiedMs > cand.localModifiedMs + TIMESTAMP_TOLERANCE_MS ->
+                    SyncAction.DRIVE_TO_PHONE
+                cand.contentChanged -> SyncAction.DRIVE_TO_PHONE
+                else -> SyncAction.PHONE_TO_DRIVE
             }
             list.add(
                 UnifiedSyncItem(
@@ -1222,5 +1278,26 @@ internal object MusicDriveDiffSync {
     private fun formatMb(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return String.format(Locale.US, "%.2f MB", mb)
+    }
+
+    private fun formatLoopRange(enabled: Boolean, startMs: Long, endMs: Long): String {
+        if (!enabled) {
+            return "OFF"
+        }
+        return "ON (${formatSec(startMs)}–${formatSec(endMs)})"
+    }
+
+    private fun formatSec(ms: Long): String {
+        val clamped = ms.coerceAtLeast(0L)
+        val totalSec = clamped / 1000L
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        val tenths = (clamped % 1000L) / 100L
+        return String.format(Locale.US, "%d:%02d.%d", min, sec, tenths)
+    }
+
+    private fun formatShortDate(epochMs: Long): String {
+        val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", Locale.US)
+        return fmt.format(java.util.Date(epochMs))
     }
 }

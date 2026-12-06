@@ -34,7 +34,8 @@ data class DriveFileMeta(
     val id: String,
     val name: String,
     val md5Checksum: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val modifiedTimeMs: Long = 0L
 )
 
 /**
@@ -408,7 +409,7 @@ object GoogleDriveClient {
         val result = ArrayList<DriveFileMeta>()
         var pageToken = ""
         val q = java.net.URLEncoder.encode("'$folderId' in parents and trashed = false", "UTF-8")
-        val fields = java.net.URLEncoder.encode("nextPageToken,files(id,name,md5Checksum,size)", "UTF-8")
+        val fields = java.net.URLEncoder.encode("nextPageToken,files(id,name,md5Checksum,size,modifiedTime)", "UTF-8")
 
         while (true) {
             val tokenParam = if (pageToken.isNotEmpty()) {
@@ -445,12 +446,19 @@ object GoogleDriveClient {
                     if (id.isBlank() || name.isBlank()) {
                         continue
                     }
+                    val modIso = item.optString("modifiedTime", "")
+                    val modMs = if (modIso.isNotBlank()) {
+                        runCatching { java.time.Instant.parse(modIso).toEpochMilli() }.getOrDefault(0L)
+                    } else {
+                        0L
+                    }
                     result.add(
                         DriveFileMeta(
                             id = id,
                             name = name,
                             md5Checksum = item.optString("md5Checksum", "").lowercase(),
-                            sizeBytes = item.optString("size", "0").toLongOrNull() ?: 0L
+                            sizeBytes = item.optString("size", "0").toLongOrNull() ?: 0L,
+                            modifiedTimeMs = modMs
                         )
                     )
                 }
