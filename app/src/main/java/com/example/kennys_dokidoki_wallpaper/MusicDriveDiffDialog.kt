@@ -27,10 +27,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Apple Music のデザイン言語（OLEDブラック + #1C1C1E 角丸カード + #FA2D48 アクセント）で統一した
@@ -275,6 +280,7 @@ internal object MusicDriveDiffDialog {
         var currentScan: DiffScanResult? = null
         var audioItems: List<UnifiedSyncItem> = emptyList()
         var rows: MutableList<SyncRow> = mutableListOf()
+        val remoteThumbPaths = ConcurrentHashMap<String, String>()
 
         fun refreshExecuteButton() {
             val activeAudio = audioItems.count { it.action != SyncAction.SKIP }
@@ -287,6 +293,7 @@ internal object MusicDriveDiffDialog {
 
         val adapter = UnifiedSyncAdapter(
             accentColor = accent,
+            remoteThumbPaths = remoteThumbPaths,
             onRowChanged = { refreshExecuteButton() }
         )
         recycler.adapter = adapter
@@ -414,8 +421,59 @@ internal object MusicDriveDiffDialog {
             presetScroll.visibility = View.VISIBLE
             recycler.visibility = View.VISIBLE
             bottomDock.visibility = View.VISIBLE
+            for (r in rows) {
+                if (r is SyncRow.Audio && r.item.kind == SyncItemKind.DRIVE_ONLY) {
+                    val fid = r.item.remoteMeta?.id ?: continue
+                    val cached = RemoteAudioArtFetcher.cachedThumbPath(context, fid)
+                    if (!cached.isNullOrBlank()) {
+                        remoteThumbPaths[fid] = cached
+                    }
+                }
+            }
             adapter.submit(rows)
             refreshExecuteButton()
+
+            // 未キャッシュの「クラウドの新曲」ジャケットを並列 Range 取得して逐次反映する
+            val driveOnlyNeedArt = rows.mapIndexedNotNull { idx, r ->
+                if (r is SyncRow.Audio && r.item.kind == SyncItemKind.DRIVE_ONLY) {
+                    val fid = r.item.remoteMeta?.id
+                    if (!fid.isNullOrBlank() && !remoteThumbPaths.containsKey(fid)) idx to fid else null
+                } else {
+                    null
+                }
+            }
+            if (driveOnlyNeedArt.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(context)
+                    val accessToken = if (gasUrl.isNotBlank() && gasToken.isNotBlank()) {
+                        runCatching {
+                            GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val sem = Semaphore(4)
+                    coroutineScope {
+                        driveOnlyNeedArt.map { (rowIdx, fid) ->
+                            async(Dispatchers.IO) {
+                                sem.withPermit {
+                                    val thumb = runCatching {
+                                        RemoteAudioArtFetcher.fetchThumbnail(context, fid, accessToken)
+                                    }.getOrNull()
+                                    if (!thumb.isNullOrBlank()) {
+                                        remoteThumbPaths[fid] = thumb
+                                        withContext(Dispatchers.Main) {
+                                            if (rowIdx in rows.indices) {
+                                                adapter.notifyItemChanged(rowIdx)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+            }
         }
 
         fun runFullScan() {
@@ -529,6 +587,7 @@ internal object MusicDriveDiffDialog {
 
     private class UnifiedSyncAdapter(
         private val accentColor: Int,
+        private val remoteThumbPaths: Map<String, String>,
         private val onRowChanged: () -> Unit
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -857,8 +916,13 @@ internal object MusicDriveDiffDialog {
                             h.tvBadge.setTextColor(COLOR_SUCCESS)
                             h.tvTitle.text = remote.name.substringBeforeLast('.')
                             h.tvSubtitle.text = formatMb(remote.sizeBytes)
-                            h.ivThumb.setImageDrawable(null)
-                            h.tvThumbPlaceholder.visibility = View.VISIBLE
+                            val cachedThumb = remoteThumbPaths[remote.id]
+                            MusicArtworkBinder.bind(
+                                h.ivThumb,
+                                h.tvThumbPlaceholder,
+                                cachedThumb,
+                                null
+                            )
                             h.compareRow.visibility = View.GONE
                             h.tvReasons.visibility = View.GONE
                         }
