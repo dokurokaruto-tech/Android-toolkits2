@@ -36,7 +36,7 @@ internal class MusicFluidBgRenderer {
         const val ORBIT_RADIUS_X_RATIO = 0.52f
         const val ORBIT_RADIUS_Y_RATIO = 0.48f
         const val POLE_EPSILON_RATIO = 0.008f
-        const val SCRIM_FACTOR = 0.94f
+        const val SCRIM_FACTOR = 0.96f
 
         // 低周波フィールドは長辺 96 セルでナイキスト余裕十分
         const val FIELD_LONG_CELLS = 96
