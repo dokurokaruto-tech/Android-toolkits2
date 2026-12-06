@@ -1,6 +1,7 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,7 +15,9 @@ class MusicSyncPlanTest {
             artist = "Dan Salvato",
             album = "",
             durationMs = 120_000L,
-            localPath = "/tmp/t1.ogg"
+            localPath = "/tmp/t1.ogg",
+            artPath = null,
+            driveFolderId = null
         )
         val remote = DriveFileMeta(
             id = "d1",
@@ -87,6 +90,8 @@ class MusicSyncPlanTest {
             album = "",
             durationMs = 180_000L,
             localPath = "/tmp/t1.ogg",
+            artPath = null,
+            driveFolderId = null,
             loopEnabled = true,
             loopStartMs = 12_500L,
             loopEndMs = 105_000L,
@@ -118,5 +123,68 @@ class MusicSyncPlanTest {
         assertTrue(reasons.any { it.contains("ループ時間") && it.contains("0:12.5") })
         assertTrue(reasons.any { it.contains("カスタムタグ") && it.contains("#Game") })
         assertTrue(reasons.any { it.contains("この端末が新しい") })
+    }
+
+    @Test
+    fun shouldNotRenameDriveFileUnlessTitleWasEditedLocally() {
+        val uneditedCases = listOf(
+            "ワールドイズマイン" to "ワールドイズマイン (かぐや&月見ヤチヨ ver_) (CPK! Remix).ogg",
+            "メルト" to "メルト (かぐや ver_) (CPK! Remix).ogg",
+            "ハッピーシンセサイザ (Cover)" to "ハッピーシンセサイザ (COVER版).ogg",
+            "ray (超かぐや姫！ Version)" to "ray (超かぐや姫! Version).ogg"
+        )
+        for ((embeddedTitle, driveName) in uneditedCases) {
+            val track = MusicTrack(
+                id = "t1",
+                driveFileId = "d1",
+                title = embeddedTitle,
+                artist = "Artist",
+                album = "",
+                durationMs = 180_000L,
+                localPath = "/tmp/t1.ogg",
+                artPath = null,
+                driveFolderId = "f1",
+                titleEditedLocally = false
+            )
+            assertFalse(
+                "Unedited track must not trigger Drive rename: $driveName",
+                MusicDriveDiffSync.shouldRenameDriveFile(track, driveName)
+            )
+            assertTrue(
+                "Unedited track with mismatched title must still appear in diff review: $driveName",
+                MusicDriveDiffSync.hasTitleDiff(track, driveName)
+            )
+            assertTrue(MusicDriveDiffSync.titleDiffReason(track, driveName).contains("→"))
+            assertEquals(driveName, MusicDriveDiffSync.resolvedDriveFileName(track, driveName))
+        }
+
+        val uneditedCand = sampleNameOnlyModified().diffCandidate!!.copy(
+            track = sampleNameOnlyModified().diffCandidate!!.track.copy(titleEditedLocally = false),
+            localModifiedMs = 2_000_000L,
+            remoteModifiedMs = 1_000_000L
+        )
+        val uneditedItems = MusicDriveDiffSync.buildUnifiedItems(
+            DiffScanResult(checkedTrackCount = 1, candidates = listOf(uneditedCand))
+        )
+        assertEquals(SyncAction.DRIVE_TO_PHONE, uneditedItems.first().action)
+
+        val edited = MusicTrack(
+            id = "t2",
+            driveFileId = "d2",
+            title = "ワールドイズマイン (Custom)",
+            artist = "ryo",
+            album = "",
+            durationMs = 180_000L,
+            localPath = "/tmp/t2.ogg",
+            artPath = null,
+            driveFolderId = "f1",
+            titleEditedLocally = true
+        )
+        val oldDriveName = "ワールドイズマイン (かぐや&月見ヤチヨ ver_) (CPK! Remix).ogg"
+        assertTrue(MusicDriveDiffSync.shouldRenameDriveFile(edited, oldDriveName))
+        assertEquals(
+            "ワールドイズマイン (Custom).ogg",
+            MusicDriveDiffSync.resolvedDriveFileName(edited, oldDriveName)
+        )
     }
 }

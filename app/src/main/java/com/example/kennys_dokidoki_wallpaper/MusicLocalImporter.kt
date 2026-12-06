@@ -52,12 +52,13 @@ internal object MusicLocalImporter {
                     fallbackArtist = fallbackArtist,
                     fallbackAlbum = "Local Songs"
                 )
+                val fileTitle = fileName.substringBeforeLast('.').trim().ifEmpty { meta.title }
                 MusicLibraryStore.upsertTrack(
                     app,
                     MusicTrack(
                         id = trackId,
                         driveFileId = null,
-                        title = meta.title,
+                        title = fileTitle,
                         artist = meta.artist,
                         album = meta.album,
                         durationMs = meta.durationMs,

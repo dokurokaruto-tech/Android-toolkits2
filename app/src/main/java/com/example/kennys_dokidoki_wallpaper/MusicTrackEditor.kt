@@ -87,12 +87,14 @@ internal object MusicTrackEditor {
             embeddedInAudio = true
         }
 
+        val titleChanged = cleanTitle != track.title
         val updated = track.copy(
             title = cleanTitle,
             artist = cleanArtist,
             album = cleanAlbum,
             artPath = nextArtPath,
-            thumbPath = nextThumbPath
+            thumbPath = nextThumbPath,
+            titleEditedLocally = track.titleEditedLocally || titleChanged
         )
         val saved = MusicLibraryStore.upsertTrack(app, updated)
         TrackEditResult(track = saved, embeddedInAudio = embeddedInAudio)

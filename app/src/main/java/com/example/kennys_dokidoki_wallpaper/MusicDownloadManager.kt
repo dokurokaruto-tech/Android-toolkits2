@@ -265,10 +265,11 @@ object MusicDownloadManager {
             fallbackAlbum = folderName
         )
 
+        val fileTitle = entry.name.substringBeforeLast('.').trim().ifEmpty { meta.title }
         return MusicTrack(
             id = trackId,
             driveFileId = entry.id,
-            title = meta.title,
+            title = fileTitle,
             artist = meta.artist,
             album = meta.album,
             durationMs = meta.durationMs,

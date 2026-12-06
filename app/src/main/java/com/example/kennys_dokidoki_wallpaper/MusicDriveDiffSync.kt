@@ -145,6 +145,48 @@ internal object MusicDriveDiffSync {
         return "$clean.$ext"
     }
 
+    /**
+     * Drive ファイル名のリネーム対象かどうかを判定する。
+     * 埋め込み title タグと Drive ファイル名が元から異なる曲（リミックス表記や全角記号など）を
+     * 未編集のまま誤って「タイトル変更」とみなさないよう、端末側で手動編集された曲のみ対象にする。
+     */
+    fun shouldRenameDriveFile(track: MusicTrack, remoteName: String): Boolean {
+        if (!track.titleEditedLocally) {
+            return false
+        }
+        val expected = expectedDriveFileName(track)
+        return !remoteName.equals(expected, ignoreCase = false)
+    }
+
+    fun resolvedDriveFileName(track: MusicTrack, remoteName: String): String {
+        return if (shouldRenameDriveFile(track, remoteName)) {
+            expectedDriveFileName(track)
+        } else {
+            remoteName
+        }
+    }
+
+    /**
+     * 端末の表示曲名とクラウドのファイル名に差分があるかを判定する（読み取り専用）。
+     * サイレント反映は行わず、必ず「クラウド同期」画面で変更前→変更後を提示して Go サインを待つ。
+     */
+    fun hasTitleDiff(track: MusicTrack, remoteName: String): Boolean {
+        if (shouldRenameDriveFile(track, remoteName)) {
+            return true
+        }
+        val remoteTitle = remoteName.substringBeforeLast('.').trim()
+        return remoteTitle.isNotEmpty() && remoteTitle != track.title
+    }
+
+    fun titleDiffReason(track: MusicTrack, remoteName: String): String {
+        return if (shouldRenameDriveFile(track, remoteName)) {
+            "Drive ファイル名: $remoteName → ${expectedDriveFileName(track)}"
+        } else {
+            val remoteTitle = remoteName.substringBeforeLast('.').trim()
+            "曲名: 端末「${track.title}」→ クラウド「$remoteTitle」"
+        }
+    }
+
     fun hasByteDiff(
         localMd5: String,
         localSize: Long,
@@ -320,8 +362,7 @@ internal object MusicDriveDiffSync {
                             val localMd5 = MusicFileHashCache.getOrComputeMd5(app, localFile)
                             hasByteDiff(localMd5, localSize, remote.md5Checksum, remote.sizeBytes)
                         }
-                        val expectedName = expectedDriveFileName(track)
-                        val nameDiff = !remote.name.equals(expectedName, ignoreCase = false)
+                        val nameDiff = hasTitleDiff(track, remote.name)
                         if (contentDiff || nameDiff) {
                             changedItems.add(Triple(track, remote, contentDiff))
                         }
@@ -354,7 +395,7 @@ internal object MusicDriveDiffSync {
 
         // ファイル名のみ差分は MediaMetadataRetriever もダウンロードも不要で即構築する
         for ((track, remote, _) in nameOnlyItems) {
-            val expectedName = expectedDriveFileName(track)
+            val expectedName = resolvedDriveFileName(track, remote.name)
             val (artW, artH) = imageDimensions(track.artPath)
             val localFile = File(track.localPath)
             val fallbackMeta = ExtractedTrackMeta(
@@ -385,7 +426,7 @@ internal object MusicDriveDiffSync {
                     contentChanged = false,
                     nameChanged = true,
                     expectedDriveName = expectedName,
-                    changeReasons = listOf("Drive ファイル名: ${remote.name} → $expectedName")
+                    changeReasons = listOf(titleDiffReason(track, remote.name))
                 )
             )
         }
@@ -396,13 +437,13 @@ internal object MusicDriveDiffSync {
         val deferredTargets = contentItems.drop(MAX_AUTO_PREVIEW_DOWNLOADS)
 
         for ((track, remote, _) in deferredTargets) {
-            val expectedName = expectedDriveFileName(track)
-            val nameDiff = !remote.name.equals(expectedName, ignoreCase = false)
+            val nameDiff = hasTitleDiff(track, remote.name)
+            val expectedName = resolvedDriveFileName(track, remote.name)
             val localFile = File(track.localPath)
             val (artW, artH) = imageDimensions(track.artPath)
             val reasons = ArrayList<String>(2).apply {
                 if (nameDiff) {
-                    add("Drive ファイル名: ${remote.name} → $expectedName")
+                    add(titleDiffReason(track, remote.name))
                 }
                 add("ファイルデータ差分 (${formatMb(localFile.length())} → ${formatMb(remote.sizeBytes)})")
             }
@@ -449,8 +490,8 @@ internal object MusicDriveDiffSync {
                 previewTargets.map { (track, remote, _) ->
                     async(Dispatchers.IO) {
                         previewSem.withPermit {
-                            val expectedName = expectedDriveFileName(track)
-                            val nameDiff = !remote.name.equals(expectedName, ignoreCase = false)
+                            val nameDiff = hasTitleDiff(track, remote.name)
+                            val expectedName = resolvedDriveFileName(track, remote.name)
                             val ext = MusicDrivePolicy.extensionOf(remote.name).ifEmpty { "ogg" }
                             val stagedAudio = File(stageDir, "${track.id}.$ext")
                             val stagedArt = File(stageDir, "${track.id}_art.jpg")
@@ -498,7 +539,7 @@ internal object MusicDriveDiffSync {
                                     remoteModifiedMs = remoteModMs
                                 ).toMutableList()
                                 if (nameDiff) {
-                                    reasons.add(0, "Drive ファイル名: ${remote.name} → $expectedName")
+                                    reasons.add(0, titleDiffReason(track, remote.name))
                                 }
                                 candidates.add(
                                     TrackDiffCandidate(
@@ -625,8 +666,9 @@ internal object MusicDriveDiffSync {
             deleteOldFile(item.track.thumbPath, refreshed.thumbPath)
 
             val remoteCustom = OggVorbisTagWriter.readCustomMeta(destAudio)
+            val remoteFileTitle = item.remoteMeta.name.substringBeforeLast('.').trim().ifEmpty { refreshed.title }
             val updated = item.track.copy(
-                title = refreshed.title,
+                title = remoteFileTitle,
                 artist = refreshed.artist,
                 album = refreshed.album,
                 durationMs = if (refreshed.durationMs > 0L) refreshed.durationMs else item.track.durationMs,
@@ -635,7 +677,8 @@ internal object MusicDriveDiffSync {
                 loopEnabled = if (remoteCustom.hasLoopTags) remoteCustom.loopEnabled else item.track.loopEnabled,
                 loopStartMs = if (remoteCustom.hasLoopTags) remoteCustom.loopStartMs else item.track.loopStartMs,
                 loopEndMs = if (remoteCustom.hasLoopTags) remoteCustom.loopEndMs else item.track.loopEndMs,
-                tags = if (remoteCustom.hasCustomTags) remoteCustom.tags else item.track.tags
+                tags = if (remoteCustom.hasCustomTags) remoteCustom.tags else item.track.tags,
+                titleEditedLocally = false
             )
             MusicLibraryStore.upsertTrack(app, updated)
             applied++
@@ -692,7 +735,14 @@ internal object MusicDriveDiffSync {
                             overwriteTrackDirect(accessToken, item)
                         }
                     }
-                    if (ok) uploaded.incrementAndGet() else failed.incrementAndGet()
+                    if (ok) {
+                        if (item.track.titleEditedLocally) {
+                            MusicLibraryStore.upsertTrack(app, item.track.copy(titleEditedLocally = false))
+                        }
+                        uploaded.incrementAndGet()
+                    } else {
+                        failed.incrementAndGet()
+                    }
                     val count = done.incrementAndGet()
                     onProgress("Drive を並列更新中 ($count/$total)...")
                 }
@@ -752,7 +802,14 @@ internal object MusicDriveDiffSync {
                                 )
                                 true
                             }.getOrDefault(false)
-                            if (ok) renamed.incrementAndGet() else failed.incrementAndGet()
+                            if (ok) {
+                                if (item.track.titleEditedLocally) {
+                                    MusicLibraryStore.upsertTrack(app, item.track.copy(titleEditedLocally = false))
+                                }
+                                renamed.incrementAndGet()
+                            } else {
+                                failed.incrementAndGet()
+                            }
                             val n = done.incrementAndGet()
                             if (n % 5 == 0 || n == total) {
                                 onProgress("Drive ファイル名を並列リネーム中 ($n/$total)...")
@@ -796,7 +853,14 @@ internal object MusicDriveDiffSync {
                     async(Dispatchers.IO) {
                         uploadSem.withPermit {
                             val ok = overwriteTrackDirect(accessToken, item)
-                            if (ok) overwritten.incrementAndGet() else failed.incrementAndGet()
+                            if (ok) {
+                                if (item.track.titleEditedLocally) {
+                                    MusicLibraryStore.upsertTrack(app, item.track.copy(titleEditedLocally = false))
+                                }
+                                overwritten.incrementAndGet()
+                            } else {
+                                failed.incrementAndGet()
+                            }
                             val n = done.incrementAndGet()
                             onProgress("内容差分を並列上書き中 ($n/$total)...")
                         }
@@ -888,8 +952,12 @@ internal object MusicDriveDiffSync {
             )
         }
         for (cand in scan.candidates) {
-            // 最終更新日時が新しい側を初期選択する（端末が新しければ「この端末を反映」）
+            // 未編集曲のタイトル差分はクラウド側を初期選択し、それ以外は最終更新日時が新しい側を初期選択する
             val defaultAction = when {
+                !cand.contentChanged && cand.nameChanged && !cand.track.titleEditedLocally ->
+                    SyncAction.DRIVE_TO_PHONE
+                !cand.contentChanged && cand.nameChanged && cand.track.titleEditedLocally ->
+                    SyncAction.PHONE_TO_DRIVE
                 cand.localModifiedMs > 0L && cand.remoteModifiedMs > 0L &&
                     cand.localModifiedMs > cand.remoteModifiedMs + TIMESTAMP_TOLERANCE_MS ->
                     SyncAction.PHONE_TO_DRIVE
@@ -1024,8 +1092,11 @@ internal object MusicDriveDiffSync {
         }
         for (cand in localNameOnlyUpdates) {
             val remoteTitle = cand.remoteMeta.name.substringBeforeLast('.').trim()
-            if (remoteTitle.isNotEmpty() && remoteTitle != cand.track.title) {
-                MusicLibraryStore.upsertTrack(app, cand.track.copy(title = remoteTitle))
+            if (remoteTitle.isNotEmpty()) {
+                MusicLibraryStore.upsertTrack(
+                    app,
+                    cand.track.copy(title = remoteTitle, titleEditedLocally = false)
+                )
                 updatedLocal++
             }
         }
@@ -1043,11 +1114,19 @@ internal object MusicDriveDiffSync {
                 renames.map { cand ->
                     async(Dispatchers.IO) {
                         metaSem.withPermit {
+                            val targetName = expectedDriveFileName(cand.track)
                             val ok = runCatching {
-                                GoogleDriveClient.renameFileDirect(accessToken, cand.remoteMeta.id, cand.expectedDriveName)
+                                GoogleDriveClient.renameFileDirect(accessToken, cand.remoteMeta.id, targetName)
                                 true
                             }.getOrDefault(false)
-                            if (ok) renamedDrive.incrementAndGet() else failed.incrementAndGet()
+                            if (ok) {
+                                if (cand.track.titleEditedLocally) {
+                                    MusicLibraryStore.upsertTrack(app, cand.track.copy(titleEditedLocally = false))
+                                }
+                                renamedDrive.incrementAndGet()
+                            } else {
+                                failed.incrementAndGet()
+                            }
                             val n = done.incrementAndGet()
                             if (n % 5 == 0 || n == total) {
                                 onProgress("Drive ファイル名を並列リネーム中 ($n/$total)...")
@@ -1098,7 +1177,14 @@ internal object MusicDriveDiffSync {
                     async(Dispatchers.IO) {
                         uploadSem.withPermit {
                             val ok = overwriteTrackDirect(accessToken, cand)
-                            if (ok) overwrittenDrive.incrementAndGet() else failed.incrementAndGet()
+                            if (ok) {
+                                if (cand.track.titleEditedLocally) {
+                                    MusicLibraryStore.upsertTrack(app, cand.track.copy(titleEditedLocally = false))
+                                }
+                                overwrittenDrive.incrementAndGet()
+                            } else {
+                                failed.incrementAndGet()
+                            }
                             val n = done.incrementAndGet()
                             onProgress("内容差分を並列上書き中 ($n/$total)...")
                         }
@@ -1187,10 +1273,11 @@ internal object MusicDriveDiffSync {
             fallbackArtist = "Unknown Artist",
             fallbackAlbum = ""
         )
+        val fileTitle = remote.name.substringBeforeLast('.').trim().ifEmpty { meta.title }
         MusicTrack(
             id = trackId,
             driveFileId = remote.id,
-            title = meta.title,
+            title = fileTitle,
             artist = meta.artist,
             album = meta.album,
             durationMs = meta.durationMs,

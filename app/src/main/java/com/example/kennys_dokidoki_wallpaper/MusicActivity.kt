@@ -91,6 +91,9 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var progressMini: ProgressBar
 
     private lateinit var favoriteTagAdapter: MusicFavoriteTagGridAdapter
+    private lateinit var favoriteTagTouchHelper: ItemTouchHelper
+    private lateinit var btnFavoriteListEdit: TextView
+    private var favoriteTagsOrderDirty = false
     private lateinit var detailTrackAdapter: MusicTrackAdapter
     private lateinit var detailTagAdapter: MusicTagListAdapter
     private lateinit var homeDriveAdapter: MusicSavedDriveAdapter
@@ -203,11 +206,75 @@ class MusicActivity : AppCompatActivity() {
     private fun setupAdapters() {
         favoriteTagAdapter = MusicFavoriteTagGridAdapter(
             onClick = { tag -> openDetail(DetailScreen.Tag(tag)) },
-            onLongClick = { tag, anchor -> showTagMenu(tag, anchor) }
+            onLongClick = { tag, anchor -> showTagMenu(tag, anchor) },
+            onStartDrag = { holder -> favoriteTagTouchHelper.startDrag(holder) }
         )
-        findViewById<RecyclerView>(R.id.recycler_library_playlists).apply {
+        val rvFavoriteTags = findViewById<RecyclerView>(R.id.recycler_library_playlists).apply {
             layoutManager = GridLayoutManager(this@MusicActivity, PLAYLIST_GRID_COLUMNS)
             adapter = favoriteTagAdapter
+        }
+        favoriteTagTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
+            ItemTouchHelper.UP or ItemTouchHelper.DOWN or ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT,
+            0
+        ) {
+            override fun isLongPressDragEnabled(): Boolean = false
+
+            override fun onMove(
+                rv: RecyclerView,
+                viewHolder: RecyclerView.ViewHolder,
+                target: RecyclerView.ViewHolder
+            ): Boolean {
+                if (!favoriteTagAdapter.reorderMode) return false
+                val from = viewHolder.bindingAdapterPosition
+                val to = target.bindingAdapterPosition
+                if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
+                favoriteTagAdapter.moveLocal(from, to)
+                favoriteTagsOrderDirty = true
+                return true
+            }
+
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                super.onSelectedChanged(viewHolder, actionState)
+                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
+                    viewHolder.itemView.animate()
+                        .scaleX(1.04f)
+                        .scaleY(1.04f)
+                        .alpha(0.92f)
+                        .setDuration(130L)
+                        .start()
+                    viewHolder.itemView.elevation = 16f
+                }
+            }
+
+            override fun clearView(rv: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+                super.clearView(rv, viewHolder)
+                val restScale = if (favoriteTagAdapter.reorderMode) 0.96f else 1f
+                viewHolder.itemView.animate()
+                    .scaleX(restScale)
+                    .scaleY(restScale)
+                    .alpha(1f)
+                    .setDuration(130L)
+                    .start()
+                viewHolder.itemView.elevation = 0f
+                if (favoriteTagsOrderDirty) {
+                    favoriteTagsOrderDirty = false
+                    MusicLibraryStore.setFavoriteListTags(this@MusicActivity, favoriteTagAdapter.currentTags())
+                }
+            }
+
+            override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
+        })
+        favoriteTagTouchHelper.attachToRecyclerView(rvFavoriteTags)
+
+        btnFavoriteListEdit = findViewById(R.id.btn_favorite_list_edit)
+        btnFavoriteListEdit.setOnClickListener {
+            val next = !favoriteTagAdapter.reorderMode
+            favoriteTagAdapter.setReorderMode(next)
+            btnFavoriteListEdit.text = if (next) "完了" else "編集"
+            if (!next && favoriteTagsOrderDirty) {
+                favoriteTagsOrderDirty = false
+                MusicLibraryStore.setFavoriteListTags(this@MusicActivity, favoriteTagAdapter.currentTags())
+            }
         }
 
         detailTrackAdapter = MusicTrackAdapter(
@@ -394,7 +461,10 @@ class MusicActivity : AppCompatActivity() {
         tvLocalSongsCount.text = snap.tracks.size.toString()
         tvTagsCount.text = snap.allTagsWithCount().size.toString()
 
-        favoriteTagAdapter.submit(snap)
+        if (!favoriteTagAdapter.reorderMode) {
+            favoriteTagAdapter.submit(snap)
+        }
+        btnFavoriteListEdit.visibility = if (snap.favoriteListTags.size >= 2) View.VISIBLE else View.GONE
         libraryFavoriteEmpty.visibility = if (snap.favoriteListTags.isEmpty()) View.VISIBLE else View.GONE
     }
 

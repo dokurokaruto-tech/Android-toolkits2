@@ -540,6 +540,11 @@ object MusicLibraryStore {
         }
     }
 
+    /** クラウドのタグ・Favorite List 同期結果を安全に反映する（端末固有のローカルパス等は維持） */
+    fun applyTagSyncSnapshot(context: Context, updated: MusicLibrarySnapshot) {
+        update(context) { updated }
+    }
+
     private fun update(context: Context, transform: (MusicLibrarySnapshot) -> MusicLibrarySnapshot) {
         val app = context.applicationContext
         synchronized(lock) {
@@ -579,6 +584,7 @@ object MusicLibraryStore {
                     put("loopEnabled", t.loopEnabled)
                     put("loopStartMs", t.loopStartMs)
                     put("loopEndMs", t.loopEndMs)
+                    put("titleEditedLocally", t.titleEditedLocally)
                 })
             }
         })
@@ -660,7 +666,8 @@ object MusicLibraryStore {
                             bgColorArgb = parsedBgColor,
                             loopEnabled = o.optBoolean("loopEnabled", false),
                             loopStartMs = o.optLong("loopStartMs", 0L),
-                            loopEndMs = o.optLong("loopEndMs", 0L)
+                            loopEndMs = o.optLong("loopEndMs", 0L),
+                            titleEditedLocally = o.optBoolean("titleEditedLocally", false)
                         )
                     )
                 }

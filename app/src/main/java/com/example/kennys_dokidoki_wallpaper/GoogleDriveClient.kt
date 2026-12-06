@@ -743,6 +743,62 @@ object GoogleDriveClient {
         RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
     }
 
+    /**
+     * My digital record/user data/music/music_library_latest.json の fileId と modifiedTime を取得する。
+     */
+    suspend fun findMusicLibraryLatestDirect(
+        accessToken: String,
+        diaryMediaFolderId: String
+    ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
+        val diaryParentUrl = "https://www.googleapis.com/drive/v3/files/" +
+            "${java.net.URLEncoder.encode(diaryMediaFolderId, "UTF-8")}?fields=parents"
+        val diaryFolderId = getDriveApiJson(accessToken, diaryParentUrl)
+            .optJSONArray("parents")?.optString(0)?.trim().orEmpty()
+        if (diaryFolderId.isEmpty()) {
+            return@withContext null
+        }
+
+        val userDataParentUrl = "https://www.googleapis.com/drive/v3/files/" +
+            "${java.net.URLEncoder.encode(diaryFolderId, "UTF-8")}?fields=parents"
+        val userDataFolderId = getDriveApiJson(accessToken, userDataParentUrl)
+            .optJSONArray("parents")?.optString(0)?.trim().orEmpty()
+        if (userDataFolderId.isEmpty()) {
+            return@withContext null
+        }
+
+        val qDir = java.net.URLEncoder.encode(
+            "'$userDataFolderId' in parents and name = 'music' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+            "UTF-8"
+        )
+        val dirSearch = getDriveApiJson(
+            accessToken,
+            "https://www.googleapis.com/drive/v3/files?q=$qDir&fields=files(id)&pageSize=1"
+        )
+        val musicFolderId = dirSearch.optJSONArray("files")?.optJSONObject(0)?.optString("id")?.trim().orEmpty()
+        if (musicFolderId.isEmpty()) {
+            return@withContext null
+        }
+
+        val qFile = java.net.URLEncoder.encode(
+            "'$musicFolderId' in parents and name = 'music_library_latest.json' and trashed = false",
+            "UTF-8"
+        )
+        val fields = java.net.URLEncoder.encode("files(id,modifiedTime)", "UTF-8")
+        val orderBy = java.net.URLEncoder.encode("modifiedTime desc", "UTF-8")
+        val fileSearch = getDriveApiJson(
+            accessToken,
+            "https://www.googleapis.com/drive/v3/files?q=$qFile&fields=$fields&orderBy=$orderBy&pageSize=1"
+        )
+        val first = fileSearch.optJSONArray("files")?.optJSONObject(0) ?: return@withContext null
+        val fileId = first.optString("id").trim()
+        val modifiedIso = first.optString("modifiedTime").trim()
+        if (fileId.isEmpty()) {
+            return@withContext null
+        }
+        val modifiedMs = runCatching { java.time.Instant.parse(modifiedIso).toEpochMilli() }.getOrDefault(0L)
+        RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
+    }
+
     /** Google Drive API v3 から指定ファイルのバイナリ本体を 64KB バッファで直接高速ダウンロードする */
     suspend fun downloadFileDirect(
         accessToken: String,

@@ -86,6 +86,14 @@ internal object MusicDriveDiffDialog {
         navBar.addView(View(context).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
+        val btnTagSync = TextView(context).apply {
+            text = "タグ・Favorite同期"
+            textSize = 14.5f
+            setTextColor(accent)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+        }
+        navBar.addView(btnTagSync)
         if (onOpenFolderBrowser != null) {
             val btnFolders = TextView(context).apply {
                 text = "フォルダ選択"
@@ -101,6 +109,38 @@ internal object MusicDriveDiffDialog {
             navBar.addView(btnFolders)
         }
         root.addView(navBar)
+
+        btnTagSync.setOnClickListener {
+            btnTagSync.isEnabled = false
+            Toast.makeText(context, "Drive のタグ・Favorite List を照合中...", Toast.LENGTH_SHORT).show()
+            scope.launch {
+                val (diff, err) = MusicTagCloudSync.fetchTagDiff(context)
+                btnTagSync.isEnabled = true
+                if (err != null) {
+                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                if (diff == null || !diff.hasChanges) {
+                    Toast.makeText(context, "タグ・Favorite List は最新状態です", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("タグ・Favorite List の変更を反映")
+                    .setMessage(diff.buildSummaryText())
+                    .setNegativeButton("キャンセル", null)
+                    .setPositiveButton("スマホへ反映 (Go)") { _, _ ->
+                        scope.launch {
+                            val count = MusicTagCloudSync.applyTagDiff(context, diff)
+                            Toast.makeText(
+                                context,
+                                "タグ・Favorite List を反映しました ($count 件更新)",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    .show()
+            }
+        }
 
         // Apple Music 大見出しタイトル + サブタイトル
         val titleBlock = LinearLayout(context).apply {
