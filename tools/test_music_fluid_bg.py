@@ -16,12 +16,12 @@ def read(path):
 class MusicFluidBgParityTest(unittest.TestCase):
     """QQ音楽実測アルゴリズム (Median Cut + HSL スウォッチ選定 + 4極 IDW) の配線検査。"""
 
-    def test_extractor_uses_median_cut_and_hsl_filtering(self):
+    def test_extractor_uses_oklab_chroma_clustering(self):
         extractor = read('MusicColorExtractor.kt')
-        self.assertIn('MusicMedianCutQuantizer.quantize(', extractor)
-        self.assertIn('MIN_SWATCH_FRACTION', extractor)
-        self.assertIn('MIN_HSL_SATURATION', extractor)
-        self.assertIn('QQ_TARGET_VALUE', extractor)
+        self.assertIn('MusicOklabChromaClusterer.cluster(', extractor)
+        self.assertIn('CHROMA_MASS_POWER', extractor)
+        self.assertIn('QQ_MIN_SAT', extractor)
+        self.assertIn('QQ_MIN_VAL', extractor)
 
     def test_renderer_uses_4_pole_idw_without_exp(self):
         renderer = read('MusicFluidBgRenderer.kt')
