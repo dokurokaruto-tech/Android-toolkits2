@@ -16,6 +16,13 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
+internal enum class SyncPreset {
+    PREFER_CLOUD,
+    PREFER_DEVICE,
+    MIRROR_DEVICE,
+    CLEAR_ALL
+}
+
 internal enum class SyncItemKind {
     DRIVE_ONLY,
     MODIFIED,
@@ -42,13 +49,11 @@ internal data class UnifiedSyncItem(
             SyncAction.TRASH_DRIVE,
             SyncAction.SKIP
         )
-        SyncItemKind.MODIFIED -> {
-            if (diffCandidate?.contentChanged == true) {
-                listOf(SyncAction.DRIVE_TO_PHONE, SyncAction.PHONE_TO_DRIVE, SyncAction.SKIP)
-            } else {
-                listOf(SyncAction.PHONE_TO_DRIVE, SyncAction.SKIP)
-            }
-        }
+        SyncItemKind.MODIFIED -> listOf(
+            SyncAction.DRIVE_TO_PHONE,
+            SyncAction.PHONE_TO_DRIVE,
+            SyncAction.SKIP
+        )
         SyncItemKind.PHONE_ONLY -> listOf(SyncAction.PHONE_TO_DRIVE, SyncAction.SKIP)
     }
 
@@ -858,7 +863,30 @@ internal object MusicDriveDiffSync {
         return list
     }
 
-    /** 曲ごとに選択された同期方向（Drive→端末 / 端末→Drive / ゴミ箱）を並列一括実行する */
+    fun applyPreset(items: List<UnifiedSyncItem>, preset: SyncPreset) {
+        for (item in items) {
+            item.action = when (preset) {
+                SyncPreset.PREFER_CLOUD -> when (item.kind) {
+                    SyncItemKind.DRIVE_ONLY -> SyncAction.DRIVE_TO_PHONE
+                    SyncItemKind.MODIFIED -> SyncAction.DRIVE_TO_PHONE
+                    SyncItemKind.PHONE_ONLY -> SyncAction.SKIP
+                }
+                SyncPreset.PREFER_DEVICE -> when (item.kind) {
+                    SyncItemKind.DRIVE_ONLY -> SyncAction.SKIP
+                    SyncItemKind.MODIFIED -> SyncAction.PHONE_TO_DRIVE
+                    SyncItemKind.PHONE_ONLY -> SyncAction.PHONE_TO_DRIVE
+                }
+                SyncPreset.MIRROR_DEVICE -> when (item.kind) {
+                    SyncItemKind.DRIVE_ONLY -> SyncAction.TRASH_DRIVE
+                    SyncItemKind.MODIFIED -> SyncAction.PHONE_TO_DRIVE
+                    SyncItemKind.PHONE_ONLY -> SyncAction.PHONE_TO_DRIVE
+                }
+                SyncPreset.CLEAR_ALL -> SyncAction.SKIP
+            }
+        }
+    }
+
+    /** 曲ごとに選択された同期方向（クラウド版適用 / 端末版送信 / 削除）を並列一括実行する */
     suspend fun executeSyncPlan(
         context: Context,
         items: List<UnifiedSyncItem>,
@@ -926,15 +954,24 @@ internal object MusicDriveDiffSync {
             }
         }
 
-        // 2. Drive → 端末（既存曲の差分反映）
-        val localUpdates = activeItems
+        // 2. クラウド → この端末（既存曲の内容反映 + タイトルのみ反映）
+        val localModTargets = activeItems
             .filter { it.kind == SyncItemKind.MODIFIED && it.action == SyncAction.DRIVE_TO_PHONE }
             .mapNotNull { it.diffCandidate }
-        val updatedLocal = if (localUpdates.isNotEmpty()) {
-            onProgress("Drive の変更を端末へ反映中 (${localUpdates.size}曲)...")
-            applySelected(app, localUpdates)
+        val localContentUpdates = localModTargets.filter { it.contentChanged }
+        val localNameOnlyUpdates = localModTargets.filter { !it.contentChanged && it.nameChanged }
+        var updatedLocal = if (localContentUpdates.isNotEmpty()) {
+            onProgress("クラウドの変更をこの端末へ反映中 (${localContentUpdates.size}曲)...")
+            applySelected(app, localContentUpdates)
         } else {
             0
+        }
+        for (cand in localNameOnlyUpdates) {
+            val remoteTitle = cand.remoteMeta.name.substringBeforeLast('.').trim()
+            if (remoteTitle.isNotEmpty() && remoteTitle != cand.track.title) {
+                MusicLibraryStore.upsertTrack(app, cand.track.copy(title = remoteTitle))
+                updatedLocal++
+            }
         }
 
         // 3. 端末 → Drive（リネーム / ゴミ箱の高速メタデータ処理）
