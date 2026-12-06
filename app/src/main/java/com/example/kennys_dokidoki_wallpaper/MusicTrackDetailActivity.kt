@@ -206,22 +206,29 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         scroll.addView(content)
         root.addView(scroll)
 
-        // ジャケットヒーロー
+        // ジャケットヒーロー（大きく表示し、タップで編集メニューを開く）
         val artSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, (4 * dp).toInt(), 0, (10 * dp).toInt())
         }
+        val heroSide = minOf(
+            (resources.displayMetrics.widthPixels * 0.72f).toInt(),
+            (300 * dp).toInt()
+        )
         val artBox = FrameLayout(this).apply {
-            val s = (148 * dp).toInt()
-            layoutParams = LinearLayout.LayoutParams(s, s)
+            layoutParams = LinearLayout.LayoutParams(heroSide, heroSide)
             background = GradientDrawable().apply {
-                cornerRadius = 14 * dp
+                cornerRadius = 18 * dp
                 setColor(0xFF1F1D28.toInt())
             }
             clipToOutline = true
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showArtworkMenu() }
         }
         ivPlaceholder = ImageView(this).apply {
-            val s = (52 * dp).toInt()
+            val s = (76 * dp).toInt()
             layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
             setImageResource(R.drawable.ic_home_music)
             setColorFilter(Color.parseColor("#8E8A9B"))
@@ -236,15 +243,6 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         artBox.addView(ivPlaceholder)
         artBox.addView(ivArt)
         artSection.addView(artBox)
-
-        val btnPickArt = MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
-            text = "Change Artwork"
-            setTextColor(accent)
-            textSize = 13.5f
-            isAllCaps = false
-            setOnClickListener { coverPicker.launch("image/*") }
-        }
-        artSection.addView(btnPickArt)
         content.addView(artSection)
 
         // メタデータカード
@@ -703,6 +701,37 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     }
 
     /** + New Tag タップ時に既存タグプール（お気に入り優先）から選択・新規作成するモーダルを開く */
+    private fun showArtworkMenu() {
+        val options = arrayOf(
+            "Search Artwork (iTunes)",
+            "Choose from Local Files"
+        )
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Artwork")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> openItunesArtworkPicker()
+                    1 -> coverPicker.launch("image/*")
+                }
+            }
+            .show()
+    }
+
+    private fun openItunesArtworkPicker() {
+        val current = originalTrack.copy(
+            title = etTitle.text?.toString()?.trim()?.ifEmpty { originalTrack.title } ?: originalTrack.title,
+            artist = etArtist.text?.toString()?.trim()?.ifEmpty { originalTrack.artist } ?: originalTrack.artist
+        )
+        MusicCoverManagerSheet.showForTrack(this, current) {
+            val refreshed = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
+            if (refreshed != null) {
+                originalTrack = refreshed
+                pendingCoverBytes = null
+                MusicArtworkBinder.bind(ivArt, ivPlaceholder, refreshed.artPath, refreshed.thumbPath)
+            }
+        }
+    }
+
     private fun openTagSelector() {
         val excluded = buildSet {
             add(originalTrack.title.trim().lowercase())

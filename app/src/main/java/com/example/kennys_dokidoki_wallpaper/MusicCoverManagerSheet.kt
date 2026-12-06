@@ -272,6 +272,24 @@ internal object MusicCoverManagerSheet {
         refreshAudit()
     }
 
+    /** Song Info などから単曲の iTunes 高画質ジャケット検索シートを直接開く */
+    fun showForTrack(
+        context: Context,
+        track: MusicTrack,
+        onApplied: () -> Unit = {}
+    ) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val accent = ContextCompat.getColor(context, R.color.music_accent)
+        scope.launch {
+            val audit = MusicCoverAuditService.auditLibrary(listOf(track)).firstOrNull()
+                ?: TrackCoverAudit(track, 0, 0, CoverQualityStatus.MISSING)
+            showItunesPickerSheet(context, audit, accent) {
+                onApplied()
+            }
+            scope.cancel()
+        }
+    }
+
     /** 単曲向けの Apple Music 風 iTunes 高画質ジャケット検索・適用シート */
     private fun showItunesPickerSheet(
         context: Context,

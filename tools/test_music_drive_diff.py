@@ -85,6 +85,14 @@ class AndroidDriveDiffSyncWiringTest(unittest.TestCase):
         self.assertNotIn('.load(item.thumbUrl)', sheet)
         self.assertIn('Target.SIZE_ORIGINAL', sheet)
         self.assertIn('${resource.width}×${resource.height}', sheet)
+        self.assertIn('fun showForTrack(', sheet)
+
+    def test_song_info_hero_artwork_opens_menu_without_change_label(self):
+        detail = (SOURCE / 'MusicTrackDetailActivity.kt').read_text(encoding='utf-8')
+        self.assertNotIn('"Change Artwork"', detail)
+        self.assertIn('setOnClickListener { showArtworkMenu() }', detail)
+        self.assertIn('MusicCoverManagerSheet.showForTrack(', detail)
+        self.assertIn('coverPicker.launch("image/*")', detail)
 
 
 if __name__ == '__main__':
