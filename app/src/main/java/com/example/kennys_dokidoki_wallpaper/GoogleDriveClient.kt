@@ -516,6 +516,62 @@ object GoogleDriveClient {
         }
     }
 
+    /** Google Drive API v3 で既存ファイルの名前のみを変更する */
+    suspend fun renameFileDirect(
+        accessToken: String,
+        fileId: String,
+        newName: String
+    ) = withContext(Dispatchers.IO) {
+        val metaJson = JSONObject().apply {
+            put("name", newName)
+        }.toString()
+        patchFileMetaDirect(accessToken, fileId, metaJson)
+    }
+
+    /** Google Drive API v3 でファイルをゴミ箱へ移動する（完全削除せず復元可能） */
+    suspend fun trashFileDirect(
+        accessToken: String,
+        fileId: String
+    ) = withContext(Dispatchers.IO) {
+        val metaJson = JSONObject().apply {
+            put("trashed", true)
+        }.toString()
+        patchFileMetaDirect(accessToken, fileId, metaJson)
+    }
+
+    private fun patchFileMetaDirect(
+        accessToken: String,
+        fileId: String,
+        metaJson: String
+    ) {
+        val bodyBytes = metaJson.toByteArray(Charsets.UTF_8)
+        val url = "https://www.googleapis.com/drive/v3/files/$fileId?fields=id,name,trashed"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setFixedLengthStreamingMode(bodyBytes.size)
+        }
+        try {
+            conn.outputStream.use { out ->
+                out.write(bodyBytes)
+                out.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("Drive API 更新エラー (HTTP $code): ${text.take(160)}")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun requireHttpsUrl(webAppUrl: String): String {
         val urlStr = webAppUrl.trim()
         if (!urlStr.startsWith("https://")) {

@@ -155,25 +155,57 @@ internal object MusicDriveDiffDialog {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (8 * dp).toInt()
+            }
+        }
+        val btnMirrorDrive = TextView(context).apply {
+            textSize = 14.5f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding((14 * dp).toInt(), (11 * dp).toInt(), (14 * dp).toInt(), (11 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12 * dp
+                setColor(0xFF3A1D24.toInt())
+                setStroke((1 * dp).toInt(), accent)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
+            visibility = View.GONE
         }
         footer.addView(btnApply)
         footer.addView(btnUploadDrive)
+        footer.addView(btnMirrorDrive)
         root.addView(footer)
 
+        var currentScan: DiffScanResult? = null
         var currentCandidates: List<TrackDiffCandidate> = emptyList()
         var busy = false
 
         fun updateActionButtons() {
+            val scan = currentScan
+            val hasCandidates = currentCandidates.isNotEmpty()
             val count = currentCandidates.count { it.selected }
-            val enabled = !busy && count > 0
-            btnApply.text = if (busy) "処理中..." else "Drive → スマホへ反映 (${count}曲)"
-            btnApply.isEnabled = enabled
-            btnApply.alpha = if (enabled) 1f else 0.45f
+            val contentCount = currentCandidates.count { it.selected && it.contentChanged }
 
-            btnUploadDrive.text = if (busy) "処理中..." else "スマホ → Drive を上書き (${count}曲)"
-            btnUploadDrive.isEnabled = enabled
-            btnUploadDrive.alpha = if (enabled) 1f else 0.45f
+            btnApply.visibility = if (hasCandidates && contentCount > 0) View.VISIBLE else View.GONE
+            btnApply.text = if (busy) "処理中..." else "Drive → スマホへ反映 (${contentCount}曲)"
+            btnApply.isEnabled = !busy && contentCount > 0
+            btnApply.alpha = if (btnApply.isEnabled) 1f else 0.45f
+
+            btnUploadDrive.visibility = if (hasCandidates) View.VISIBLE else View.GONE
+            btnUploadDrive.text = if (busy) "処理中..." else "選択曲を スマホ → Drive へ上書き (${count}曲)"
+            btnUploadDrive.isEnabled = !busy && count > 0
+            btnUploadDrive.alpha = if (btnUploadDrive.isEnabled) 1f else 0.45f
+
+            val showMirror = scan != null && scan.hasAnyDiff
+            btnMirrorDrive.visibility = if (showMirror) View.VISIBLE else View.GONE
+            btnMirrorDrive.text = if (busy) "同期処理中..." else "スマホのデータで Drive 全体を上書き同期"
+            btnMirrorDrive.isEnabled = !busy && showMirror
+            btnMirrorDrive.alpha = if (btnMirrorDrive.isEnabled) 1f else 0.45f
         }
 
         val adapter = DiffCandidateAdapter(accentColor = accent) {
@@ -227,6 +259,68 @@ internal object MusicDriveDiffDialog {
                 .show()
         }
 
+        btnMirrorDrive.setOnClickListener {
+            val scan = currentScan ?: return@setOnClickListener
+            if (busy || !scan.hasAnyDiff) {
+                return@setOnClickListener
+            }
+            val overwriteCount = scan.candidates.count { it.contentChanged }
+            val renameCount = scan.candidates.count { !it.contentChanged && it.nameChanged }
+            val uploadCount = scan.phoneOnlyTracks.size
+            val extraCount = scan.driveOnlyFiles.size
+
+            val bodyLayout = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding((20 * dp).toInt(), (10 * dp).toInt(), (20 * dp).toInt(), (4 * dp).toInt())
+            }
+            val lines = buildList {
+                if (overwriteCount > 0) add("• 内容差分をスマホ側で上書き: ${overwriteCount} 曲")
+                if (renameCount > 0) add("• Drive のファイル名を曲名のみに修正: ${renameCount} 曲")
+                if (uploadCount > 0) add("• スマホのみの曲を Drive へアップロード: ${uploadCount} 曲")
+                if (extraCount > 0) add("• Drive のみに存在する余分なファイル: ${extraCount} 件")
+            }
+            bodyLayout.addView(TextView(context).apply {
+                text = lines.joinToString("\n")
+                textSize = 13.5f
+                setTextColor(Color.WHITE)
+            })
+            val cbTrashExtras = CheckBox(context).apply {
+                text = "Drive のみの余分なファイル (${extraCount}件) をゴミ箱へ移動する"
+                isChecked = extraCount > 0
+                visibility = if (extraCount > 0) View.VISIBLE else View.GONE
+                setPadding(0, (10 * dp).toInt(), 0, 0)
+            }
+            bodyLayout.addView(cbTrashExtras)
+
+            MaterialAlertDialogBuilder(context)
+                .setTitle("スマホのデータで Drive を上書き同期")
+                .setView(bodyLayout)
+                .setNegativeButton("キャンセル", null)
+                .setPositiveButton("実行する") { _, _ ->
+                    val extraPolicy = if (cbTrashExtras.isChecked) {
+                        DriveExtraPolicy.TRASH_EXTRAS
+                    } else {
+                        DriveExtraPolicy.KEEP_EXTRAS
+                    }
+                    busy = true
+                    updateActionButtons()
+                    scope.launch {
+                        val res = MusicDriveDiffSync.mirrorPhoneToDrive(
+                            context = context,
+                            scan = scan,
+                            extraPolicy = extraPolicy
+                        ) { msg ->
+                            scope.launch { tvStatus.text = msg }
+                        }
+                        val summary = "上書き:${res.overwritten} / リネーム:${res.renamed} / 追加:${res.uploaded} / ゴミ箱:${res.trashed}" +
+                            if (res.failed > 0) " / 失敗:${res.failed}" else ""
+                        Toast.makeText(context, "同期完了 ($summary)", Toast.LENGTH_LONG).show()
+                        dialog.dismiss()
+                    }
+                }
+                .show()
+        }
+
         dialog.setContentView(root)
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
         dialog.behavior.skipCollapsed = true
@@ -247,18 +341,25 @@ internal object MusicDriveDiffDialog {
                 tvStatus.text = result.errorMessage
                 return@launch
             }
-            if (result.candidates.isEmpty()) {
+            if (!result.hasAnyDiff) {
                 tvStatus.setTextColor(COLOR_SUCCESS)
                 tvStatus.text = "全 ${result.checkedTrackCount} 曲を確認済み: Google Drive と完全に一致しています ✓"
                 return@launch
             }
 
+            currentScan = result
             currentCandidates = result.candidates
             tvStatus.setTextColor(COLOR_SECONDARY)
-            tvStatus.text = "${result.candidates.size} 曲で Drive との差分が見つかりました。\n" +
-                "変更前後を確認して反映できます（タグ・お気に入り・ループ設定はそのまま維持されます）。"
-            adapter.submit(result.candidates)
-            recycler.visibility = View.VISIBLE
+            val summaryParts = buildList {
+                if (result.candidates.isNotEmpty()) add("差分あり: ${result.candidates.size}曲")
+                if (result.phoneOnlyTracks.isNotEmpty()) add("スマホのみ: ${result.phoneOnlyTracks.size}曲")
+                if (result.driveOnlyFiles.isNotEmpty()) add("Drive のみ: ${result.driveOnlyFiles.size}件")
+            }.joinToString("  ·  ")
+            tvStatus.text = "$summaryParts\n下のボタンからスマホ側の正しいデータ・曲名で Google Drive を上書き同期できます。"
+            if (result.candidates.isNotEmpty()) {
+                adapter.submit(result.candidates)
+                recycler.visibility = View.VISIBLE
+            }
             footer.visibility = View.VISIBLE
             updateActionButtons()
         }
