@@ -1,5 +1,7 @@
 package com.example.kennys_dokidoki_wallpaper
 
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -16,6 +18,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -25,6 +28,9 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -80,6 +86,9 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var tvDetailTitle: TextView
     private lateinit var tvDetailSubtitle: TextView
     private lateinit var detailPlayButtons: View
+    private lateinit var detailTagSearchBox: View
+    private lateinit var etDetailTagSearch: EditText
+    private lateinit var btnDetailTagSearchClear: ImageButton
     private lateinit var recyclerDetail: RecyclerView
     private lateinit var tvDetailEmpty: TextView
 
@@ -90,10 +99,21 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var btnMiniPlayPause: ImageButton
     private lateinit var progressMini: ProgressBar
 
+    private enum class CloudSyncBtnState {
+        IDLE,
+        SCANNING,
+        HAS_CHANGES,
+        UP_TO_DATE
+    }
+
     private lateinit var favoriteTagAdapter: MusicFavoriteTagGridAdapter
-    private lateinit var favoriteTagTouchHelper: ItemTouchHelper
-    private lateinit var btnFavoriteListEdit: TextView
-    private var favoriteTagsOrderDirty = false
+    private lateinit var btnLibraryCloudSync: View
+    private lateinit var ivCloudSyncIcon: ImageView
+    private lateinit var pbCloudSyncLoading: ProgressBar
+    private lateinit var tvCloudSyncBadge: TextView
+    private var cloudSyncState: CloudSyncBtnState = CloudSyncBtnState.IDLE
+    private var cachedDriveScan: DiffScanResult? = null
+    private var cachedTagDiff: MusicTagSyncDiff? = null
     private lateinit var detailTrackAdapter: MusicTrackAdapter
     private lateinit var detailTagAdapter: MusicTagListAdapter
     private lateinit var homeDriveAdapter: MusicSavedDriveAdapter
@@ -192,6 +212,9 @@ class MusicActivity : AppCompatActivity() {
         tvDetailTitle = findViewById(R.id.tv_detail_title)
         tvDetailSubtitle = findViewById(R.id.tv_detail_subtitle)
         detailPlayButtons = findViewById(R.id.layout_detail_play_buttons)
+        detailTagSearchBox = findViewById(R.id.layout_detail_tag_search)
+        etDetailTagSearch = findViewById(R.id.et_detail_tag_search)
+        btnDetailTagSearchClear = findViewById(R.id.btn_detail_tag_search_clear)
         recyclerDetail = findViewById(R.id.recycler_music_detail)
         tvDetailEmpty = findViewById(R.id.tv_detail_empty)
 
@@ -201,80 +224,40 @@ class MusicActivity : AppCompatActivity() {
         tvMiniArtist = findViewById(R.id.tv_mini_artist)
         btnMiniPlayPause = findViewById(R.id.btn_mini_play_pause)
         progressMini = findViewById(R.id.progress_mini_player)
+
+        btnLibraryCloudSync = findViewById(R.id.btn_library_cloud_sync)
+        ivCloudSyncIcon = findViewById(R.id.iv_cloud_sync_icon)
+        pbCloudSyncLoading = findViewById(R.id.pb_cloud_sync_loading)
+        tvCloudSyncBadge = findViewById(R.id.tv_cloud_sync_badge)
+        tvCloudSyncBadge.background = GradientDrawable().apply {
+            cornerRadius = 12f * resources.displayMetrics.density
+            setColor(ContextCompat.getColor(this@MusicActivity, R.color.music_accent))
+        }
+        renderCloudSyncButton(CloudSyncBtnState.IDLE)
     }
 
     private fun setupAdapters() {
         favoriteTagAdapter = MusicFavoriteTagGridAdapter(
             onClick = { tag -> openDetail(DetailScreen.Tag(tag)) },
-            onLongClick = { tag, anchor -> showTagMenu(tag, anchor) },
-            onStartDrag = { holder -> favoriteTagTouchHelper.startDrag(holder) }
+            onLongClick = { tag, anchor -> showTagMenu(tag, anchor) }
         )
-        val rvFavoriteTags = findViewById<RecyclerView>(R.id.recycler_library_playlists).apply {
+        findViewById<RecyclerView>(R.id.recycler_library_playlists).apply {
             layoutManager = GridLayoutManager(this@MusicActivity, PLAYLIST_GRID_COLUMNS)
             adapter = favoriteTagAdapter
         }
-        favoriteTagTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
-            ItemTouchHelper.UP or ItemTouchHelper.DOWN or ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT,
-            0
-        ) {
-            override fun isLongPressDragEnabled(): Boolean = false
 
-            override fun onMove(
-                rv: RecyclerView,
-                viewHolder: RecyclerView.ViewHolder,
-                target: RecyclerView.ViewHolder
-            ): Boolean {
-                if (!favoriteTagAdapter.reorderMode) return false
-                val from = viewHolder.bindingAdapterPosition
-                val to = target.bindingAdapterPosition
-                if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
-                favoriteTagAdapter.moveLocal(from, to)
-                favoriteTagsOrderDirty = true
-                return true
-            }
-
-            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
-                super.onSelectedChanged(viewHolder, actionState)
-                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
-                    viewHolder.itemView.animate()
-                        .scaleX(1.04f)
-                        .scaleY(1.04f)
-                        .alpha(0.92f)
-                        .setDuration(130L)
-                        .start()
-                    viewHolder.itemView.elevation = 16f
+        findViewById<View>(R.id.btn_favorite_list_more).setOnClickListener { anchor ->
+            val popup = PopupMenu(this, anchor)
+            popup.menu.add(0, 1, 0, "順番を変更")
+            popup.setOnMenuItemClickListener { item ->
+                if (item.itemId == 1) {
+                    MusicFavoriteListReorderDialog.show(this)
+                    true
+                } else {
+                    false
                 }
             }
-
-            override fun clearView(rv: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
-                super.clearView(rv, viewHolder)
-                val restScale = if (favoriteTagAdapter.reorderMode) 0.96f else 1f
-                viewHolder.itemView.animate()
-                    .scaleX(restScale)
-                    .scaleY(restScale)
-                    .alpha(1f)
-                    .setDuration(130L)
-                    .start()
-                viewHolder.itemView.elevation = 0f
-                if (favoriteTagsOrderDirty) {
-                    favoriteTagsOrderDirty = false
-                    MusicLibraryStore.setFavoriteListTags(this@MusicActivity, favoriteTagAdapter.currentTags())
-                }
-            }
-
-            override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
-        })
-        favoriteTagTouchHelper.attachToRecyclerView(rvFavoriteTags)
-
-        btnFavoriteListEdit = findViewById(R.id.btn_favorite_list_edit)
-        btnFavoriteListEdit.setOnClickListener {
-            val next = !favoriteTagAdapter.reorderMode
-            favoriteTagAdapter.setReorderMode(next)
-            btnFavoriteListEdit.text = if (next) "完了" else "編集"
-            if (!next && favoriteTagsOrderDirty) {
-                favoriteTagsOrderDirty = false
-                MusicLibraryStore.setFavoriteListTags(this@MusicActivity, favoriteTagAdapter.currentTags())
-            }
+            popup.show()
         }
 
         detailTrackAdapter = MusicTrackAdapter(
@@ -343,7 +326,7 @@ class MusicActivity : AppCompatActivity() {
         )
 
         homeDriveAdapter = MusicSavedDriveAdapter(
-            onOpen = { openDriveDialog(it.folderId) },
+            onOpen = { openCloudSyncDialog() },
             onDelete = { MusicLibraryStore.removeDriveFolder(this, it.folderId) }
         )
         findViewById<RecyclerView>(R.id.recycler_home_drive_folders).apply {
@@ -371,8 +354,8 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
-        findViewById<View>(R.id.btn_library_import).setOnClickListener { openDriveDialog(null) }
-        findViewById<View>(R.id.btn_home_import_drive).setOnClickListener { openDriveDialog(null) }
+        btnLibraryCloudSync.setOnClickListener { onCloudSyncButtonClicked() }
+        findViewById<View>(R.id.btn_home_import_drive).setOnClickListener { openCloudSyncDialog() }
         findViewById<View>(R.id.btn_favorite_list_add).setOnClickListener {
             MusicTagPickerSheet.showForFavoriteList(this)
         }
@@ -410,6 +393,18 @@ class MusicActivity : AppCompatActivity() {
             }
         })
         btnSearchClear.setOnClickListener { etSearch.text.clear() }
+
+        etDetailTagSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                btnDetailTagSearchClear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                if (detailScreen is DetailScreen.AllTags) {
+                    renderDetail(MusicLibraryStore.snapshot.value)
+                }
+            }
+        })
+        btnDetailTagSearchClear.setOnClickListener { etDetailTagSearch.text.clear() }
 
         bottomNav.setOnItemSelectedListener { item ->
             activeTabId = item.itemId
@@ -461,10 +456,7 @@ class MusicActivity : AppCompatActivity() {
         tvLocalSongsCount.text = snap.tracks.size.toString()
         tvTagsCount.text = snap.allTagsWithCount().size.toString()
 
-        if (!favoriteTagAdapter.reorderMode) {
-            favoriteTagAdapter.submit(snap)
-        }
-        btnFavoriteListEdit.visibility = if (snap.favoriteListTags.size >= 2) View.VISIBLE else View.GONE
+        favoriteTagAdapter.submit(snap)
         libraryFavoriteEmpty.visibility = if (snap.favoriteListTags.isEmpty()) View.VISIBLE else View.GONE
     }
 
@@ -506,31 +498,48 @@ class MusicActivity : AppCompatActivity() {
                 tvDetailSubtitle.text = "${snap.tracks.size} songs"
                 btnDetailAction.visibility = View.GONE
                 btnDetailKebab.visibility = View.GONE
+                detailTagSearchBox.visibility = View.GONE
                 detailPlayButtons.visibility = if (snap.tracks.isEmpty()) View.GONE else View.VISIBLE
                 showTrackDetailList(snap.tracks, currentId, "Import songs from Google Drive or device storage.")
             }
             DetailScreen.AllTags -> {
-                val tags = snap.allTagsWithCount()
+                val allTags = snap.allTagsWithCount()
+                val query = etDetailTagSearch.text?.toString().orEmpty().trim().lowercase()
+                val tags = if (query.isEmpty()) {
+                    allTags
+                } else {
+                    allTags.filter { (tagName, _) -> tagName.lowercase().contains(query) }
+                }
                 cardDetailArt.visibility = View.GONE
                 tvDetailTitle.text = "Tags"
-                tvDetailSubtitle.text = "${tags.size} tags · ★ Favorites pinned to top"
+                tvDetailSubtitle.text = if (query.isEmpty()) {
+                    "${allTags.size} tags · ★ Favorites pinned to top"
+                } else {
+                    "${tags.size} / ${allTags.size} tags"
+                }
                 btnDetailAction.visibility = View.VISIBLE
                 btnDetailAction.text = "+ New Tag"
                 btnDetailAction.setOnClickListener { showCreateTagDialog() }
                 btnDetailKebab.visibility = View.GONE
                 detailPlayButtons.visibility = View.GONE
+                detailTagSearchBox.visibility = View.VISIBLE
                 if (recyclerDetail.adapter !== detailTagAdapter) {
                     recyclerDetail.layoutManager = LinearLayoutManager(this)
                     recyclerDetail.adapter = detailTagAdapter
                 }
                 detailTagAdapter.submit(tags, snap.favoriteTags)
                 tvDetailEmpty.visibility = if (tags.isEmpty()) View.VISIBLE else View.GONE
-                tvDetailEmpty.text = "No tags yet. Tap + New Tag to create one."
+                tvDetailEmpty.text = if (query.isEmpty()) {
+                    "No tags yet. Tap + New Tag to create one."
+                } else {
+                    "該当するタグがありません"
+                }
             }
             is DetailScreen.Tag -> {
                 val tracks = snap.tracksWithTag(screen.tagName)
                 val cover = snap.coverPathForTag(screen.tagName)
                 cardDetailArt.visibility = View.VISIBLE
+                detailTagSearchBox.visibility = View.GONE
                 if (cover != null) {
                     MusicArtworkBinder.bind(ivDetailArt, null, cover)
                 } else {
@@ -655,12 +664,98 @@ class MusicActivity : AppCompatActivity() {
         MusicPlayerController.playQueue(this, tracks, startIndex = 0, startShuffled = shuffled, queueLabel = label)
     }
 
-    private fun openDriveDialog(folderId: String?) {
-        MusicSmartImportDialog(
+    private fun onCloudSyncButtonClicked() {
+        when (cloudSyncState) {
+            CloudSyncBtnState.IDLE -> startInPlaceCloudCheck()
+            CloudSyncBtnState.SCANNING,
+            CloudSyncBtnState.HAS_CHANGES,
+            CloudSyncBtnState.UP_TO_DATE -> openCloudSyncDialog()
+        }
+    }
+
+    private fun startInPlaceCloudCheck() {
+        renderCloudSyncButton(CloudSyncBtnState.SCANNING)
+        lifecycleScope.launch {
+            val (scan, tagPair) = coroutineScope {
+                val driveDeferred = async(Dispatchers.IO) {
+                    MusicDriveDiffSync.scanDiffs(this@MusicActivity) {}
+                }
+                val tagDeferred = async(Dispatchers.IO) {
+                    MusicTagCloudSync.fetchTagDiff(this@MusicActivity)
+                }
+                driveDeferred.await() to tagDeferred.await()
+            }
+            if (!scan.errorMessage.isNullOrBlank()) {
+                cachedDriveScan = null
+                cachedTagDiff = null
+                renderCloudSyncButton(CloudSyncBtnState.IDLE)
+                Toast.makeText(this@MusicActivity, scan.errorMessage, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val tagDiff = tagPair.first
+            cachedDriveScan = scan
+            cachedTagDiff = tagDiff
+            val totalChanges = scan.candidates.size +
+                scan.driveOnlyFiles.size +
+                scan.phoneOnlyTracks.size +
+                if (tagDiff?.hasChanges == true) 1 else 0
+            if (totalChanges > 0) {
+                renderCloudSyncButton(CloudSyncBtnState.HAS_CHANGES, changeCount = totalChanges)
+            } else {
+                renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
+            }
+        }
+    }
+
+    private fun renderCloudSyncButton(state: CloudSyncBtnState, changeCount: Int = 0) {
+        cloudSyncState = state
+        val accent = ContextCompat.getColor(this, R.color.music_accent)
+        when (state) {
+            CloudSyncBtnState.IDLE -> {
+                pbCloudSyncLoading.visibility = View.GONE
+                tvCloudSyncBadge.visibility = View.GONE
+                ivCloudSyncIcon.visibility = View.VISIBLE
+                ivCloudSyncIcon.setImageResource(R.drawable.ic_music_cloud)
+                ivCloudSyncIcon.setColorFilter(accent)
+            }
+            CloudSyncBtnState.SCANNING -> {
+                ivCloudSyncIcon.visibility = View.GONE
+                tvCloudSyncBadge.visibility = View.GONE
+                pbCloudSyncLoading.visibility = View.VISIBLE
+            }
+            CloudSyncBtnState.HAS_CHANGES -> {
+                pbCloudSyncLoading.visibility = View.GONE
+                ivCloudSyncIcon.visibility = View.GONE
+                tvCloudSyncBadge.visibility = View.VISIBLE
+                tvCloudSyncBadge.text = changeCount.toString()
+                tvCloudSyncBadge.scaleX = 0.7f
+                tvCloudSyncBadge.scaleY = 0.7f
+                tvCloudSyncBadge.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+            }
+            CloudSyncBtnState.UP_TO_DATE -> {
+                pbCloudSyncLoading.visibility = View.GONE
+                tvCloudSyncBadge.visibility = View.GONE
+                ivCloudSyncIcon.visibility = View.VISIBLE
+                ivCloudSyncIcon.setImageResource(R.drawable.ic_md3_check)
+                ivCloudSyncIcon.setColorFilter(Color.parseColor("#30D158"))
+                ivCloudSyncIcon.scaleX = 0.7f
+                ivCloudSyncIcon.scaleY = 0.7f
+                ivCloudSyncIcon.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+            }
+        }
+    }
+
+    private fun openCloudSyncDialog() {
+        MusicDriveDiffDialog.show(
             context = this,
-            initialFolderId = folderId,
-            onRequestLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) }
-        ).show()
+            preloadedScan = cachedDriveScan,
+            preloadedTagDiff = cachedTagDiff,
+            onSyncCompleted = {
+                cachedDriveScan = null
+                cachedTagDiff = null
+                renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
+            }
+        )
     }
 
     private fun openNowPlaying() {
@@ -695,15 +790,13 @@ class MusicActivity : AppCompatActivity() {
         popup.menu.add(0, 5, 0, "Wallpaper Designer")
         popup.menu.add(0, 6, 1, "Lock Screen Controls ($lockStatus)")
         popup.menu.add(0, 8, 2, "Artwork Manager")
-        popup.menu.add(0, 2, 3, "Sync Google Drive")
-        popup.menu.add(0, 3, 4, "Add Local Audio")
-        popup.menu.add(0, 4, 5, "Drive Sync Settings (GAS)")
+        popup.menu.add(0, 3, 3, "Add Local Audio")
+        popup.menu.add(0, 4, 4, "Drive Sync Settings (GAS)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
                 6 -> MusicLockOverlayService.openAccessibilitySettings(this)
                 8 -> MusicCoverManagerSheet.show(this)
-                2 -> MusicDriveDiffDialog.show(this, onOpenFolderBrowser = { openDriveDialog(null) })
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))
                 4 -> MusicTrackEditDialog.showDriveConfigDialog(this)
             }

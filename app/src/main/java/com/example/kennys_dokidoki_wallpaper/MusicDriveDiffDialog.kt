@@ -26,28 +26,38 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Apple Music のデザイン言語（黒ベース + #1C1C1E サーフェス + #FA2D48 アクセント）で統一した
- * フルスクリーン独立型の「クラウド同期」画面。
+ * Apple Music のデザイン言語（OLEDブラック + #1C1C1E 角丸カード + #FA2D48 アクセント）で統一した
+ * 統合「クラウド同期」画面。楽曲・ジャケット・タグ・Favorite List をまとめて確認し、Go サイン後に反映する。
  */
 internal object MusicDriveDiffDialog {
 
     private const val COLOR_BG = 0xFF000000.toInt()
     private const val COLOR_SURFACE = 0xFF1C1C1E.toInt()
     private const val COLOR_ELEVATED = 0xFF2C2C2E.toInt()
+    private const val COLOR_DOCK = 0xFF111113.toInt()
     private const val COLOR_SECONDARY = 0xFF98989D.toInt()
     private const val COLOR_SUCCESS = 0xFF30D158.toInt()
     private const val COLOR_WARN = 0xFFFF9F0A.toInt()
     private const val COLOR_DANGER = 0xFFFF453A.toInt()
-    private const val COLOR_HAIRLINE = 0x1FFFFFFF
+    private const val COLOR_HAIRLINE = 0x1AFFFFFF
+
+    private sealed class SyncRow {
+        data class TagDb(val diff: MusicTagSyncDiff, var apply: Boolean = true) : SyncRow()
+        data class Audio(val item: UnifiedSyncItem) : SyncRow()
+    }
 
     fun show(
         context: Context,
-        onOpenFolderBrowser: (() -> Unit)? = null
+        preloadedScan: DiffScanResult? = null,
+        preloadedTagDiff: MusicTagSyncDiff? = null,
+        onSyncCompleted: (() -> Unit)? = null
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val dp = context.resources.displayMetrics.density
@@ -55,24 +65,25 @@ internal object MusicDriveDiffDialog {
         val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         dialog.window?.apply {
             statusBarColor = COLOR_BG
-            navigationBarColor = COLOR_SURFACE
+            navigationBarColor = COLOR_DOCK
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(COLOR_BG)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
 
-        // Apple Music 風ナビゲーションバー（戻る + フォルダ）
+        // Apple Music 風ナビゲーションバー
         val navBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((14 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (6 * dp).toInt())
+            setPadding((14 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (4 * dp).toInt())
         }
         val btnBack = TextView(context).apply {
             text = "‹ ライブラリ"
@@ -86,87 +97,54 @@ internal object MusicDriveDiffDialog {
         navBar.addView(View(context).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
-        val btnTagSync = TextView(context).apply {
-            text = "タグ・Favorite同期"
+        val btnRescan = TextView(context).apply {
+            text = "再確認"
             textSize = 14.5f
             setTextColor(accent)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
-        }
-        navBar.addView(btnTagSync)
-        if (onOpenFolderBrowser != null) {
-            val btnFolders = TextView(context).apply {
-                text = "フォルダ選択"
-                textSize = 15.5f
-                setTextColor(accent)
-                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-                setPadding((10 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt())
-                setOnClickListener {
-                    dialog.dismiss()
-                    onOpenFolderBrowser()
-                }
+            setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * dp
+                setColor(0x1FFA2D48)
             }
-            navBar.addView(btnFolders)
         }
+        navBar.addView(btnRescan)
         root.addView(navBar)
 
-        btnTagSync.setOnClickListener {
-            btnTagSync.isEnabled = false
-            Toast.makeText(context, "Drive のタグ・Favorite List を照合中...", Toast.LENGTH_SHORT).show()
-            scope.launch {
-                val (diff, err) = MusicTagCloudSync.fetchTagDiff(context)
-                btnTagSync.isEnabled = true
-                if (err != null) {
-                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                    return@launch
-                }
-                if (diff == null || !diff.hasChanges) {
-                    Toast.makeText(context, "タグ・Favorite List は最新状態です", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                MaterialAlertDialogBuilder(context)
-                    .setTitle("タグ・Favorite List の変更を反映")
-                    .setMessage(diff.buildSummaryText())
-                    .setNegativeButton("キャンセル", null)
-                    .setPositiveButton("スマホへ反映 (Go)") { _, _ ->
-                        scope.launch {
-                            val count = MusicTagCloudSync.applyTagDiff(context, diff)
-                            Toast.makeText(
-                                context,
-                                "タグ・Favorite List を反映しました ($count 件更新)",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                    .show()
-            }
-        }
-
-        // Apple Music 大見出しタイトル + サブタイトル
-        val titleBlock = LinearLayout(context).apply {
+        // Hero タイトル + ステータスサマリー
+        val headerBlock = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((20 * dp).toInt(), (2 * dp).toInt(), (20 * dp).toInt(), (12 * dp).toInt())
+            setPadding((20 * dp).toInt(), (4 * dp).toInt(), (20 * dp).toInt(), (12 * dp).toInt())
         }
-        titleBlock.addView(TextView(context).apply {
+        headerBlock.addView(TextView(context).apply {
             text = "クラウド同期"
-            textSize = 29f
+            textSize = 31f
             setTextColor(Color.WHITE)
             setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+            letterSpacing = -0.02f
         })
-        val tvStatus = TextView(context).apply {
-            text = "Google Drive とライブラリを照合しています..."
+        val tvSubtitle = TextView(context).apply {
+            text = "Google Drive と楽曲・タグ・Favorite List を照合中..."
             textSize = 13.5f
             setTextColor(COLOR_SECONDARY)
             setPadding(0, (4 * dp).toInt(), 0, 0)
         }
-        titleBlock.addView(tvStatus)
-        root.addView(titleBlock)
+        headerBlock.addView(tvSubtitle)
 
-        // 一括プリセットバー
+        val statsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, (12 * dp).toInt(), 0, 0)
+        }
+        headerBlock.addView(statsRow)
+        root.addView(headerBlock)
+
+        // 一括プリセットピルバー
         val presetScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             visibility = View.GONE
-            setPadding((18 * dp).toInt(), 0, (18 * dp).toInt(), (12 * dp).toInt())
+            setPadding((20 * dp).toInt(), 0, (20 * dp).toInt(), (12 * dp).toInt())
             clipToPadding = false
         }
         val presetRow = LinearLayout(context).apply {
@@ -176,7 +154,7 @@ internal object MusicDriveDiffDialog {
         presetScroll.addView(presetRow)
         root.addView(presetScroll)
 
-        // 中央領域（ロード表示 / リスト）
+        // 中央コンテンツホスト
         val centerBox = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -184,13 +162,74 @@ internal object MusicDriveDiffDialog {
                 1f
             )
         }
-        val progressBar = ProgressBar(context).apply {
+
+        // ローディング表示
+        val loadingBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER
             )
         }
+        val progressBar = ProgressBar(context).apply {
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
+        }
+        val tvLoadingHint = TextView(context).apply {
+            text = "Drive と照合しています..."
+            textSize = 13.5f
+            setTextColor(COLOR_SECONDARY)
+            setPadding(0, (12 * dp).toInt(), 0, 0)
+        }
+        loadingBox.addView(progressBar)
+        loadingBox.addView(tvLoadingHint)
+        centerBox.addView(loadingBox)
+
+        // 最新状態 / エラー表示（Apple Music 風ヒーローカード）
+        val emptyBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding((32 * dp).toInt(), (24 * dp).toInt(), (32 * dp).toInt(), (24 * dp).toInt())
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+        val emptyIconCircle = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams((68 * dp).toInt(), (68 * dp).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x2230D158)
+            }
+        }
+        val ivEmptyIcon = ImageView(context).apply {
+            layoutParams = FrameLayout.LayoutParams((34 * dp).toInt(), (34 * dp).toInt(), Gravity.CENTER)
+            setImageResource(R.drawable.ic_md3_check)
+            setColorFilter(COLOR_SUCCESS)
+        }
+        emptyIconCircle.addView(ivEmptyIcon)
+        val tvEmptyTitle = TextView(context).apply {
+            text = "すべて最新状態です"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+            gravity = Gravity.CENTER
+            setPadding(0, (16 * dp).toInt(), 0, (6 * dp).toInt())
+        }
+        val tvEmptyDesc = TextView(context).apply {
+            textSize = 13.5f
+            setTextColor(COLOR_SECONDARY)
+            gravity = Gravity.CENTER
+            setLineSpacing(4f * dp, 1f)
+        }
+        emptyBox.addView(emptyIconCircle)
+        emptyBox.addView(tvEmptyTitle)
+        emptyBox.addView(tvEmptyDesc)
+        centerBox.addView(emptyBox)
+
         val recycler = RecyclerView(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -198,276 +237,343 @@ internal object MusicDriveDiffDialog {
             )
             layoutManager = LinearLayoutManager(context)
             visibility = View.GONE
-            setPadding((16 * dp).toInt(), (4 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt())
+            setPadding((16 * dp).toInt(), (4 * dp).toInt(), (16 * dp).toInt(), (20 * dp).toInt())
             clipToPadding = false
         }
-        centerBox.addView(progressBar)
         centerBox.addView(recycler)
         root.addView(centerBox)
 
-        // 下部フローティングアクションバー
-        val footer = LinearLayout(context).apply {
+        // ボトムドック
+        val bottomDock = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(COLOR_SURFACE)
+            setBackgroundColor(COLOR_DOCK)
             visibility = View.GONE
         }
-        footer.addView(View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (0.8f * dp).toInt().coerceAtLeast(1)
-            )
+        bottomDock.addView(View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (1 * dp).toInt())
             setBackgroundColor(COLOR_HAIRLINE)
         })
-        val footerInner = LinearLayout(context).apply {
+        val dockInner = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((18 * dp).toInt(), (12 * dp).toInt(), (18 * dp).toInt(), (14 * dp).toInt())
+            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (16 * dp).toInt())
         }
         val btnExecute = TextView(context).apply {
-            textSize = 16f
+            textSize = 16.5f
             setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
             gravity = Gravity.CENTER
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
-            setPadding((16 * dp).toInt(), (13 * dp).toInt(), (16 * dp).toInt(), (13 * dp).toInt())
+            setPadding((16 * dp).toInt(), (15 * dp).toInt(), (16 * dp).toInt(), (15 * dp).toInt())
             background = GradientDrawable().apply {
-                cornerRadius = 12 * dp
+                cornerRadius = 14f * dp
                 setColor(accent)
             }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
         }
-        footerInner.addView(btnExecute)
-        footer.addView(footerInner)
-        root.addView(footer)
-
-        // システムバー余白を安全に適用
-        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            navBar.setPadding(
-                (14 * dp).toInt(),
-                bars.top + (8 * dp).toInt(),
-                (16 * dp).toInt(),
-                (6 * dp).toInt()
-            )
-            footerInner.setPadding(
-                (18 * dp).toInt(),
-                (12 * dp).toInt(),
-                (18 * dp).toInt(),
-                bars.bottom + (12 * dp).toInt()
-            )
-            insets
-        }
+        dockInner.addView(btnExecute)
+        bottomDock.addView(dockInner)
+        root.addView(bottomDock)
 
         var currentScan: DiffScanResult? = null
-        var currentItems: List<UnifiedSyncItem> = emptyList()
-        var activePreset: SyncPreset? = null
-        var busy = false
+        var audioItems: List<UnifiedSyncItem> = emptyList()
+        var rows: MutableList<SyncRow> = mutableListOf()
 
-        val presetButtons = LinkedHashMap<SyncPreset, TextView>()
-
-        fun renderPresetStyles() {
-            for ((preset, tv) in presetButtons) {
-                val selected = preset == activePreset
-                tv.setTextColor(if (selected) Color.WHITE else COLOR_SECONDARY)
-                tv.background = GradientDrawable().apply {
-                    cornerRadius = 18 * dp
-                    setColor(if (selected) accent else COLOR_SURFACE)
-                    if (!selected) {
-                        setStroke((1 * dp).toInt(), COLOR_HAIRLINE)
-                    }
-                }
-            }
+        fun refreshExecuteButton() {
+            val activeAudio = audioItems.count { it.action != SyncAction.SKIP }
+            val activeTag = rows.any { it is SyncRow.TagDb && it.apply }
+            val totalActive = activeAudio + if (activeTag) 1 else 0
+            btnExecute.isEnabled = totalActive > 0
+            btnExecute.alpha = if (totalActive > 0) 1f else 0.4f
+            btnExecute.text = if (totalActive > 0) "同期を開始 ($totalActive 件)" else "同期する項目を選択"
         }
 
-        fun updateExecuteButton() {
-            val cloudToPhone = currentItems.count { it.action == SyncAction.DRIVE_TO_PHONE }
-            val phoneToCloud = currentItems.count { it.action == SyncAction.PHONE_TO_DRIVE }
-            val cloudDelete = currentItems.count { it.action == SyncAction.TRASH_DRIVE }
-            val total = cloudToPhone + phoneToCloud + cloudDelete
-            val enabled = !busy && total > 0
-
-            btnExecute.text = when {
-                busy -> "同期を実行しています..."
-                total == 0 -> "同期する曲を選択してください"
-                else -> "同期を開始（${total} 曲）"
-            }
-            btnExecute.isEnabled = enabled
-            btnExecute.alpha = if (enabled) 1f else 0.4f
-        }
-
-        val adapter = UnifiedSyncAdapter(accentColor = accent) {
-            activePreset = null
-            renderPresetStyles()
-            updateExecuteButton()
-        }
+        val adapter = UnifiedSyncAdapter(
+            accentColor = accent,
+            onRowChanged = { refreshExecuteButton() }
+        )
         recycler.adapter = adapter
 
-        fun addPresetChip(preset: SyncPreset, label: String) {
-            val chip = TextView(context).apply {
-                text = label
-                textSize = 13f
-                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
-                setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = (8 * dp).toInt()
-                }
-                setOnClickListener {
-                    if (busy) {
-                        return@setOnClickListener
-                    }
-                    activePreset = preset
-                    MusicDriveDiffSync.applyPreset(currentItems, preset)
-                    renderPresetStyles()
-                    adapter.notifyDataSetChanged()
-                    updateExecuteButton()
-                }
+        fun makeStatChip(label: String, color: Int): TextView = TextView(context).apply {
+            text = label
+            textSize = 12f
+            setTextColor(color)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor((color and 0x00FFFFFF) or 0x22000000)
             }
-            presetButtons[preset] = chip
-            presetRow.addView(chip)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = (8 * dp).toInt()
+            }
         }
 
-        addPresetChip(SyncPreset.PREFER_CLOUD, "クラウドを優先")
-        addPresetChip(SyncPreset.PREFER_DEVICE, "この端末を優先")
-        addPresetChip(SyncPreset.MIRROR_DEVICE, "この端末と完全に一致")
-        addPresetChip(SyncPreset.CLEAR_ALL, "すべて解除")
-        renderPresetStyles()
+        fun makePresetPill(label: String, preset: SyncPreset): TextView = TextView(context).apply {
+            text = label
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 18f * dp
+                setColor(COLOR_SURFACE)
+                setStroke((1 * dp).toInt(), COLOR_HAIRLINE)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+            setOnClickListener {
+                MusicDriveDiffSync.applyPreset(audioItems, preset)
+                for (r in rows) {
+                    if (r is SyncRow.TagDb) {
+                        r.apply = preset != SyncPreset.CLEAR_ALL
+                    }
+                }
+                adapter.notifyDataSetChanged()
+                refreshExecuteButton()
+            }
+        }
+
+        presetRow.addView(makePresetPill("クラウドを優先", SyncPreset.PREFER_CLOUD))
+        presetRow.addView(makePresetPill("この端末を優先", SyncPreset.PREFER_DEVICE))
+        presetRow.addView(makePresetPill("この端末と完全一致", SyncPreset.MIRROR_DEVICE))
+        presetRow.addView(makePresetPill("すべてスキップ", SyncPreset.CLEAR_ALL))
+
+        fun renderResult(scan: DiffScanResult, tagDiff: MusicTagSyncDiff?) {
+            currentScan = scan
+            loadingBox.visibility = View.GONE
+            btnRescan.isEnabled = true
+
+            if (!scan.errorMessage.isNullOrBlank()) {
+                statsRow.visibility = View.GONE
+                presetScroll.visibility = View.GONE
+                recycler.visibility = View.GONE
+                bottomDock.visibility = View.GONE
+                emptyBox.visibility = View.VISIBLE
+                emptyIconCircle.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0x22FF453A)
+                }
+                ivEmptyIcon.setImageResource(R.drawable.ic_music_cloud)
+                ivEmptyIcon.setColorFilter(COLOR_DANGER)
+                tvEmptyTitle.text = "同期チェックに失敗しました"
+                tvEmptyDesc.text = scan.errorMessage
+                tvSubtitle.text = "設定やネットワーク接続を確認してください"
+                return
+            }
+
+            audioItems = MusicDriveDiffSync.buildUnifiedItems(scan)
+            val builtRows = ArrayList<SyncRow>(audioItems.size + 1)
+            if (tagDiff != null && tagDiff.hasChanges) {
+                builtRows.add(SyncRow.TagDb(tagDiff, apply = true))
+            }
+            for (item in audioItems) {
+                builtRows.add(SyncRow.Audio(item))
+            }
+            rows = builtRows
+
+            if (rows.isEmpty()) {
+                statsRow.visibility = View.GONE
+                presetScroll.visibility = View.GONE
+                recycler.visibility = View.GONE
+                bottomDock.visibility = View.GONE
+                emptyBox.visibility = View.VISIBLE
+                emptyIconCircle.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0x2230D158)
+                }
+                ivEmptyIcon.setImageResource(R.drawable.ic_md3_check)
+                ivEmptyIcon.setColorFilter(COLOR_SUCCESS)
+                tvEmptyTitle.text = "すべて最新状態です"
+                tvEmptyDesc.text = "${scan.checkedTrackCount} 曲・タグ・Favorite List すべて Google Drive と一致しています。"
+                tvSubtitle.text = "照合完了 (${scan.checkedTrackCount} 曲)"
+                return
+            }
+
+            emptyBox.visibility = View.GONE
+            statsRow.removeAllViews()
+            if (tagDiff != null && tagDiff.hasChanges) {
+                statsRow.addView(makeStatChip("タグ / Favorite", accent))
+            }
+            if (scan.driveOnlyFiles.isNotEmpty()) {
+                statsRow.addView(makeStatChip("新曲 ${scan.driveOnlyFiles.size}", COLOR_SUCCESS))
+            }
+            if (scan.candidates.isNotEmpty()) {
+                statsRow.addView(makeStatChip("変更 ${scan.candidates.size}", COLOR_WARN))
+            }
+            if (scan.phoneOnlyTracks.isNotEmpty()) {
+                statsRow.addView(makeStatChip("未送信 ${scan.phoneOnlyTracks.size}", accent))
+            }
+            statsRow.visibility = View.VISIBLE
+            tvSubtitle.text = "各カードをタップして同期方法を個別に切り替えられます"
+
+            presetScroll.visibility = View.VISIBLE
+            recycler.visibility = View.VISIBLE
+            bottomDock.visibility = View.VISIBLE
+            adapter.submit(rows)
+            refreshExecuteButton()
+        }
+
+        fun runFullScan() {
+            btnRescan.isEnabled = false
+            loadingBox.visibility = View.VISIBLE
+            emptyBox.visibility = View.GONE
+            recycler.visibility = View.GONE
+            presetScroll.visibility = View.GONE
+            bottomDock.visibility = View.GONE
+            statsRow.visibility = View.GONE
+            tvSubtitle.text = "Google Drive と楽曲・タグ・Favorite List を照合中..."
+
+            scope.launch {
+                val (scan, tagPair) = coroutineScope {
+                    val d1 = async(Dispatchers.IO) {
+                        MusicDriveDiffSync.scanDiffs(context) { msg ->
+                            scope.launch { tvLoadingHint.text = msg }
+                        }
+                    }
+                    val d2 = async(Dispatchers.IO) {
+                        MusicTagCloudSync.fetchTagDiff(context)
+                    }
+                    d1.await() to d2.await()
+                }
+                renderResult(scan, tagPair.first)
+            }
+        }
+
+        btnRescan.setOnClickListener { runFullScan() }
 
         btnExecute.setOnClickListener {
-            val scan = currentScan ?: return@setOnClickListener
-            val active = currentItems.filter { it.action != SyncAction.SKIP }
-            if (active.isEmpty() || busy) {
-                return@setOnClickListener
-            }
-            val dlNew = active.count { it.kind == SyncItemKind.DRIVE_ONLY && it.action == SyncAction.DRIVE_TO_PHONE }
-            val applyCloud = active.count { it.kind == SyncItemKind.MODIFIED && it.action == SyncAction.DRIVE_TO_PHONE }
-            val pushMod = active.count { it.kind == SyncItemKind.MODIFIED && it.action == SyncAction.PHONE_TO_DRIVE }
-            val pushNew = active.count { it.kind == SyncItemKind.PHONE_ONLY && it.action == SyncAction.PHONE_TO_DRIVE }
-            val trash = active.count { it.action == SyncAction.TRASH_DRIVE }
+            val activeAudio = audioItems.filter { it.action != SyncAction.SKIP }
+            val activeTagRow = rows.filterIsInstance<SyncRow.TagDb>().firstOrNull { it.apply }
+            if (activeAudio.isEmpty() && activeTagRow == null) return@setOnClickListener
+
+            val dlNew = activeAudio.count { it.kind == SyncItemKind.DRIVE_ONLY && it.action == SyncAction.DRIVE_TO_PHONE }
+            val pullMod = activeAudio.count { it.kind == SyncItemKind.MODIFIED && it.action == SyncAction.DRIVE_TO_PHONE }
+            val pushMod = activeAudio.count { it.kind == SyncItemKind.MODIFIED && it.action == SyncAction.PHONE_TO_DRIVE }
+            val uploadNew = activeAudio.count { it.kind == SyncItemKind.PHONE_ONLY && it.action == SyncAction.PHONE_TO_DRIVE }
+            val trashCnt = activeAudio.count { it.action == SyncAction.TRASH_DRIVE }
 
             val lines = buildList {
-                if (dlNew > 0) add("• クラウドの新曲をダウンロード: ${dlNew} 曲")
-                if (applyCloud > 0) add("• クラウド版をこの端末へ適用: ${applyCloud} 曲")
-                if (pushMod > 0) add("• この端末の変更をクラウドへ反映: ${pushMod} 曲")
-                if (pushNew > 0) add("• 未アップロードの曲を送信: ${pushNew} 曲")
-                if (trash > 0) add("• クラウドの余分な曲をゴミ箱へ移動: ${trash} 件")
-            }.joinToString("\n")
+                if (activeTagRow != null) add("• タグ / Favorite List をスマホへ反映")
+                if (dlNew > 0) add("• Drive の新曲をダウンロード: $dlNew 曲")
+                if (pullMod > 0) add("• クラウド版を端末へ反映: $pullMod 曲")
+                if (pushMod > 0) add("• 端末版を Drive へ反映: $pushMod 曲")
+                if (uploadNew > 0) add("• 端末のみの曲を Drive へ送信: $uploadNew 曲")
+                if (trashCnt > 0) add("• Drive からゴミ箱へ移動: $trashCnt 曲")
+            }
 
             MaterialAlertDialogBuilder(context)
-                .setTitle("クラウド同期を開始")
-                .setMessage(lines)
+                .setTitle("クラウド同期を実行")
+                .setMessage(lines.joinToString("\n"))
                 .setNegativeButton("キャンセル", null)
-                .setPositiveButton("同期する") { _, _ ->
-                    busy = true
-                    updateExecuteButton()
+                .setPositiveButton("実行する") { _, _ ->
+                    btnExecute.isEnabled = false
+                    btnRescan.isEnabled = false
+                    presetScroll.visibility = View.GONE
+                    recycler.visibility = View.GONE
+                    loadingBox.visibility = View.VISIBLE
+                    tvLoadingHint.text = "同期を実行しています..."
                     scope.launch {
-                        val res = MusicDriveDiffSync.executeSyncPlan(
-                            context = context,
-                            items = currentItems,
-                            targetFolderId = scan.targetDriveFolderId
-                        ) { msg ->
-                            scope.launch { tvStatus.text = msg }
+                        var tagUpdated = 0
+                        if (activeTagRow != null) {
+                            tvLoadingHint.text = "タグ・Favorite List を反映中..."
+                            tagUpdated = MusicTagCloudSync.applyTagDiff(context, activeTagRow.diff)
                         }
-                        val summary = buildList {
-                            if (res.downloadedNew > 0) add("ダウンロード:${res.downloadedNew}")
-                            if (res.updatedLocal > 0) add("端末へ適用:${res.updatedLocal}")
-                            if (res.overwrittenDrive > 0) add("クラウド更新:${res.overwrittenDrive}")
-                            if (res.renamedDrive > 0) add("タイトル統一:${res.renamedDrive}")
-                            if (res.uploadedDrive > 0) add("アップロード:${res.uploadedDrive}")
-                            if (res.trashedDrive > 0) add("ゴミ箱:${res.trashedDrive}")
-                            if (res.failed > 0) add("失敗:${res.failed}")
-                        }.joinToString(" / ").ifEmpty { "変更なし" }
-                        Toast.makeText(context, "同期完了（$summary）", Toast.LENGTH_LONG).show()
+                        val res = if (activeAudio.isNotEmpty()) {
+                            MusicDriveDiffSync.executeSyncPlan(
+                                context = context,
+                                items = audioItems,
+                                targetFolderId = currentScan?.targetDriveFolderId
+                            ) { msg ->
+                                scope.launch { tvLoadingHint.text = msg }
+                            }
+                        } else {
+                            SyncPlanResult()
+                        }
+                        val parts = buildList {
+                            if (tagUpdated > 0) add("タグ/Favorite更新")
+                            if (res.downloadedNew > 0) add("新曲DL ${res.downloadedNew}")
+                            if (res.updatedLocal > 0) add("端末更新 ${res.updatedLocal}")
+                            if (res.overwrittenDrive > 0) add("Drive上書き ${res.overwrittenDrive}")
+                            if (res.renamedDrive > 0) add("リネーム ${res.renamedDrive}")
+                            if (res.uploadedDrive > 0) add("送信 ${res.uploadedDrive}")
+                            if (res.trashedDrive > 0) add("削除 ${res.trashedDrive}")
+                            if (res.failed > 0) add("失敗 ${res.failed}")
+                        }
+                        val summary = if (parts.isEmpty()) "同期完了" else "同期完了: ${parts.joinToString(" · ")}"
+                        Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                        onSyncCompleted?.invoke()
                         dialog.dismiss()
                     }
                 }
                 .show()
         }
 
-        dialog.setContentView(root)
         dialog.setOnDismissListener {
             scope.cancel()
             MusicDriveDiffSync.clearStage(context)
         }
+        dialog.setContentView(root)
         dialog.show()
 
-        scope.launch {
-            val result = MusicDriveDiffSync.scanDiffs(context) { msg ->
-                scope.launch { tvStatus.text = msg }
-            }
-            progressBar.visibility = View.GONE
-
-            if (!result.errorMessage.isNullOrBlank()) {
-                tvStatus.setTextColor(COLOR_DANGER)
-                tvStatus.text = result.errorMessage
-                if (onOpenFolderBrowser != null) {
-                    footer.visibility = View.VISIBLE
-                    btnExecute.text = "同期フォルダを選択"
-                    btnExecute.isEnabled = true
-                    btnExecute.alpha = 1f
-                    btnExecute.setOnClickListener {
-                        dialog.dismiss()
-                        onOpenFolderBrowser()
-                    }
-                }
-                return@launch
-            }
-            if (!result.hasAnyDiff) {
-                tvStatus.setTextColor(COLOR_SUCCESS)
-                tvStatus.text = "全 ${result.checkedTrackCount} 曲を確認済み — クラウドと最新状態です"
-                return@launch
-            }
-
-            currentScan = result
-            currentItems = MusicDriveDiffSync.buildUnifiedItems(result)
-            val summary = buildList {
-                if (result.driveOnlyFiles.isNotEmpty()) add("新曲 ${result.driveOnlyFiles.size}")
-                if (result.candidates.isNotEmpty()) add("変更あり ${result.candidates.size}")
-                if (result.phoneOnlyTracks.isNotEmpty()) add("未アップロード ${result.phoneOnlyTracks.size}")
-            }.joinToString("  ·  ")
-            tvStatus.setTextColor(COLOR_SECONDARY)
-            tvStatus.text = "$summary\n各曲をタップして同期方法を個別に切り替えられます。"
-
-            presetScroll.visibility = View.VISIBLE
-            adapter.submit(currentItems)
-            recycler.visibility = View.VISIBLE
-            footer.visibility = View.VISIBLE
-            updateExecuteButton()
+        if (preloadedScan != null) {
+            renderResult(preloadedScan, preloadedTagDiff)
+        } else {
+            runFullScan()
         }
     }
 
     private class UnifiedSyncAdapter(
         private val accentColor: Int,
-        private val onActionChanged: () -> Unit
-    ) : RecyclerView.Adapter<UnifiedSyncAdapter.Holder>() {
+        private val onRowChanged: () -> Unit
+    ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-        private val items = mutableListOf<UnifiedSyncItem>()
+        companion object {
+            private const val TYPE_TAG_DB = 0
+            private const val TYPE_AUDIO = 1
+        }
 
-        fun submit(list: List<UnifiedSyncItem>) {
-            items.clear()
-            items.addAll(list)
+        private var items: List<SyncRow> = emptyList()
+
+        fun submit(list: List<SyncRow>) {
+            items = list
             notifyDataSetChanged()
         }
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        override fun getItemViewType(position: Int): Int = when (items[position]) {
+            is SyncRow.TagDb -> TYPE_TAG_DB
+            is SyncRow.Audio -> TYPE_AUDIO
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val ctx = parent.context
             val dp = ctx.resources.displayMetrics.density
+            if (viewType == TYPE_TAG_DB) {
+                return createTagCardHolder(ctx, dp)
+            }
+            return createAudioCardHolder(ctx, dp)
+        }
 
+        private fun createTagCardHolder(ctx: Context, dp: Float): TagHolder {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = GradientDrawable().apply {
-                    cornerRadius = 14 * dp
-                    setColor(COLOR_SURFACE)
-                }
-                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
                 layoutParams = RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
+                    RecyclerView.LayoutParams.MATCH_PARENT,
+                    RecyclerView.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = (10 * dp).toInt()
+                    bottomMargin = (12 * dp).toInt()
+                }
+                setPadding((16 * dp).toInt(), (14 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 16f * dp
+                    setColor(COLOR_SURFACE)
+                    setStroke((1 * dp).toInt(), 0x33FA2D48)
                 }
             }
 
@@ -475,22 +581,136 @@ internal object MusicDriveDiffDialog {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val titleCol = LinearLayout(ctx).apply {
+            val iconCircle = FrameLayout(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(0x28FA2D48)
+                }
+            }
+            iconCircle.addView(TextView(ctx).apply {
+                text = "★"
+                textSize = 20f
+                setTextColor(accentColor)
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            })
+            topRow.addView(iconCircle)
+
+            val metaCol = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = (12 * dp).toInt()
+                    marginEnd = (10 * dp).toInt()
+                }
+            }
+            val tvTitle = TextView(ctx).apply {
+                text = "タグ・メタデータ & Favorite List"
+                textSize = 15.5f
+                setTextColor(Color.WHITE)
+                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+            }
+            val tvSub = TextView(ctx).apply {
+                text = "Drive DB のタグ・アーティスト・アルバム変更を反映"
+                textSize = 12f
+                setTextColor(COLOR_SECONDARY)
+                setPadding(0, (2 * dp).toInt(), 0, 0)
+            }
+            metaCol.addView(tvTitle)
+            metaCol.addView(tvSub)
+            topRow.addView(metaCol)
+
+            val tvPill = TextView(ctx).apply {
+                textSize = 12f
+                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+                setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+            }
+            topRow.addView(tvPill)
+            card.addView(topRow)
+
+            val tvSummary = TextView(ctx).apply {
+                textSize = 12.5f
+                setTextColor(0xFFD1D1D6.toInt())
+                setLineSpacing(4f * dp, 1f)
+                setPadding(0, (10 * dp).toInt(), 0, 0)
+            }
+            card.addView(tvSummary)
+
+            return TagHolder(card, tvPill, tvSummary)
+        }
+
+        private fun createAudioCardHolder(ctx: Context, dp: Float): AudioHolder {
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = RecyclerView.LayoutParams(
+                    RecyclerView.LayoutParams.MATCH_PARENT,
+                    RecyclerView.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (10 * dp).toInt()
+                }
+                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 16f * dp
+                    setColor(COLOR_SURFACE)
+                    setStroke((1 * dp).toInt(), COLOR_HAIRLINE)
+                }
+            }
+
+            val topRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            val artBox = FrameLayout(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams((50 * dp).toInt(), (50 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 10f * dp
+                    setColor(COLOR_ELEVATED)
+                }
+                clipToOutline = true
+            }
+            val ivThumb = ImageView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
+            val tvThumbPlaceholder = TextView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                gravity = Gravity.CENTER
+                text = "♪"
+                textSize = 20f
+                setTextColor(COLOR_SECONDARY)
+            }
+            artBox.addView(tvThumbPlaceholder)
+            artBox.addView(ivThumb)
+            topRow.addView(artBox)
+
+            val metaCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = (12 * dp).toInt()
                     marginEnd = (10 * dp).toInt()
                 }
             }
             val tvBadge = TextView(ctx).apply {
                 textSize = 11f
-                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
             }
             val tvTitle = TextView(ctx).apply {
-                textSize = 15.5f
+                textSize = 15f
                 setTextColor(Color.WHITE)
-                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, (1 * dp).toInt(), 0, 0)
             }
             val tvSubtitle = TextView(ctx).apply {
                 textSize = 12.5f
@@ -498,209 +718,261 @@ internal object MusicDriveDiffDialog {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            titleCol.addView(tvBadge)
-            titleCol.addView(tvTitle)
-            titleCol.addView(tvSubtitle)
+            metaCol.addView(tvBadge)
+            metaCol.addView(tvTitle)
+            metaCol.addView(tvSubtitle)
+            topRow.addView(metaCol)
 
-            val btnAction = TextView(ctx).apply {
-                textSize = 12.5f
-                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
-                setPadding((12 * dp).toInt(), (7 * dp).toInt(), (12 * dp).toInt(), (7 * dp).toInt())
+            val tvActionPill = TextView(ctx).apply {
+                textSize = 12f
+                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+                setPadding((11 * dp).toInt(), (6 * dp).toInt(), (11 * dp).toInt(), (6 * dp).toInt())
             }
-            topRow.addView(titleCol)
-            topRow.addView(btnAction)
+            topRow.addView(tvActionPill)
             card.addView(topRow)
 
+            // ジャケット比較行（カバー変更がある曲のみ表示）
             val compareRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding((2 * dp).toInt(), (10 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt())
                 visibility = View.GONE
+                setPadding(0, (10 * dp).toInt(), 0, (4 * dp).toInt())
             }
-            val beforeBox = buildArtPreviewBox(ctx, dp)
-            val tvArrow = TextView(ctx).apply {
-                text = "↔"
+            val beforeArt = createArtColumn(ctx, dp)
+            val arrow = TextView(ctx).apply {
+                text = "→"
                 textSize = 18f
                 setTextColor(accentColor)
-                setTypeface(typeface, Typeface.BOLD)
+                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
                 setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), (14 * dp).toInt())
             }
-            val afterBox = buildArtPreviewBox(ctx, dp)
-            compareRow.addView(beforeBox.container)
-            compareRow.addView(tvArrow)
-            compareRow.addView(afterBox.container)
+            val afterArt = createArtColumn(ctx, dp)
+            compareRow.addView(beforeArt.container)
+            compareRow.addView(arrow)
+            compareRow.addView(afterArt.container)
             card.addView(compareRow)
 
             val tvReasons = TextView(ctx).apply {
-                textSize = 12.5f
+                textSize = 12f
                 setTextColor(0xFFC7C7CC.toInt())
-                setLineSpacing(2 * dp, 1f)
-                setPadding(0, (6 * dp).toInt(), 0, 0)
+                setLineSpacing(3f * dp, 1f)
+                setPadding(0, (8 * dp).toInt(), 0, 0)
             }
             card.addView(tvReasons)
 
-            return Holder(
-                itemView = card,
-                tvBadge = tvBadge,
-                tvTitle = tvTitle,
-                tvSubtitle = tvSubtitle,
-                btnAction = btnAction,
-                compareRow = compareRow,
-                beforeArt = beforeBox,
-                afterArt = afterBox,
-                tvReasons = tvReasons
+            return AudioHolder(
+                card,
+                ivThumb,
+                tvThumbPlaceholder,
+                tvBadge,
+                tvTitle,
+                tvSubtitle,
+                tvActionPill,
+                compareRow,
+                beforeArt,
+                afterArt,
+                tvReasons
             )
         }
 
-        override fun onBindViewHolder(holder: Holder, position: Int) {
-            val item = items[position]
-            val dp = holder.itemView.resources.displayMetrics.density
-
-            when (item.kind) {
-                SyncItemKind.DRIVE_ONLY -> {
-                    val remote = item.remoteMeta!!
-                    holder.tvBadge.text = "クラウドの新曲"
-                    holder.tvBadge.setTextColor(COLOR_SUCCESS)
-                    holder.tvTitle.text = remote.name.substringBeforeLast('.')
-                    holder.tvSubtitle.text = remote.name
-                    holder.compareRow.visibility = View.GONE
-                    holder.tvReasons.text = "ファイルサイズ: ${formatMb(remote.sizeBytes)}"
-                }
-                SyncItemKind.MODIFIED -> {
-                    val cand = item.diffCandidate!!
-                    holder.tvBadge.text = if (cand.contentChanged) "変更あり" else "タイトル変更"
-                    holder.tvBadge.setTextColor(COLOR_WARN)
-                    holder.tvTitle.text = cand.track.title
-                    holder.tvSubtitle.text = cand.track.artist
-                    holder.compareRow.visibility = if (cand.contentChanged) View.VISIBLE else View.GONE
-                    if (cand.contentChanged) {
-                        MusicArtworkBinder.bind(
-                            holder.beforeArt.ivArt,
-                            holder.beforeArt.ivPlaceholder,
-                            cand.track.thumbPath,
-                            cand.track.artPath
-                        )
-                        val beforeRes = if (cand.localArtWidth > 0) "${cand.localArtWidth}×${cand.localArtHeight}" else "なし"
-                        holder.beforeArt.tvCaption.text = "この端末: $beforeRes"
-                        holder.beforeArt.tvCaption.setTextColor(COLOR_SECONDARY)
-
-                        MusicArtworkBinder.bind(
-                            holder.afterArt.ivArt,
-                            holder.afterArt.ivPlaceholder,
-                            cand.stagedThumbFile?.absolutePath,
-                            cand.stagedArtFile?.absolutePath
-                        )
-                        val afterRes = if (cand.remoteArtWidth > 0) "${cand.remoteArtWidth}×${cand.remoteArtHeight}" else "未取得"
-                        holder.afterArt.tvCaption.text = "クラウド: $afterRes"
-                        holder.afterArt.tvCaption.setTextColor(if (cand.coverChanged) COLOR_SUCCESS else COLOR_SECONDARY)
-                    }
-                    holder.tvReasons.text = cand.changeReasons.joinToString("\n") { "• $it" }
-                }
-                SyncItemKind.PHONE_ONLY -> {
-                    val track = item.phoneTrack!!
-                    holder.tvBadge.text = "未アップロード"
-                    holder.tvBadge.setTextColor(accentColor)
-                    holder.tvTitle.text = track.title
-                    holder.tvSubtitle.text = track.artist
-                    holder.compareRow.visibility = View.GONE
-                    holder.tvReasons.text = "保存名: ${MusicDriveDiffSync.expectedDriveFileName(track)}"
-                }
-            }
-
-            bindActionPill(holder.btnAction, item, dp)
-            val toggle = View.OnClickListener {
-                item.cycleAction()
-                bindActionPill(holder.btnAction, item, dp)
-                onActionChanged()
-            }
-            holder.btnAction.setOnClickListener(toggle)
-            holder.itemView.setOnClickListener(toggle)
-        }
-
-        private fun bindActionPill(view: TextView, item: UnifiedSyncItem, dp: Float) {
-            val (label, bgColor, textColor) = when (item.action) {
-                SyncAction.DRIVE_TO_PHONE -> {
-                    val txt = if (item.kind == SyncItemKind.DRIVE_ONLY) "ダウンロード" else "クラウド版を適用"
-                    Triple(txt, 0xFF173D25.toInt(), COLOR_SUCCESS)
-                }
-                SyncAction.PHONE_TO_DRIVE -> {
-                    val txt = if (item.kind == SyncItemKind.PHONE_ONLY) "アップロード" else "この端末を反映"
-                    Triple(txt, 0xFF4A1824.toInt(), Color.WHITE)
-                }
-                SyncAction.TRASH_DRIVE -> Triple("クラウドから削除", 0xFF4A1E1E.toInt(), COLOR_DANGER)
-                SyncAction.SKIP -> Triple("変更しない", COLOR_ELEVATED, COLOR_SECONDARY)
-            }
-            view.text = label
-            view.setTextColor(textColor)
-            view.background = GradientDrawable().apply {
-                cornerRadius = 15 * dp
-                setColor(bgColor)
-            }
-        }
-
-        override fun getItemCount(): Int = items.size
-
-        private fun formatMb(bytes: Long): String {
-            val mb = bytes / (1024.0 * 1024.0)
-            return String.format(Locale.US, "%.2f MB", mb)
-        }
-
-        private fun buildArtPreviewBox(ctx: Context, dp: Float): ArtPreviewBox {
-            val container = LinearLayout(ctx).apply {
+        private fun createArtColumn(ctx: Context, dp: Float): ArtColumn {
+            val col = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            val frame = FrameLayout(ctx).apply {
-                val s = (68 * dp).toInt()
-                layoutParams = LinearLayout.LayoutParams(s, s)
+            val box = FrameLayout(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams((70 * dp).toInt(), (70 * dp).toInt())
                 background = GradientDrawable().apply {
-                    cornerRadius = 10 * dp
+                    cornerRadius = 10f * dp
                     setColor(COLOR_ELEVATED)
-                    setStroke((0.8f * dp).toInt().coerceAtLeast(1), COLOR_HAIRLINE)
                 }
                 clipToOutline = true
             }
-            val ivPlaceholder = ImageView(ctx).apply {
-                val s = (24 * dp).toInt()
-                layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
-                setImageResource(R.drawable.ic_home_music)
-                setColorFilter(COLOR_SECONDARY)
-            }
-            val ivArt = ImageView(ctx).apply {
+            val iv = ImageView(ctx).apply {
                 layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
                 )
                 scaleType = ImageView.ScaleType.CENTER_CROP
             }
-            frame.addView(ivPlaceholder)
-            frame.addView(ivArt)
-
-            val tvCaption = TextView(ctx).apply {
-                textSize = 11.5f
+            val ph = TextView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                gravity = Gravity.CENTER
+                text = "♪"
+                textSize = 22f
+                setTextColor(COLOR_SECONDARY)
+            }
+            box.addView(ph)
+            box.addView(iv)
+            val cap = TextView(ctx).apply {
+                textSize = 11f
+                setTextColor(COLOR_SECONDARY)
                 setPadding(0, (4 * dp).toInt(), 0, 0)
             }
-            container.addView(frame)
-            container.addView(tvCaption)
-            return ArtPreviewBox(container, ivArt, ivPlaceholder, tvCaption)
+            col.addView(box)
+            col.addView(cap)
+            return ArtColumn(col, iv, ph, cap)
         }
 
-        class ArtPreviewBox(
-            val container: View,
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val dp = holder.itemView.resources.displayMetrics.density
+            when (val row = items[position]) {
+                is SyncRow.TagDb -> {
+                    val h = holder as TagHolder
+                    h.tvSummary.text = row.diff.buildSummaryText()
+                    if (row.apply) {
+                        h.tvPill.text = "スマホへ反映"
+                        h.tvPill.setTextColor(COLOR_SUCCESS)
+                        h.tvPill.background = GradientDrawable().apply {
+                            cornerRadius = 14f * dp
+                            setColor(0x2630D158)
+                        }
+                        h.itemView.alpha = 1f
+                    } else {
+                        h.tvPill.text = "スキップ"
+                        h.tvPill.setTextColor(COLOR_SECONDARY)
+                        h.tvPill.background = GradientDrawable().apply {
+                            cornerRadius = 14f * dp
+                            setColor(COLOR_ELEVATED)
+                        }
+                        h.itemView.alpha = 0.55f
+                    }
+                    h.itemView.setOnClickListener {
+                        row.apply = !row.apply
+                        val pos = h.bindingAdapterPosition
+                        if (pos != RecyclerView.NO_POSITION) notifyItemChanged(pos)
+                        onRowChanged()
+                    }
+                }
+                is SyncRow.Audio -> {
+                    val h = holder as AudioHolder
+                    val item = row.item
+                    when (item.kind) {
+                        SyncItemKind.DRIVE_ONLY -> {
+                            val remote = item.remoteMeta!!
+                            h.tvBadge.text = "● クラウドの新曲"
+                            h.tvBadge.setTextColor(COLOR_SUCCESS)
+                            h.tvTitle.text = remote.name.substringBeforeLast('.')
+                            h.tvSubtitle.text = formatMb(remote.sizeBytes)
+                            h.ivThumb.setImageDrawable(null)
+                            h.tvThumbPlaceholder.visibility = View.VISIBLE
+                            h.compareRow.visibility = View.GONE
+                            h.tvReasons.visibility = View.GONE
+                        }
+                        SyncItemKind.MODIFIED -> {
+                            val cand = item.diffCandidate!!
+                            h.tvBadge.text = if (cand.contentChanged) "● 変更あり" else "● タイトル変更"
+                            h.tvBadge.setTextColor(COLOR_WARN)
+                            h.tvTitle.text = cand.track.title
+                            h.tvSubtitle.text = cand.track.artist
+                            MusicArtworkBinder.bind(
+                                h.ivThumb,
+                                h.tvThumbPlaceholder,
+                                cand.track.thumbPath,
+                                cand.track.artPath
+                            )
+                            val showCompare = cand.contentChanged && cand.coverChanged
+                            h.compareRow.visibility = if (showCompare) View.VISIBLE else View.GONE
+                            if (showCompare) {
+                                MusicArtworkBinder.bind(
+                                    h.beforeArt.ivArt,
+                                    h.beforeArt.ivPlaceholder,
+                                    cand.track.thumbPath,
+                                    cand.track.artPath
+                                )
+                                h.beforeArt.tvCaption.text =
+                                    if (cand.localArtWidth > 0) "端末 ${cand.localArtWidth}×${cand.localArtHeight}" else "端末 なし"
+                                MusicArtworkBinder.bind(
+                                    h.afterArt.ivArt,
+                                    h.afterArt.ivPlaceholder,
+                                    cand.stagedThumbFile?.absolutePath,
+                                    cand.stagedArtFile?.absolutePath
+                                )
+                                h.afterArt.tvCaption.text =
+                                    if (cand.remoteArtWidth > 0) "クラウド ${cand.remoteArtWidth}×${cand.remoteArtHeight}" else "クラウド なし"
+                                h.afterArt.tvCaption.setTextColor(COLOR_SUCCESS)
+                            }
+                            h.tvReasons.visibility = View.VISIBLE
+                            h.tvReasons.text = cand.changeReasons.joinToString("\n") { "• $it" }
+                        }
+                        SyncItemKind.PHONE_ONLY -> {
+                            val track = item.phoneTrack!!
+                            h.tvBadge.text = "● 未アップロード"
+                            h.tvBadge.setTextColor(accentColor)
+                            h.tvTitle.text = track.title
+                            h.tvSubtitle.text = track.artist
+                            MusicArtworkBinder.bind(
+                                h.ivThumb,
+                                h.tvThumbPlaceholder,
+                                track.thumbPath,
+                                track.artPath
+                            )
+                            h.compareRow.visibility = View.GONE
+                            h.tvReasons.visibility = View.GONE
+                        }
+                    }
+
+                    val (pillText, pillBg, pillFg) = when (item.action) {
+                        SyncAction.DRIVE_TO_PHONE -> Triple(
+                            if (item.kind == SyncItemKind.DRIVE_ONLY) "ダウンロード" else "クラウドを反映",
+                            0x2630D158,
+                            COLOR_SUCCESS
+                        )
+                        SyncAction.PHONE_TO_DRIVE -> Triple(
+                            if (item.kind == SyncItemKind.PHONE_ONLY) "Driveへ送信" else "この端末を反映",
+                            0x28FA2D48,
+                            accentColor
+                        )
+                        SyncAction.TRASH_DRIVE -> Triple("Driveから削除", 0x26FF453A, COLOR_DANGER)
+                        SyncAction.SKIP -> Triple("スキップ", COLOR_ELEVATED, COLOR_SECONDARY)
+                    }
+                    h.tvActionPill.text = pillText
+                    h.tvActionPill.setTextColor(pillFg)
+                    h.tvActionPill.background = GradientDrawable().apply {
+                        cornerRadius = 14f * dp
+                        setColor(pillBg)
+                    }
+                    h.itemView.alpha = if (item.action == SyncAction.SKIP) 0.55f else 1f
+                    h.itemView.setOnClickListener {
+                        item.cycleAction()
+                        val pos = h.bindingAdapterPosition
+                        if (pos != RecyclerView.NO_POSITION) notifyItemChanged(pos)
+                        onRowChanged()
+                    }
+                }
+            }
+        }
+
+        private fun formatMb(bytes: Long): String =
+            if (bytes > 0L) String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0)) else ""
+
+        class ArtColumn(
+            val container: LinearLayout,
             val ivArt: ImageView,
             val ivPlaceholder: View,
             val tvCaption: TextView
         )
 
-        class Holder(
+        class TagHolder(
             itemView: View,
+            val tvPill: TextView,
+            val tvSummary: TextView
+        ) : RecyclerView.ViewHolder(itemView)
+
+        class AudioHolder(
+            itemView: View,
+            val ivThumb: ImageView,
+            val tvThumbPlaceholder: View,
             val tvBadge: TextView,
             val tvTitle: TextView,
             val tvSubtitle: TextView,
-            val btnAction: TextView,
-            val compareRow: View,
-            val beforeArt: ArtPreviewBox,
-            val afterArt: ArtPreviewBox,
+            val tvActionPill: TextView,
+            val compareRow: LinearLayout,
+            val beforeArt: ArtColumn,
+            val afterArt: ArtColumn,
             val tvReasons: TextView
         ) : RecyclerView.ViewHolder(itemView)
     }

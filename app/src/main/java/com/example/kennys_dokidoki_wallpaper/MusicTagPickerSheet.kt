@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextUtils
@@ -11,6 +12,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -72,16 +75,34 @@ internal object MusicTagPickerSheet {
             }
         }
 
-        val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val dialog = Dialog(context)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.68f)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF0E0D12.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 22f * dp
+                setColor(0xFF1C1C1E.toInt())
+                setStroke((1 * dp).toInt(), 0x26FFFFFF)
+            }
+            clipToOutline = true
         }
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
+        root.addView(View(context).apply {
+            layoutParams = LinearLayout.LayoutParams((40 * dp).toInt(), (4 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = (10 * dp).toInt()
+                bottomMargin = (2 * dp).toInt()
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = 2f * dp
+                setColor(0x55FFFFFF)
+            }
+        })
 
         // トップバー
         val topBar = LinearLayout(context).apply {
@@ -219,6 +240,11 @@ internal object MusicTagPickerSheet {
 
         dialog.setContentView(root)
         dialog.show()
+        val dm = context.resources.displayMetrics
+        dialog.window?.setLayout(
+            (dm.widthPixels * 0.94f).toInt(),
+            (dm.heightPixels * 0.86f).toInt()
+        )
     }
 
     private class TagRowAdapter(

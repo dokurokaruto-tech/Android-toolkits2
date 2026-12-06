@@ -12,8 +12,18 @@ internal data class TrackTagChange(
     val oldTags: List<String>,
     val newTags: List<String>,
     val oldFavorite: Boolean,
-    val newFavorite: Boolean
-)
+    val newFavorite: Boolean,
+    val oldArtist: String = "",
+    val newArtist: String = "",
+    val oldAlbum: String = "",
+    val newAlbum: String = ""
+) {
+    val tagsChanged: Boolean
+        get() = oldTags.map { it.trim().lowercase(Locale.ROOT) }.toSet() !=
+            newTags.map { it.trim().lowercase(Locale.ROOT) }.toSet()
+    val artistChanged: Boolean get() = oldArtist != newArtist
+    val albumChanged: Boolean get() = oldAlbum != newAlbum
+}
 
 internal data class MusicTagSyncDiff(
     val remoteModifiedMs: Long,
@@ -64,17 +74,26 @@ internal data class MusicTagSyncDiff(
                 .append("\n")
         }
         if (trackTagChanges.isNotEmpty()) {
-            sb.append("\n• 楽曲タグ変更 (${trackTagChanges.size} 曲):\n")
+            sb.append("\n• 楽曲メタデータ / タグ変更 (${trackTagChanges.size} 曲):\n")
             val preview = trackTagChanges.take(15)
             for (ch in preview) {
-                val oldStr = if (ch.oldTags.isEmpty()) "なし" else ch.oldTags.joinToString(", ") { "#$it" }
-                val newStr = if (ch.newTags.isEmpty()) "なし" else ch.newTags.joinToString(", ") { "#$it" }
                 sb.append("  - ").append(ch.title).append("\n")
-                sb.append("    ").append(oldStr).append(" → ").append(newStr)
-                if (ch.oldFavorite != ch.newFavorite) {
-                    sb.append(if (ch.newFavorite) " (★お気に入り追加)" else " (★お気に入り解除)")
+                if (ch.artistChanged) {
+                    sb.append("    アーティスト: ").append(ch.oldArtist).append(" → ").append(ch.newArtist).append("\n")
                 }
-                sb.append("\n")
+                if (ch.albumChanged) {
+                    val oldAlb = ch.oldAlbum.ifEmpty { "(空)" }
+                    val newAlb = ch.newAlbum.ifEmpty { "(空)" }
+                    sb.append("    アルバム: ").append(oldAlb).append(" → ").append(newAlb).append("\n")
+                }
+                if (ch.tagsChanged) {
+                    val oldStr = if (ch.oldTags.isEmpty()) "なし" else ch.oldTags.joinToString(", ") { "#$it" }
+                    val newStr = if (ch.newTags.isEmpty()) "なし" else ch.newTags.joinToString(", ") { "#$it" }
+                    sb.append("    タグ: ").append(oldStr).append(" → ").append(newStr).append("\n")
+                }
+                if (ch.oldFavorite != ch.newFavorite) {
+                    sb.append(if (ch.newFavorite) "    ★お気に入り追加\n" else "    ★お気に入り解除\n")
+                }
             }
             if (trackTagChanges.size > preview.size) {
                 sb.append("  ...ほか ${trackTagChanges.size - preview.size} 曲\n")
@@ -92,10 +111,16 @@ internal data class MusicTagSyncDiff(
  */
 internal object MusicTagCloudSync {
 
+    private const val PREFS_NAME = "music_tag_cloud_sync_prefs"
+    private const val KEY_LAST_APPLIED_PC_MS = "last_applied_pc_tags_ms_v2"
+    private const val PC_SYNC_FILE = "music_tags_pc.json"
+
     private data class RemoteTrackTagEntry(
         val id: String,
         val driveFileId: String?,
         val title: String,
+        val artist: String,
+        val album: String,
         val tags: List<String>,
         val isFavorite: Boolean
     )
@@ -111,10 +136,29 @@ internal object MusicTagCloudSync {
             val session = GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken)
             val diaryMediaFolderId = session.folderIds[VaultMediaCategory.DIARY]
                 ?: return@withContext null to "Drive の user data フォルダを特定できませんでした。"
-            val remoteInfo = GoogleDriveClient.findMusicLibraryLatestDirect(
+
+            // PC (my hub) 専用の同期ファイル music_tags_pc.json を優先して参照する（スマホの自動バックアップで消えない）
+            val pcInfo = GoogleDriveClient.findMusicLibraryLatestDirect(
                 session.accessToken,
-                diaryMediaFolderId
-            ) ?: return@withContext null to "Drive に music_library_latest.json が見つかりません。"
+                diaryMediaFolderId,
+                fileName = PC_SYNC_FILE
+            )
+            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastAppliedMs = prefs.getLong(KEY_LAST_APPLIED_PC_MS, 0L)
+
+            val remoteInfo = if (pcInfo != null) {
+                if (pcInfo.modifiedTimeMs > 0L && pcInfo.modifiedTimeMs <= lastAppliedMs) {
+                    return@withContext null to null
+                }
+                pcInfo
+            } else {
+                GoogleDriveClient.findMusicLibraryLatestDirect(
+                    session.accessToken,
+                    diaryMediaFolderId,
+                    fileName = "music_library_latest.json"
+                ) ?: return@withContext null to null
+            }
+
             val jsonText = GoogleDriveClient.downloadFileTextDirect(session.accessToken, remoteInfo.fileId)
             val local = MusicLibraryStore.snapshot.value
             val diff = computeDiff(local, jsonText, remoteInfo.modifiedTimeMs)
@@ -129,6 +173,12 @@ internal object MusicTagCloudSync {
         MusicLibraryStore.ensureLoaded(app)
         val updated = applyDiff(MusicLibraryStore.snapshot.value, diff)
         MusicLibraryStore.applyTagSyncSnapshot(app, updated)
+        if (diff.remoteModifiedMs > 0L) {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_LAST_APPLIED_PC_MS, diff.remoteModifiedMs)
+                .apply()
+        }
         MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
         diff.trackTagChanges.size +
             diff.addedFavoriteLists.size +
@@ -173,9 +223,11 @@ internal object MusicTagCloudSync {
                 val id = o.optString("id").trim()
                 val fid = o.optString("driveFileId").takeIf { it.isNotEmpty() && it != "null" }
                 val title = o.optString("title").trim()
+                val artist = o.optString("artist").trim()
+                val album = o.optString("album").trim()
                 val tags = parseTagList(o.optJSONArray("tags"))
                 val isFav = o.optBoolean("isFavorite", false)
-                remoteEntries.add(RemoteTrackTagEntry(id, fid, title, tags, isFav))
+                remoteEntries.add(RemoteTrackTagEntry(id, fid, title, artist, album, tags, isFav))
             }
         }
 
@@ -196,7 +248,13 @@ internal object MusicTagCloudSync {
 
             val oldNorm = normalizeTagSet(t.tags)
             val newNorm = normalizeTagSet(matched.tags)
-            if (oldNorm != newNorm || t.isFavorite != matched.isFavorite) {
+            val nextArtist = if (matched.artist.isNotEmpty()) matched.artist else t.artist
+            val nextAlbum = if (matched.album.isNotEmpty()) matched.album else t.album
+            if (oldNorm != newNorm ||
+                t.isFavorite != matched.isFavorite ||
+                nextArtist != t.artist ||
+                nextAlbum != t.album
+            ) {
                 trackChanges.add(
                     TrackTagChange(
                         trackId = t.id,
@@ -204,7 +262,11 @@ internal object MusicTagCloudSync {
                         oldTags = t.tags,
                         newTags = matched.tags,
                         oldFavorite = t.isFavorite,
-                        newFavorite = matched.isFavorite
+                        newFavorite = matched.isFavorite,
+                        oldArtist = t.artist,
+                        newArtist = nextArtist,
+                        oldAlbum = t.album,
+                        newAlbum = nextAlbum
                     )
                 )
             }
@@ -248,7 +310,12 @@ internal object MusicTagCloudSync {
         val nextTracks = local.tracks.map { track ->
             val ch = changesById[track.id]
             if (ch != null) {
-                track.copy(tags = ch.newTags, isFavorite = ch.newFavorite)
+                track.copy(
+                    artist = ch.newArtist,
+                    album = ch.newAlbum,
+                    tags = ch.newTags,
+                    isFavorite = ch.newFavorite
+                )
             } else {
                 track
             }

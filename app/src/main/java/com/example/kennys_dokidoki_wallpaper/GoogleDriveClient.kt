@@ -744,11 +744,13 @@ object GoogleDriveClient {
     }
 
     /**
-     * My digital record/user data/music/music_library_latest.json の fileId と modifiedTime を取得する。
+     * My digital record/user data/music/ 内の指定JSONファイル（既定: music_library_latest.json）の
+     * fileId と modifiedTime を取得する。
      */
     suspend fun findMusicLibraryLatestDirect(
         accessToken: String,
-        diaryMediaFolderId: String
+        diaryMediaFolderId: String,
+        fileName: String = "music_library_latest.json"
     ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
         val diaryParentUrl = "https://www.googleapis.com/drive/v3/files/" +
             "${java.net.URLEncoder.encode(diaryMediaFolderId, "UTF-8")}?fields=parents"
@@ -779,8 +781,9 @@ object GoogleDriveClient {
             return@withContext null
         }
 
+        val escapedName = fileName.replace("'", "\\'")
         val qFile = java.net.URLEncoder.encode(
-            "'$musicFolderId' in parents and name = 'music_library_latest.json' and trashed = false",
+            "'$musicFolderId' in parents and name = '$escapedName' and trashed = false",
             "UTF-8"
         )
         val fields = java.net.URLEncoder.encode("files(id,modifiedTime)", "UTF-8")
