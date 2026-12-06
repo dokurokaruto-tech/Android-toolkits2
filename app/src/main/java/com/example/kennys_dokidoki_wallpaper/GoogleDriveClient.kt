@@ -30,6 +30,13 @@ data class RemoteDriveFileInfo(
     val modifiedTimeMs: Long
 )
 
+data class DriveFileMeta(
+    val id: String,
+    val name: String,
+    val md5Checksum: String,
+    val sizeBytes: Long
+)
+
 /**
  * Google Drive 公開リンクのフォルダ一覧取得とファイルダウンロードを担うドライバ層。
  */
@@ -383,6 +390,69 @@ object GoogleDriveClient {
                     if (name.isNotBlank() && id.isNotBlank()) {
                         result[name] = id
                     }
+                }
+            }
+            pageToken = json.optString("nextPageToken", "")
+            if (pageToken.isEmpty()) {
+                break
+            }
+        }
+        result
+    }
+
+    /** Google Drive API v3 で指定フォルダ内ファイルの id / name / md5Checksum / size を一括取得する */
+    suspend fun listFolderFileMetaDirect(
+        accessToken: String,
+        folderId: String
+    ): List<DriveFileMeta> = withContext(Dispatchers.IO) {
+        val result = ArrayList<DriveFileMeta>()
+        var pageToken = ""
+        val q = java.net.URLEncoder.encode("'$folderId' in parents and trashed = false", "UTF-8")
+        val fields = java.net.URLEncoder.encode("nextPageToken,files(id,name,md5Checksum,size)", "UTF-8")
+
+        while (true) {
+            val tokenParam = if (pageToken.isNotEmpty()) {
+                "&pageToken=${java.net.URLEncoder.encode(pageToken, "UTF-8")}"
+            } else {
+                ""
+            }
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&pageSize=1000&fields=$fields$tokenParam"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Accept", "application/json")
+            }
+            val text = try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    throw IOException("Drive API メタデータ取得エラー (HTTP $code): ${body.take(160)}")
+                }
+                body
+            } finally {
+                conn.disconnect()
+            }
+            val json = JSONObject(text)
+            val arr = json.optJSONArray("files")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val id = item.optString("id")
+                    val name = item.optString("name")
+                    if (id.isBlank() || name.isBlank()) {
+                        continue
+                    }
+                    result.add(
+                        DriveFileMeta(
+                            id = id,
+                            name = name,
+                            md5Checksum = item.optString("md5Checksum", "").lowercase(),
+                            sizeBytes = item.optString("size", "0").toLongOrNull() ?: 0L
+                        )
+                    )
                 }
             }
             pageToken = json.optString("nextPageToken", "")

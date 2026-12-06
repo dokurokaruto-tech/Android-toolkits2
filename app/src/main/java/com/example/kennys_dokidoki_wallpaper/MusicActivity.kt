@@ -625,13 +625,15 @@ class MusicActivity : AppCompatActivity() {
         popup.menu.add(0, 5, 0, "Wallpaper Designer")
         popup.menu.add(0, 6, 1, "Lock Screen Controls ($lockStatus)")
         popup.menu.add(0, 2, 2, "Sync Google Drive")
-        popup.menu.add(0, 3, 3, "Add Local Audio")
-        popup.menu.add(0, 4, 4, "Drive Sync Settings (GAS)")
+        popup.menu.add(0, 7, 3, "Check Drive Updates")
+        popup.menu.add(0, 3, 4, "Add Local Audio")
+        popup.menu.add(0, 4, 5, "Drive Sync Settings (GAS)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
                 6 -> MusicLockOverlayService.openAccessibilitySettings(this)
                 2 -> openDriveDialog(null)
+                7 -> MusicDriveDiffDialog.show(this)
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))
                 4 -> MusicTrackEditDialog.showDriveConfigDialog(this)
             }

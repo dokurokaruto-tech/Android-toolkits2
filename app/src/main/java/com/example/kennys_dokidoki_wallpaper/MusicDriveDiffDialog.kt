@@ -1,0 +1,417 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * スマホ内楽曲と Google Drive の差分（ジャケット・タグ・ファイルデータ）を
+ * Before/After 画像と変更明細で視覚的に確認し、安心した曲だけ反映できるボトムシート。
+ */
+internal object MusicDriveDiffDialog {
+
+    private const val COLOR_SHEET_BG = 0xFF1C1C1E.toInt()
+    private const val COLOR_CARD_BG = 0xFF25262B.toInt()
+    private const val COLOR_ART_BG = 0xFF2F3138.toInt()
+    private const val COLOR_SECONDARY = 0xFF9EA4B0.toInt()
+    private const val COLOR_SUCCESS = 0xFF66D9A3.toInt()
+    private const val COLOR_HAIRLINE = 0x1FFFFFFF
+
+    fun show(context: Context) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val dp = context.resources.displayMetrics.density
+        val accent = ContextCompat.getColor(context, R.color.music_accent)
+        val dialog = BottomSheetDialog(
+            context,
+            com.google.android.material.R.style.Theme_Material3_Dark_BottomSheetDialog
+        )
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(COLOR_SHEET_BG)
+                cornerRadii = floatArrayOf(24 * dp, 24 * dp, 24 * dp, 24 * dp, 0f, 0f, 0f, 0f)
+            }
+            setPadding(0, (12 * dp).toInt(), 0, (16 * dp).toInt())
+        }
+
+        // ヘッダー
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((20 * dp).toInt(), (4 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+        }
+        header.addView(TextView(context).apply {
+            text = "Drive Updates"
+            textSize = 21f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        header.addView(TextView(context).apply {
+            text = "Close"
+            textSize = 15.5f
+            setTextColor(accent)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
+            setOnClickListener { dialog.dismiss() }
+        })
+        root.addView(header)
+
+        val tvStatus = TextView(context).apply {
+            text = "Google Drive との差分を確認しています..."
+            textSize = 13.5f
+            setTextColor(COLOR_SECONDARY)
+            setPadding((20 * dp).toInt(), 0, (20 * dp).toInt(), (10 * dp).toInt())
+        }
+        root.addView(tvStatus)
+
+        val progressBar = ProgressBar(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = (24 * dp).toInt()
+                bottomMargin = (32 * dp).toInt()
+            }
+        }
+        root.addView(progressBar)
+
+        val maxListHeight = (context.resources.displayMetrics.heightPixels * 0.56f).toInt()
+        val recycler = object : RecyclerView(context) {
+            override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+                val capped = MeasureSpec.makeMeasureSpec(maxListHeight, MeasureSpec.AT_MOST)
+                super.onMeasure(widthSpec, capped)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            layoutManager = LinearLayoutManager(context)
+            visibility = View.GONE
+            setPadding((14 * dp).toInt(), (4 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
+            clipToPadding = false
+        }
+        root.addView(recycler)
+
+        val footer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (4 * dp).toInt())
+            visibility = View.GONE
+        }
+        val btnApply = TextView(context).apply {
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12 * dp
+                setColor(accent)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        footer.addView(btnApply)
+        root.addView(footer)
+
+        var currentCandidates: List<TrackDiffCandidate> = emptyList()
+        var applying = false
+
+        fun updateApplyButton() {
+            val count = currentCandidates.count { it.selected }
+            btnApply.text = if (applying) {
+                "反映中..."
+            } else {
+                "選択した ${count} 曲をスマホへ反映"
+            }
+            btnApply.isEnabled = !applying && count > 0
+            btnApply.alpha = if (btnApply.isEnabled) 1f else 0.45f
+        }
+
+        val adapter = DiffCandidateAdapter(accentColor = accent) {
+            updateApplyButton()
+        }
+        recycler.adapter = adapter
+
+        btnApply.setOnClickListener {
+            val chosen = currentCandidates.filter { it.selected }
+            if (chosen.isEmpty() || applying) {
+                return@setOnClickListener
+            }
+            applying = true
+            updateApplyButton()
+            scope.launch {
+                val applied = MusicDriveDiffSync.applySelected(context, chosen)
+                Toast.makeText(
+                    context,
+                    "${applied} 曲を Drive の最新データへ反映しました",
+                    Toast.LENGTH_SHORT
+                ).show()
+                dialog.dismiss()
+            }
+        }
+
+        dialog.setContentView(root)
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        dialog.behavior.skipCollapsed = true
+        dialog.setOnDismissListener {
+            scope.cancel()
+            MusicDriveDiffSync.clearStage(context)
+        }
+        dialog.show()
+
+        scope.launch {
+            val result = MusicDriveDiffSync.scanDiffs(context) { msg ->
+                scope.launch { tvStatus.text = msg }
+            }
+            progressBar.visibility = View.GONE
+
+            if (!result.errorMessage.isNullOrBlank()) {
+                tvStatus.setTextColor(0xFFFF9AA8.toInt())
+                tvStatus.text = result.errorMessage
+                return@launch
+            }
+            if (result.candidates.isEmpty()) {
+                tvStatus.setTextColor(COLOR_SUCCESS)
+                tvStatus.text = "全 ${result.checkedTrackCount} 曲を確認済み: Google Drive と完全に一致しています ✓"
+                return@launch
+            }
+
+            currentCandidates = result.candidates
+            tvStatus.setTextColor(COLOR_SECONDARY)
+            tvStatus.text = "${result.candidates.size} 曲で Drive との差分が見つかりました。\n" +
+                "変更前後を確認して反映できます（タグ・お気に入り・ループ設定はそのまま維持されます）。"
+            adapter.submit(result.candidates)
+            recycler.visibility = View.VISIBLE
+            footer.visibility = View.VISIBLE
+            updateApplyButton()
+        }
+    }
+
+    private class DiffCandidateAdapter(
+        private val accentColor: Int,
+        private val onSelectionChanged: () -> Unit
+    ) : RecyclerView.Adapter<DiffCandidateAdapter.Holder>() {
+
+        private val items = mutableListOf<TrackDiffCandidate>()
+
+        fun submit(list: List<TrackDiffCandidate>) {
+            items.clear()
+            items.addAll(list)
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+            val ctx = parent.context
+            val dp = ctx.resources.displayMetrics.density
+
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = 14 * dp
+                    setColor(COLOR_CARD_BG)
+                    setStroke((0.8f * dp).toInt().coerceAtLeast(1), COLOR_HAIRLINE)
+                }
+                setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt())
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (10 * dp).toInt()
+                }
+            }
+
+            // 上段: チェックボックス + 曲名・アーティスト
+            val topRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val checkBox = CheckBox(ctx)
+            val titleCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = (4 * dp).toInt()
+                }
+            }
+            val tvTitle = TextView(ctx).apply {
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val tvArtist = TextView(ctx).apply {
+                textSize = 12.5f
+                setTextColor(COLOR_SECONDARY)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            titleCol.addView(tvTitle)
+            titleCol.addView(tvArtist)
+            topRow.addView(checkBox)
+            topRow.addView(titleCol)
+            card.addView(topRow)
+
+            // 中段: Before → After ジャケット比較
+            val compareRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt())
+            }
+            val beforeBox = buildArtPreviewBox(ctx, dp)
+            val tvArrow = TextView(ctx).apply {
+                text = "→"
+                textSize = 20f
+                setTextColor(accentColor)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), (16 * dp).toInt())
+            }
+            val afterBox = buildArtPreviewBox(ctx, dp)
+            compareRow.addView(beforeBox.container)
+            compareRow.addView(tvArrow)
+            compareRow.addView(afterBox.container)
+            card.addView(compareRow)
+
+            // 下段: 変更点の箇条書き
+            val tvReasons = TextView(ctx).apply {
+                textSize = 12.5f
+                setTextColor(0xFFD5DAE5.toInt())
+                setLineSpacing(2 * dp, 1f)
+                setPadding((6 * dp).toInt(), (2 * dp).toInt(), (6 * dp).toInt(), 0)
+            }
+            card.addView(tvReasons)
+
+            return Holder(
+                itemView = card,
+                checkBox = checkBox,
+                tvTitle = tvTitle,
+                tvArtist = tvArtist,
+                beforeArt = beforeBox,
+                afterArt = afterBox,
+                tvReasons = tvReasons
+            )
+        }
+
+        override fun onBindViewHolder(holder: Holder, position: Int) {
+            val item = items[position]
+            holder.tvTitle.text = item.track.title
+            holder.tvArtist.text = item.track.artist
+
+            holder.checkBox.setOnCheckedChangeListener(null)
+            holder.checkBox.isChecked = item.selected
+            holder.checkBox.setOnCheckedChangeListener { _, checked ->
+                item.selected = checked
+                onSelectionChanged()
+            }
+            holder.itemView.setOnClickListener {
+                holder.checkBox.isChecked = !holder.checkBox.isChecked
+            }
+
+            MusicArtworkBinder.bind(
+                holder.beforeArt.ivArt,
+                holder.beforeArt.ivPlaceholder,
+                item.track.thumbPath,
+                item.track.artPath
+            )
+            val beforeRes = if (item.localArtWidth > 0) "${item.localArtWidth}×${item.localArtHeight}" else "なし"
+            holder.beforeArt.tvCaption.text = "現在: $beforeRes"
+            holder.beforeArt.tvCaption.setTextColor(COLOR_SECONDARY)
+
+            MusicArtworkBinder.bind(
+                holder.afterArt.ivArt,
+                holder.afterArt.ivPlaceholder,
+                item.stagedThumbFile?.absolutePath,
+                item.stagedArtFile?.absolutePath
+            )
+            val afterRes = if (item.remoteArtWidth > 0) "${item.remoteArtWidth}×${item.remoteArtHeight}" else "なし"
+            holder.afterArt.tvCaption.text = "Drive: $afterRes"
+            holder.afterArt.tvCaption.setTextColor(if (item.coverChanged) COLOR_SUCCESS else COLOR_SECONDARY)
+
+            holder.tvReasons.text = item.changeReasons.joinToString("\n") { "• $it" }
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        private fun buildArtPreviewBox(ctx: Context, dp: Float): ArtPreviewBox {
+            val container = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            val frame = FrameLayout(ctx).apply {
+                val s = (74 * dp).toInt()
+                layoutParams = LinearLayout.LayoutParams(s, s)
+                background = GradientDrawable().apply {
+                    cornerRadius = 10 * dp
+                    setColor(COLOR_ART_BG)
+                    setStroke((0.8f * dp).toInt().coerceAtLeast(1), COLOR_HAIRLINE)
+                }
+                clipToOutline = true
+            }
+            val ivPlaceholder = ImageView(ctx).apply {
+                val s = (26 * dp).toInt()
+                layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
+                setImageResource(R.drawable.ic_home_music)
+                setColorFilter(COLOR_SECONDARY)
+            }
+            val ivArt = ImageView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
+            frame.addView(ivPlaceholder)
+            frame.addView(ivArt)
+
+            val tvCaption = TextView(ctx).apply {
+                textSize = 11.5f
+                setPadding(0, (4 * dp).toInt(), 0, 0)
+            }
+            container.addView(frame)
+            container.addView(tvCaption)
+            return ArtPreviewBox(container, ivArt, ivPlaceholder, tvCaption)
+        }
+
+        class ArtPreviewBox(
+            val container: View,
+            val ivArt: ImageView,
+            val ivPlaceholder: View,
+            val tvCaption: TextView
+        )
+
+        class Holder(
+            itemView: View,
+            val checkBox: CheckBox,
+            val tvTitle: TextView,
+            val tvArtist: TextView,
+            val beforeArt: ArtPreviewBox,
+            val afterArt: ArtPreviewBox,
+            val tvReasons: TextView
+        ) : RecyclerView.ViewHolder(itemView)
+    }
+}
