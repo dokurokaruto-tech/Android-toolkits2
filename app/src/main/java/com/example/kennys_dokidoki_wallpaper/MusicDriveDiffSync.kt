@@ -70,6 +70,10 @@ internal object MusicDriveDiffSync {
 
     private const val DIR_STAGE = "music_diff_stage"
     private const val HASH_PARALLELISM = 6
+    private const val PREVIEW_PARALLELISM = 6
+    private const val DRIVE_UPLOAD_PARALLELISM = 4
+    private const val DRIVE_META_PARALLELISM = 8
+    private const val MAX_AUTO_PREVIEW_DOWNLOADS = 30
     private const val PROGRESS_STEP = 25
     private val INVALID_FILENAME_CHARS = Regex("""[\\/:*?"<>|]""")
 
@@ -253,110 +257,86 @@ internal object MusicDriveDiffSync {
 
         val stageDir = stageDir(app)
         stageDir.mkdirs()
-        val candidates = ArrayList<TrackDiffCandidate>(changedItems.size)
 
-        changedItems.forEachIndexed { idx, (track, remote, contentDiff) ->
+        val nameOnlyItems = changedItems.filter { !it.third }
+        val contentItems = changedItems.filter { it.third }
+        val candidates = Collections.synchronizedList(ArrayList<TrackDiffCandidate>(changedItems.size))
+
+        // ファイル名のみ差分は MediaMetadataRetriever もダウンロードも不要で即構築する
+        for ((track, remote, _) in nameOnlyItems) {
             val expectedName = expectedDriveFileName(track)
-            val nameDiff = !remote.name.equals(expectedName, ignoreCase = false)
+            val (artW, artH) = imageDimensions(track.artPath)
             val localFile = File(track.localPath)
-            val localPic = readEmbeddedPictureInfo(localFile)
-            val localArtW = if (localPic.width > 0) localPic.width else imageDimensions(track.artPath).first
-            val localArtH = if (localPic.height > 0) localPic.height else imageDimensions(track.artPath).second
-
-            if (!contentDiff) {
-                // ファイル名のみ異なる場合はダウンロード不要で即候補化
-                val reasons = listOf("Drive ファイル名: ${remote.name} → $expectedName")
-                val fallbackMeta = ExtractedTrackMeta(
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    durationMs = track.durationMs,
-                    artPath = track.artPath,
-                    thumbPath = track.thumbPath
-                )
-                candidates.add(
-                    TrackDiffCandidate(
-                        track = track,
-                        remoteMeta = remote,
-                        stagedAudioFile = null,
-                        stagedArtFile = track.artPath?.let { File(it) },
-                        stagedThumbFile = track.thumbPath?.let { File(it) },
-                        remoteExtracted = fallbackMeta,
-                        localArtWidth = localArtW,
-                        localArtHeight = localArtH,
-                        remoteArtWidth = localArtW,
-                        remoteArtHeight = localArtH,
-                        localFileSizeBytes = localFile.length(),
-                        remoteFileSizeBytes = remote.sizeBytes,
-                        coverChanged = false,
-                        contentChanged = false,
-                        nameChanged = true,
-                        expectedDriveName = expectedName,
-                        changeReasons = reasons
-                    )
-                )
-                return@forEachIndexed
-            }
-
-            onProgress("差分プレビューを作成中 (${idx + 1}/${changedItems.size}): ${track.title}")
-            val ext = MusicDrivePolicy.extensionOf(remote.name).ifEmpty { "ogg" }
-            val stagedAudio = File(stageDir, "${track.id}.$ext")
-            val stagedArt = File(stageDir, "${track.id}_art.jpg")
-            val stagedThumb = File(stageDir, "${track.id}_thumb.jpg")
-
-            val downloaded = runCatching {
-                GoogleDriveClient.downloadFileDirect(accessToken, remote.id, stagedAudio)
-                true
-            }.getOrDefault(false)
-            if (!downloaded || !stagedAudio.isFile) {
-                return@forEachIndexed
-            }
-
-            val remoteExtracted = MusicMetadataReader.extract(
-                audioFile = stagedAudio,
-                artDestFile = stagedArt,
-                thumbDestFile = stagedThumb,
-                fallbackTitle = track.title,
-                fallbackArtist = track.artist,
-                fallbackAlbum = track.album
+            val fallbackMeta = ExtractedTrackMeta(
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                artPath = track.artPath,
+                thumbPath = track.thumbPath
             )
-
-            val remotePic = readEmbeddedPictureInfo(stagedAudio)
-            val remoteArtW = remotePic.width
-            val remoteArtH = remotePic.height
-            val coverChanged = localPic.md5 != remotePic.md5 ||
-                localArtW != remoteArtW ||
-                localArtH != remoteArtH
-
-            val reasons = buildChangeReasons(
-                localTrack = track,
-                remoteMeta = remoteExtracted,
-                localArtW = localArtW,
-                localArtH = localArtH,
-                remoteArtW = remoteArtW,
-                remoteArtH = remoteArtH,
-                coverChanged = coverChanged,
-                localBytes = localFile.length(),
-                remoteBytes = stagedAudio.length()
-            ).toMutableList()
-            if (nameDiff) {
-                reasons.add(0, "Drive ファイル名: ${remote.name} → $expectedName")
-            }
             candidates.add(
                 TrackDiffCandidate(
                     track = track,
                     remoteMeta = remote,
-                    stagedAudioFile = stagedAudio,
-                    stagedArtFile = remoteExtracted.artPath?.let { File(it) },
-                    stagedThumbFile = remoteExtracted.thumbPath?.let { File(it) },
-                    remoteExtracted = remoteExtracted,
-                    localArtWidth = localArtW,
-                    localArtHeight = localArtH,
-                    remoteArtWidth = remoteArtW,
-                    remoteArtHeight = remoteArtH,
+                    stagedAudioFile = null,
+                    stagedArtFile = track.artPath?.let { File(it) },
+                    stagedThumbFile = track.thumbPath?.let { File(it) },
+                    remoteExtracted = fallbackMeta,
+                    localArtWidth = artW,
+                    localArtHeight = artH,
+                    remoteArtWidth = artW,
+                    remoteArtHeight = artH,
                     localFileSizeBytes = localFile.length(),
-                    remoteFileSizeBytes = stagedAudio.length(),
-                    coverChanged = coverChanged,
+                    remoteFileSizeBytes = remote.sizeBytes,
+                    coverChanged = false,
+                    contentChanged = false,
+                    nameChanged = true,
+                    expectedDriveName = expectedName,
+                    changeReasons = listOf("Drive ファイル名: ${remote.name} → $expectedName")
+                )
+            )
+        }
+
+        // 内容差分あり: 先頭 MAX_AUTO_PREVIEW_DOWNLOADS 曲を並列ダウンロードして視覚プレビュー生成、
+        // 超過分は即座にサイズ/ファイル名差分カードとして追加し、待ち時間を抑える
+        val previewTargets = contentItems.take(MAX_AUTO_PREVIEW_DOWNLOADS)
+        val deferredTargets = contentItems.drop(MAX_AUTO_PREVIEW_DOWNLOADS)
+
+        for ((track, remote, _) in deferredTargets) {
+            val expectedName = expectedDriveFileName(track)
+            val nameDiff = !remote.name.equals(expectedName, ignoreCase = false)
+            val localFile = File(track.localPath)
+            val (artW, artH) = imageDimensions(track.artPath)
+            val reasons = ArrayList<String>(2).apply {
+                if (nameDiff) {
+                    add("Drive ファイル名: ${remote.name} → $expectedName")
+                }
+                add("ファイルデータ差分 (${formatMb(localFile.length())} → ${formatMb(remote.sizeBytes)})")
+            }
+            val fallbackMeta = ExtractedTrackMeta(
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                artPath = track.artPath,
+                thumbPath = track.thumbPath
+            )
+            candidates.add(
+                TrackDiffCandidate(
+                    track = track,
+                    remoteMeta = remote,
+                    stagedAudioFile = null,
+                    stagedArtFile = null,
+                    stagedThumbFile = null,
+                    remoteExtracted = fallbackMeta,
+                    localArtWidth = artW,
+                    localArtHeight = artH,
+                    remoteArtWidth = 0,
+                    remoteArtHeight = 0,
+                    localFileSizeBytes = localFile.length(),
+                    remoteFileSizeBytes = remote.sizeBytes,
+                    coverChanged = false,
                     contentChanged = true,
                     nameChanged = nameDiff,
                     expectedDriveName = expectedName,
@@ -365,9 +345,99 @@ internal object MusicDriveDiffSync {
             )
         }
 
+        if (previewTargets.isNotEmpty()) {
+            val previewSem = Semaphore(PREVIEW_PARALLELISM)
+            val previewDone = AtomicInteger(0)
+            val previewTotal = previewTargets.size
+            onProgress("差分プレビューを並列生成中 (0/$previewTotal)...")
+
+            coroutineScope {
+                previewTargets.map { (track, remote, _) ->
+                    async(Dispatchers.IO) {
+                        previewSem.withPermit {
+                            val expectedName = expectedDriveFileName(track)
+                            val nameDiff = !remote.name.equals(expectedName, ignoreCase = false)
+                            val ext = MusicDrivePolicy.extensionOf(remote.name).ifEmpty { "ogg" }
+                            val stagedAudio = File(stageDir, "${track.id}.$ext")
+                            val stagedArt = File(stageDir, "${track.id}_art.jpg")
+                            val stagedThumb = File(stageDir, "${track.id}_thumb.jpg")
+
+                            val downloaded = runCatching {
+                                GoogleDriveClient.downloadFileDirect(accessToken, remote.id, stagedAudio)
+                                true
+                            }.getOrDefault(false)
+                            if (downloaded && stagedAudio.isFile) {
+                                val remoteExtracted = MusicMetadataReader.extract(
+                                    audioFile = stagedAudio,
+                                    artDestFile = stagedArt,
+                                    thumbDestFile = stagedThumb,
+                                    fallbackTitle = track.title,
+                                    fallbackArtist = track.artist,
+                                    fallbackAlbum = track.album
+                                )
+                                val localFile = File(track.localPath)
+                                val localPic = readEmbeddedPictureInfo(localFile)
+                                val remotePic = readEmbeddedPictureInfo(stagedAudio)
+                                val localArtW = if (localPic.width > 0) localPic.width else imageDimensions(track.artPath).first
+                                val localArtH = if (localPic.height > 0) localPic.height else imageDimensions(track.artPath).second
+                                val remoteArtW = remotePic.width
+                                val remoteArtH = remotePic.height
+                                val coverChanged = localPic.md5 != remotePic.md5 ||
+                                    localArtW != remoteArtW ||
+                                    localArtH != remoteArtH
+
+                                val reasons = buildChangeReasons(
+                                    localTrack = track,
+                                    remoteMeta = remoteExtracted,
+                                    localArtW = localArtW,
+                                    localArtH = localArtH,
+                                    remoteArtW = remoteArtW,
+                                    remoteArtH = remoteArtH,
+                                    coverChanged = coverChanged,
+                                    localBytes = localFile.length(),
+                                    remoteBytes = stagedAudio.length()
+                                ).toMutableList()
+                                if (nameDiff) {
+                                    reasons.add(0, "Drive ファイル名: ${remote.name} → $expectedName")
+                                }
+                                candidates.add(
+                                    TrackDiffCandidate(
+                                        track = track,
+                                        remoteMeta = remote,
+                                        stagedAudioFile = stagedAudio,
+                                        stagedArtFile = remoteExtracted.artPath?.let { File(it) },
+                                        stagedThumbFile = remoteExtracted.thumbPath?.let { File(it) },
+                                        remoteExtracted = remoteExtracted,
+                                        localArtWidth = localArtW,
+                                        localArtHeight = localArtH,
+                                        remoteArtWidth = remoteArtW,
+                                        remoteArtHeight = remoteArtH,
+                                        localFileSizeBytes = localFile.length(),
+                                        remoteFileSizeBytes = stagedAudio.length(),
+                                        coverChanged = coverChanged,
+                                        contentChanged = true,
+                                        nameChanged = nameDiff,
+                                        expectedDriveName = expectedName,
+                                        changeReasons = reasons
+                                    )
+                                )
+                            }
+                            val done = previewDone.incrementAndGet()
+                            onProgress("差分プレビューを並列生成中 ($done/$previewTotal)...")
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        val sortedCandidates = candidates.sortedWith(
+            compareByDescending<TrackDiffCandidate> { it.contentChanged }
+                .thenBy { it.track.title.lowercase(Locale.ROOT) }
+        )
+
         DiffScanResult(
             checkedTrackCount = checkedCount,
-            candidates = candidates,
+            candidates = sortedCandidates,
             phoneOnlyTracks = phoneOnlyTracks,
             driveOnlyFiles = driveOnlyFiles,
             targetDriveFolderId = primaryFolderId
@@ -380,10 +450,40 @@ internal object MusicDriveDiffSync {
         selected: List<TrackDiffCandidate>
     ): Int = withContext(Dispatchers.IO) {
         val app = context.applicationContext
-        var applied = 0
+        val contentItems = selected.filter { it.contentChanged }
+        val needDownload = contentItems.filter { it.stagedAudioFile == null || !it.stagedAudioFile.isFile }
+        val downloadedMap = Collections.synchronizedMap(HashMap<String, File>())
+        if (needDownload.isNotEmpty()) {
+            val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
+            val accessToken = runCatching {
+                GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+            }.getOrNull()
+            if (!accessToken.isNullOrBlank()) {
+                val stageDir = stageDir(app).apply { mkdirs() }
+                val dlSem = Semaphore(PREVIEW_PARALLELISM)
+                coroutineScope {
+                    needDownload.map { item ->
+                        async(Dispatchers.IO) {
+                            dlSem.withPermit {
+                                val ext = MusicDrivePolicy.extensionOf(item.remoteMeta.name).ifEmpty { "ogg" }
+                                val target = File(stageDir, "${item.track.id}.$ext")
+                                val ok = runCatching {
+                                    GoogleDriveClient.downloadFileDirect(accessToken, item.remoteMeta.id, target)
+                                    true
+                                }.getOrDefault(false)
+                                if (ok && target.isFile) {
+                                    downloadedMap[item.track.id] = target
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
 
-        for (item in selected) {
-            val stagedFile = item.stagedAudioFile
+        var applied = 0
+        for (item in contentItems) {
+            val stagedFile = item.stagedAudioFile?.takeIf { it.isFile } ?: downloadedMap[item.track.id]
             if (stagedFile == null || !stagedFile.isFile) {
                 continue
             }
@@ -440,47 +540,61 @@ internal object MusicDriveDiffSync {
         applied
     }
 
-    /** ユーザーが選択した差分候補について、スマホ側のデータ・曲名で Google Drive を上書き/リネームする */
+    /** ユーザーが選択した差分候補について、スマホ側のデータ・曲名で Google Drive を並列上書き/リネームする */
     suspend fun uploadSelectedToDrive(
         context: Context,
         selected: List<TrackDiffCandidate>,
         onProgress: (String) -> Unit
     ): Pair<Int, Int> = withContext(Dispatchers.IO) {
-        val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(context)
-        val accessToken = if (selected.any { !it.contentChanged && it.nameChanged }) {
-            runCatching {
-                GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
-            }.getOrNull()
-        } else {
-            null
+        val app = context.applicationContext
+        val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (gasUrl.isBlank() || gasToken.isBlank()) {
+            return@withContext 0 to selected.size
         }
-        var uploaded = 0
-        var failed = 0
-        selected.forEachIndexed { idx, item ->
-            val ok = if (!item.contentChanged && item.nameChanged && !accessToken.isNullOrBlank()) {
-                onProgress("Drive をリネーム中 (${idx + 1}/${selected.size}): ${item.expectedDriveName}")
-                runCatching {
-                    GoogleDriveClient.renameFileDirect(accessToken, item.remoteMeta.id, item.expectedDriveName)
-                    true
-                }.getOrDefault(false)
-            } else {
-                onProgress("Drive を上書き中 (${idx + 1}/${selected.size}): ${item.track.title}")
-                runCatching {
-                    MusicTrackEditor.overwriteOnDrive(context, item.track)
-                    true
-                }.getOrDefault(false)
-            }
-            if (ok) {
-                uploaded++
-            } else {
-                failed++
-            }
+        onProgress("Google Drive 認証中...")
+        val accessToken = runCatching {
+            GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+        }.getOrElse {
+            return@withContext 0 to selected.size
         }
-        clearStage(context)
-        uploaded to failed
+
+        val uploaded = AtomicInteger(0)
+        val failed = AtomicInteger(0)
+        val done = AtomicInteger(0)
+        val total = selected.size
+        val uploadSem = Semaphore(DRIVE_UPLOAD_PARALLELISM)
+        val metaSem = Semaphore(DRIVE_META_PARALLELISM)
+
+        coroutineScope {
+            selected.map { item ->
+                async(Dispatchers.IO) {
+                    val ok = if (!item.contentChanged && item.nameChanged) {
+                        metaSem.withPermit {
+                            runCatching {
+                                GoogleDriveClient.renameFileDirect(
+                                    accessToken,
+                                    item.remoteMeta.id,
+                                    item.expectedDriveName
+                                )
+                                true
+                            }.getOrDefault(false)
+                        }
+                    } else {
+                        uploadSem.withPermit {
+                            overwriteTrackDirect(accessToken, item)
+                        }
+                    }
+                    if (ok) uploaded.incrementAndGet() else failed.incrementAndGet()
+                    val count = done.incrementAndGet()
+                    onProgress("Drive を並列更新中 ($count/$total)...")
+                }
+            }.awaitAll()
+        }
+        clearStage(app)
+        uploaded.get() to failed.get()
     }
 
-    /** スマホ側の全データ（内容・曲名ファイル名・スマホのみ曲・Drive余剰削除）で Google Drive を完全同期する */
+    /** スマホ側の全データ（内容・曲名ファイル名・スマホのみ曲・Drive余剰削除）で Google Drive を並列完全同期する */
     suspend fun mirrorPhoneToDrive(
         context: Context,
         scan: DiffScanResult,
@@ -499,80 +613,157 @@ internal object MusicDriveDiffSync {
             return@withContext MirrorDriveResult(failed = 1)
         }
 
-        var overwritten = 0
-        var renamed = 0
-        var uploaded = 0
-        var trashed = 0
-        var failed = 0
+        val overwritten = AtomicInteger(0)
+        val renamed = AtomicInteger(0)
+        val uploaded = AtomicInteger(0)
+        val trashed = AtomicInteger(0)
+        val failed = AtomicInteger(0)
 
-        // 1. 内容差分ありは上書き、ファイル名のみ差分は高速リネーム
-        scan.candidates.forEachIndexed { idx, item ->
-            if (item.contentChanged) {
-                onProgress("上書き中 (${idx + 1}/${scan.candidates.size}): ${item.expectedDriveName}")
-                val ok = runCatching {
-                    MusicTrackEditor.overwriteOnDrive(app, item.track)
-                    true
-                }.getOrDefault(false)
-                if (ok) overwritten++ else failed++
-            } else if (item.nameChanged) {
-                onProgress("リネーム中 (${idx + 1}/${scan.candidates.size}): ${item.expectedDriveName}")
-                val ok = runCatching {
-                    GoogleDriveClient.renameFileDirect(accessToken, item.remoteMeta.id, item.expectedDriveName)
-                    true
-                }.getOrDefault(false)
-                if (ok) renamed++ else failed++
+        val contentTargets = scan.candidates.filter { it.contentChanged }
+        val renameTargets = scan.candidates.filter { !it.contentChanged && it.nameChanged }
+        val uploadTargets = if (!scan.targetDriveFolderId.isNullOrBlank()) scan.phoneOnlyTracks else emptyList()
+        val trashTargets = if (extraPolicy == DriveExtraPolicy.TRASH_EXTRAS) scan.driveOnlyFiles else emptyList()
+
+        val uploadSem = Semaphore(DRIVE_UPLOAD_PARALLELISM)
+        val metaSem = Semaphore(DRIVE_META_PARALLELISM)
+
+        // 1. 高速なメタデータ処理（リネーム + ゴミ箱移動）を並列実行
+        if (renameTargets.isNotEmpty()) {
+            val done = AtomicInteger(0)
+            val total = renameTargets.size
+            onProgress("Drive ファイル名を並列リネーム中 (0/$total)...")
+            coroutineScope {
+                renameTargets.map { item ->
+                    async(Dispatchers.IO) {
+                        metaSem.withPermit {
+                            val ok = runCatching {
+                                GoogleDriveClient.renameFileDirect(
+                                    accessToken,
+                                    item.remoteMeta.id,
+                                    item.expectedDriveName
+                                )
+                                true
+                            }.getOrDefault(false)
+                            if (ok) renamed.incrementAndGet() else failed.incrementAndGet()
+                            val n = done.incrementAndGet()
+                            if (n % 5 == 0 || n == total) {
+                                onProgress("Drive ファイル名を並列リネーム中 ($n/$total)...")
+                            }
+                        }
+                    }
+                }.awaitAll()
             }
         }
 
-        // 2. スマホのみの曲を Drive へ新規アップロード（曲名のみのファイル名）
+        if (trashTargets.isNotEmpty()) {
+            val done = AtomicInteger(0)
+            val total = trashTargets.size
+            onProgress("Drive 余剰ファイルを並列でゴミ箱へ移動中 (0/$total)...")
+            coroutineScope {
+                trashTargets.map { remote ->
+                    async(Dispatchers.IO) {
+                        metaSem.withPermit {
+                            val ok = runCatching {
+                                GoogleDriveClient.trashFileDirect(accessToken, remote.id)
+                                true
+                            }.getOrDefault(false)
+                            if (ok) trashed.incrementAndGet() else failed.incrementAndGet()
+                            val n = done.incrementAndGet()
+                            if (n % 5 == 0 || n == total) {
+                                onProgress("Drive 余剰ファイルを並列でゴミ箱へ移動中 ($n/$total)...")
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        // 2. 内容差分のある曲を直接バイナリで並列上書き
+        if (contentTargets.isNotEmpty()) {
+            val done = AtomicInteger(0)
+            val total = contentTargets.size
+            onProgress("内容差分を並列上書き中 (0/$total)...")
+            coroutineScope {
+                contentTargets.map { item ->
+                    async(Dispatchers.IO) {
+                        uploadSem.withPermit {
+                            val ok = overwriteTrackDirect(accessToken, item)
+                            if (ok) overwritten.incrementAndGet() else failed.incrementAndGet()
+                            val n = done.incrementAndGet()
+                            onProgress("内容差分を並列上書き中 ($n/$total)...")
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        // 3. スマホのみの曲を直接バイナリで並列アップロード
         val folderId = scan.targetDriveFolderId
-        if (!folderId.isNullOrBlank()) {
-            scan.phoneOnlyTracks.forEachIndexed { idx, track ->
-                val localFile = File(track.localPath)
-                if (!localFile.isFile) {
-                    return@forEachIndexed
-                }
-                val fileName = expectedDriveFileName(track)
-                onProgress("アップロード中 (${idx + 1}/${scan.phoneOnlyTracks.size}): $fileName")
-                val ext = MusicDrivePolicy.extensionOf(localFile.name).ifEmpty { "ogg" }
-                val newId = runCatching {
-                    GoogleDriveClient.uploadFileDirect(
-                        accessToken = accessToken,
-                        folderId = folderId,
-                        fileName = fileName,
-                        mimeType = mimeTypeForExt(ext),
-                        bytes = localFile.readBytes()
-                    )
-                }.getOrNull()
-                if (!newId.isNullOrBlank()) {
-                    MusicLibraryStore.updateTrackDriveId(app, track.id, newId)
-                    uploaded++
-                } else {
-                    failed++
-                }
-            }
-        }
-
-        // 3. Drive のみの余分なファイルをゴミ箱へ移動（復元可能）
-        if (extraPolicy == DriveExtraPolicy.TRASH_EXTRAS) {
-            scan.driveOnlyFiles.forEachIndexed { idx, remote ->
-                onProgress("Drive 余剰ファイルをゴミ箱へ移動中 (${idx + 1}/${scan.driveOnlyFiles.size}): ${remote.name}")
-                val ok = runCatching {
-                    GoogleDriveClient.trashFileDirect(accessToken, remote.id)
-                    true
-                }.getOrDefault(false)
-                if (ok) trashed++ else failed++
+        if (!folderId.isNullOrBlank() && uploadTargets.isNotEmpty()) {
+            val done = AtomicInteger(0)
+            val total = uploadTargets.size
+            onProgress("スマホのみの曲を並列アップロード中 (0/$total)...")
+            coroutineScope {
+                uploadTargets.map { track ->
+                    async(Dispatchers.IO) {
+                        uploadSem.withPermit {
+                            val localFile = File(track.localPath)
+                            if (localFile.isFile) {
+                                val fileName = expectedDriveFileName(track)
+                                val ext = MusicDrivePolicy.extensionOf(localFile.name).ifEmpty { "ogg" }
+                                val newId = runCatching {
+                                    GoogleDriveClient.uploadFileDirect(
+                                        accessToken = accessToken,
+                                        folderId = folderId,
+                                        fileName = fileName,
+                                        mimeType = mimeTypeForExt(ext),
+                                        bytes = localFile.readBytes()
+                                    )
+                                }.getOrNull()
+                                if (!newId.isNullOrBlank()) {
+                                    MusicLibraryStore.updateTrackDriveId(app, track.id, newId)
+                                    uploaded.incrementAndGet()
+                                } else {
+                                    failed.incrementAndGet()
+                                }
+                            }
+                            val n = done.incrementAndGet()
+                            onProgress("スマホのみの曲を並列アップロード中 ($n/$total)...")
+                        }
+                    }
+                }.awaitAll()
             }
         }
 
         clearStage(app)
         MirrorDriveResult(
-            overwritten = overwritten,
-            renamed = renamed,
-            uploaded = uploaded,
-            trashed = trashed,
-            failed = failed
+            overwritten = overwritten.get(),
+            renamed = renamed.get(),
+            uploaded = uploaded.get(),
+            trashed = trashed.get(),
+            failed = failed.get()
         )
+    }
+
+    private suspend fun overwriteTrackDirect(
+        accessToken: String,
+        item: TrackDiffCandidate
+    ): Boolean {
+        val localFile = File(item.track.localPath)
+        if (!localFile.isFile) {
+            return false
+        }
+        val ext = MusicDrivePolicy.extensionOf(localFile.name).ifEmpty { "ogg" }
+        return runCatching {
+            GoogleDriveClient.overwriteFileDirect(
+                accessToken = accessToken,
+                fileId = item.remoteMeta.id,
+                fileName = item.expectedDriveName,
+                mimeType = mimeTypeForExt(ext),
+                bytes = localFile.readBytes()
+            )
+            true
+        }.getOrDefault(false)
     }
 
     private fun mimeTypeForExt(ext: String): String = when (ext.lowercase(Locale.ROOT)) {

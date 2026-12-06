@@ -516,6 +516,59 @@ object GoogleDriveClient {
         }
     }
 
+    /** Google Drive API v3 で既存ファイルの名前とバイナリ内容を直接上書きする（Base64・GAS経由なし） */
+    suspend fun overwriteFileDirect(
+        accessToken: String,
+        fileId: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): String = withContext(Dispatchers.IO) {
+        val boundary = "ltvault_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+        val metaJson = JSONObject().apply {
+            put("name", fileName)
+        }.toString()
+
+        val headerBytes = (
+            "--$boundary\r\n" +
+                "Content-Type: application/json; charset=UTF-8\r\n\r\n" +
+                "$metaJson\r\n" +
+                "--$boundary\r\n" +
+                "Content-Type: $mimeType\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val footerBytes = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
+        val totalLen = headerBytes.size + bytes.size + footerBytes.size
+
+        val url = "https://www.googleapis.com/upload/drive/v3/files/$fileId?uploadType=multipart&fields=id,name"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS * 2
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+            setFixedLengthStreamingMode(totalLen)
+        }
+        try {
+            conn.outputStream.use { out ->
+                out.write(headerBytes)
+                out.write(bytes)
+                out.write(footerBytes)
+                out.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("Drive API 直接上書きエラー (HTTP $code): ${text.take(160)}")
+            }
+            JSONObject(text).optString("name").ifBlank { fileName }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Google Drive API v3 で既存ファイルの名前のみを変更する */
     suspend fun renameFileDirect(
         accessToken: String,
