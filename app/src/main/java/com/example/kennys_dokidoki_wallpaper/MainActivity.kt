@@ -964,7 +964,26 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                     }
                     cachedVisualScan = null
                     refreshAllUI()
-                    renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
+                    val remainingDirty = CloudDirtyTracker.visualCount.value
+                    if (remainingDirty > 0) {
+                        renderVisualCloudBtn(VisualCloudBtnState.HAS_CHANGES, changeCount = remainingDirty)
+                    } else {
+                        renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
+                    }
+                }
+            }
+        }
+        CloudDirtyTracker.init(this)
+        lifecycleScope.launch {
+            CloudDirtyTracker.visualCount.collect { dirtyCount ->
+                if (VisualCloudDiffSync.isSyncRunning() || visualCloudState == VisualCloudBtnState.SCANNING) {
+                    return@collect
+                }
+                if (dirtyCount > 0) {
+                    cachedVisualScan = null
+                    renderVisualCloudBtn(VisualCloudBtnState.HAS_CHANGES, changeCount = dirtyCount)
+                } else if (cachedVisualScan == null && visualCloudState == VisualCloudBtnState.HAS_CHANGES) {
+                    renderVisualCloudBtn(VisualCloudBtnState.IDLE)
                 }
             }
         }
@@ -3752,6 +3771,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             if (scan.hasAnyDiff) {
                 renderVisualCloudBtn(VisualCloudBtnState.HAS_CHANGES, changeCount = scan.items.size)
             } else {
+                CloudDirtyTracker.clearAll(this@MainActivity, SyncDomain.VISUAL)
                 renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
             }
         }
@@ -3764,7 +3784,12 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             onSyncCompleted = {
                 cachedVisualScan = null
                 refreshAllUI()
-                renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
+                val remainingDirty = CloudDirtyTracker.visualCount.value
+                if (remainingDirty > 0) {
+                    renderVisualCloudBtn(VisualCloudBtnState.HAS_CHANGES, changeCount = remainingDirty)
+                } else {
+                    renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
+                }
             }
         )
     }

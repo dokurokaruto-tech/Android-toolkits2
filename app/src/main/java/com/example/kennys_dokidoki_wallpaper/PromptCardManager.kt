@@ -180,6 +180,7 @@ object PromptCardManager {
             .putString(KEY_COLLAPSED_CATEGORIES, collapsedArray.toString())
             .putString(KEY_RANDOMIZER_INCLUDED_IDS, randomizerIncludedArray.toString())
             .apply()
+        CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "prompt_cards")
         DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 

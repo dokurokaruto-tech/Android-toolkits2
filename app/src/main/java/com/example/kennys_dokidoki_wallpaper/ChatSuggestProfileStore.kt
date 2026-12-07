@@ -107,6 +107,7 @@ internal object ChatSuggestProfileStore {
             .putString(KEY_ACTIVE_PROFILE_ID, selected.id)
             .putString(KEY_LEGACY_INSTRUCTIONS, selected.instructions)
             .apply()
+        CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "ai_suggest")
         DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 
@@ -177,6 +178,7 @@ internal object ChatSuggestProfileStore {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_FIRST_LINE_TARGET_LENGTHS, json.toString())
             .apply()
+        CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "ai_suggest_len")
     }
 
     /** Keeps edits made in the instruction browser attached to the currently selected profile. */

@@ -226,4 +226,116 @@ class CloudSyncAndStorageTest {
         assertTrue(exported.has("user_persona_prefs"))
         assertTrue(exported.has("chat_settings"))
     }
+
+    @Test
+    fun dirtyTrackerIsolatesMusicAndVisual() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val origMusic = CloudDirtyTracker.dirtyIds(context, SyncDomain.MUSIC)
+        val origVisual = CloudDirtyTracker.dirtyIds(context, SyncDomain.VISUAL)
+        try {
+            CloudDirtyTracker.clearAll(context, SyncDomain.MUSIC)
+            CloudDirtyTracker.clearAll(context, SyncDomain.VISUAL)
+
+            CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:a")
+            CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:b")
+            CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:a")
+            assertEquals(2, CloudDirtyTracker.musicCount.value)
+            assertEquals(0, CloudDirtyTracker.visualCount.value)
+
+            CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "img:1")
+            assertEquals(2, CloudDirtyTracker.musicCount.value)
+            assertEquals(1, CloudDirtyTracker.visualCount.value)
+
+            CloudDirtyTracker.runSuppressed(SyncDomain.VISUAL) {
+                CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "img:suppressed")
+            }
+            assertEquals(1, CloudDirtyTracker.visualCount.value)
+
+            CloudDirtyTracker.clearAll(context, SyncDomain.MUSIC)
+            assertEquals(0, CloudDirtyTracker.musicCount.value)
+            assertEquals(1, CloudDirtyTracker.visualCount.value)
+        } finally {
+            CloudDirtyTracker.clearAll(context, SyncDomain.MUSIC)
+            CloudDirtyTracker.clearAll(context, SyncDomain.VISUAL)
+            origMusic.forEach { CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, it) }
+            origVisual.forEach { CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, it) }
+        }
+    }
+
+    @Test
+    fun visualCloudDownloadRestoresLinkedTags() {
+        val snapshot = org.json.JSONObject(
+            """
+            {
+              "timestamp": 2000000,
+              "data_manager": {
+                "all_images": [
+                  {
+                    "uri": "content://docs/GEN_20260616_050001_378.png",
+                    "isActive": true,
+                    "description": "beach scene",
+                    "linkedChatId": "chat_42",
+                    "createdAtMs": 1781553601000,
+                    "updatedAtMs": 2500000,
+                    "tags": ["キャラA", "水着", "海"]
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        val index = VisualCloudDiffSync.buildCloudImageIndex(snapshot)
+        val matched = VisualCloudDiffSync.findCloudMeta(index, "20260616_050001_GEN_378.png")
+        assertNotNull("Renamed variant should match cloud metadata", matched)
+
+        val restored = VisualCloudDiffSync.buildRestoredImageEntry(
+            android.net.Uri.parse("file:///storage/test/20260616_050001_GEN_378.png"),
+            matched
+        )
+        assertEquals(setOf("キャラA", "水着", "海"), restored.tags)
+        assertEquals("beach scene", restored.description)
+        assertEquals("chat_42", restored.linkedChatId)
+        assertEquals(2500000L, restored.updatedAtMs)
+    }
+
+    @Test
+    fun visualMetaDiffChoosesNewerTimestamp() {
+        val cloudMeta = CloudImageMeta(
+            uri = "file:///cloud/sample.png",
+            fileName = "sample.png",
+            tags = setOf("キャラA", "海"),
+            description = "cloud desc",
+            linkedChatId = "chat_1",
+            isActive = true,
+            cropRect = null,
+            createdAtMs = 1000L,
+            updatedAtMs = 5000L
+        )
+        val olderLocal = ImageEntry(
+            uri = android.net.Uri.parse("file:///local/sample.png"),
+            tags = mutableSetOf("キャラA"),
+            description = "old desc",
+            linkedChatId = "chat_1",
+            updatedAtMs = 3000L
+        )
+        val diffCloudNewer = VisualCloudDiffSync.computeImageMetaDiff(olderLocal, cloudMeta)
+        assertNotNull(diffCloudNewer)
+        assertEquals(VisualSyncAction.DRIVE_TO_PHONE, diffCloudNewer?.defaultAction)
+
+        val newerLocal = olderLocal.copy(updatedAtMs = 9000L)
+        val diffLocalNewer = VisualCloudDiffSync.computeImageMetaDiff(newerLocal, cloudMeta)
+        assertNotNull(diffLocalNewer)
+        assertEquals(VisualSyncAction.PHONE_TO_DRIVE, diffLocalNewer?.defaultAction)
+
+        val identicalLocal = ImageEntry(
+            uri = android.net.Uri.parse("file:///local/sample.png"),
+            tags = mutableSetOf("キャラA", "海"),
+            description = "cloud desc",
+            linkedChatId = "chat_1",
+            isActive = true,
+            updatedAtMs = 5000L
+        )
+        val diffNone = VisualCloudDiffSync.computeImageMetaDiff(identicalLocal, cloudMeta)
+        assertEquals(null, diffNone)
+    }
 }

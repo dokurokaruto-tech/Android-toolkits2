@@ -25,6 +25,7 @@ object MemoryManager {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val array = JSONArray(memories)
         prefs.edit().putString(KEY_MEMORIES, array.toString()).apply()
+        CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "ai_memory")
         DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 

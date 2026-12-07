@@ -755,6 +755,10 @@ internal object VisualCloudSyncDialog {
                 isFailed -> Triple("失敗", "失敗", COLOR_DANGER)
                 activePct != null -> Triple("同期中 ${activePct}%", "${activePct}%", COLOR_SUCCESS)
                 isQueued -> Triple("待機中", "待機", COLOR_ACCENT)
+                item.kind == VisualSyncKind.MODIFIED_IMAGE && item.action == VisualSyncAction.DRIVE_TO_PHONE ->
+                    Triple("↓ クラウド反映", "↓ 反映", COLOR_CLOUD)
+                item.kind == VisualSyncKind.MODIFIED_IMAGE && item.action == VisualSyncAction.PHONE_TO_DRIVE ->
+                    Triple("↑ 端末で上書き", "↑ 上書き", COLOR_UPLOAD)
                 item.action == VisualSyncAction.DRIVE_TO_PHONE -> Triple("↓ 端末へ取得", "↓ 取得", COLOR_CLOUD)
                 item.action == VisualSyncAction.PHONE_TO_DRIVE -> Triple("↑ クラウドへ保存", "↑ 保存", COLOR_UPLOAD)
                 else -> Triple("スキップ", "SKIP", COLOR_SECONDARY)

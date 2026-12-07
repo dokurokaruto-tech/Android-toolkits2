@@ -248,32 +248,37 @@ internal object MusicDriveDiffSync {
                 var trDrive = 0
                 var failCnt = 0
                 try {
-                    while (true) {
-                        val nextBatch = synchronized(sessionLock) {
-                            if (pendingQueue.isEmpty()) null else pendingQueue.removeFirst()
-                        } ?: break
-                        if (nextBatch.activeTagDiff != null) {
-                            tracker.startPhase("タグ・Favorite List を反映中...", 1)
-                            tagUpdated += MusicTagCloudSync.applyTagDiff(app, nextBatch.activeTagDiff)
-                            tracker.taskFinished("タグ・Favorite List")
-                        }
-                        if (nextBatch.items.isNotEmpty()) {
-                            val res = executeSyncPlan(
-                                context = app,
-                                items = nextBatch.items,
-                                targetFolderId = nextBatch.targetFolderId,
-                                tracker = tracker
-                            ) { msg ->
-                                tracker.updateDetail(msg)
+                    CloudDirtyTracker.runSuppressed(SyncDomain.MUSIC) {
+                        while (true) {
+                            val nextBatch = synchronized(sessionLock) {
+                                if (pendingQueue.isEmpty()) null else pendingQueue.removeFirst()
+                            } ?: break
+                            if (nextBatch.activeTagDiff != null) {
+                                tracker.startPhase("タグ・Favorite List を反映中...", 1)
+                                tagUpdated += MusicTagCloudSync.applyTagDiff(app, nextBatch.activeTagDiff)
+                                tracker.taskFinished("タグ・Favorite List")
                             }
-                            dlNew += res.downloadedNew
-                            updLocal += res.updatedLocal
-                            owDrive += res.overwrittenDrive
-                            renDrive += res.renamedDrive
-                            upDrive += res.uploadedDrive
-                            trDrive += res.trashedDrive
-                            failCnt += res.failed
+                            if (nextBatch.items.isNotEmpty()) {
+                                val res = executeSyncPlan(
+                                    context = app,
+                                    items = nextBatch.items,
+                                    targetFolderId = nextBatch.targetFolderId,
+                                    tracker = tracker
+                                ) { msg ->
+                                    tracker.updateDetail(msg)
+                                }
+                                dlNew += res.downloadedNew
+                                updLocal += res.updatedLocal
+                                owDrive += res.overwrittenDrive
+                                renDrive += res.renamedDrive
+                                upDrive += res.uploadedDrive
+                                trDrive += res.trashedDrive
+                                failCnt += res.failed
+                            }
                         }
+                    }
+                    if (failCnt == 0) {
+                        CloudDirtyTracker.clearAll(app, SyncDomain.MUSIC)
                     }
                     DriveBackupSync.scheduleAutoBackupIfEnabled(app)
                     val parts = buildList {

@@ -1,6 +1,7 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
+import android.graphics.RectF
 import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,7 @@ internal enum class VisualSyncPreset {
 
 internal enum class VisualSyncKind {
     METADATA_BUNDLE,
+    MODIFIED_IMAGE,
     CLOUD_ONLY_IMAGE,
     PHONE_ONLY_IMAGE,
     PHONE_ONLY_THUMB
@@ -41,6 +43,29 @@ internal enum class VisualSyncAction {
     SKIP
 }
 
+internal data class CloudImageMeta(
+    val uri: String,
+    val fileName: String,
+    val tags: Set<String>,
+    val description: String?,
+    val linkedChatId: String?,
+    val isActive: Boolean,
+    val cropRect: RectF?,
+    val createdAtMs: Long,
+    val updatedAtMs: Long
+)
+
+internal data class CloudImageIndex(
+    val byExactName: Map<String, CloudImageMeta> = emptyMap(),
+    val byCleanName: Map<String, CloudImageMeta> = emptyMap(),
+    val byCanonicalKey: Map<String, CloudImageMeta> = emptyMap()
+)
+
+internal data class ImageMetaDiff(
+    val summary: String,
+    val defaultAction: VisualSyncAction
+)
+
 internal data class VisualSyncItem(
     val id: String,
     val kind: VisualSyncKind,
@@ -50,10 +75,13 @@ internal data class VisualSyncItem(
     val cloudFileName: String? = null,
     val driveFileId: String? = null,
     val thumbnailUrl: String? = null,
-    var action: VisualSyncAction
+    val cloudMeta: CloudImageMeta? = null,
+    var action: VisualSyncAction,
+    val defaultAction: VisualSyncAction = action
 ) {
     fun availableActions(): List<VisualSyncAction> = when (kind) {
-        VisualSyncKind.METADATA_BUNDLE -> listOf(
+        VisualSyncKind.METADATA_BUNDLE,
+        VisualSyncKind.MODIFIED_IMAGE -> listOf(
             VisualSyncAction.DRIVE_TO_PHONE,
             VisualSyncAction.PHONE_TO_DRIVE,
             VisualSyncAction.SKIP
@@ -96,6 +124,7 @@ internal data class VisualSyncExecResult(
     val metadataRestored: Boolean = false,
     val metadataUploaded: Boolean = false,
     val downloadedImages: Int = 0,
+    val updatedImages: Int = 0,
     val uploadedImages: Int = 0,
     val uploadedThumbs: Int = 0,
     val failed: Int = 0
@@ -171,6 +200,7 @@ internal object VisualCloudDiffSync {
                     _sessionState.value = snap
                 }
                 var totalDown = 0
+                var totalUpdated = 0
                 var totalUp = 0
                 var totalFail = 0
                 var anyMetaRestored = false
@@ -184,13 +214,20 @@ internal object VisualCloudDiffSync {
                             tracker.updateDetail(msg)
                         }
                         totalDown += res.downloadedImages
+                        totalUpdated += res.updatedImages
                         totalUp += res.uploadedImages
                         totalFail += res.failed
                         anyMetaRestored = anyMetaRestored || res.metadataRestored
                         anyMetaUploaded = anyMetaUploaded || res.metadataUploaded
                     }
+                    if (totalFail == 0) {
+                        CloudDirtyTracker.clearAll(app, SyncDomain.VISUAL)
+                    }
                     val summary = buildString {
                         append("同期完了: 取得 ${totalDown}枚 / 保存 ${totalUp}枚")
+                        if (totalUpdated > 0) {
+                            append(" / メタ反映 ${totalUpdated}件")
+                        }
                         if (anyMetaRestored) {
                             append(" / メタデータ復元")
                         }
@@ -237,18 +274,228 @@ internal object VisualCloudDiffSync {
         return if (tail.isNotEmpty()) "$ts|$tail" else ts
     }
 
+    /** クラウドスナップショット内の全画像メタデータをファイル名・正規化キーで高速検索できる索引を構築する */
+    internal fun buildCloudImageIndex(cloudRoot: JSONObject?): CloudImageIndex {
+        if (cloudRoot == null) {
+            return CloudImageIndex()
+        }
+        val snapshotTs = cloudRoot.optLong("timestamp", 0L)
+        val manifest = cloudRoot.optJSONObject("media_vault_manifest")
+        val dataObj = cloudRoot.optJSONObject("data_manager") ?: return CloudImageIndex()
+        val imagesArr = dataObj.optJSONArray("all_images") ?: dataObj.optJSONArray("images") ?: return CloudImageIndex()
+
+        val byExact = HashMap<String, CloudImageMeta>(imagesArr.length())
+        val byClean = HashMap<String, CloudImageMeta>(imagesArr.length())
+        val byCanonical = HashMap<String, CloudImageMeta>(imagesArr.length())
+
+        for (i in 0 until imagesArr.length()) {
+            val obj = imagesArr.optJSONObject(i) ?: continue
+            val uriStr = obj.optString("uri", "")
+            if (uriStr.isBlank()) {
+                continue
+            }
+            val manifestName = manifest?.optJSONObject(uriStr)?.optString("fileName").orEmpty()
+            val tailName = Uri.decode(uriStr).replace('\\', '/')
+                .substringAfterLast('/').substringAfterLast(':')
+            val fileName = manifestName.ifBlank { tailName }
+            if (fileName.isBlank()) {
+                continue
+            }
+
+            val tags = LinkedHashSet<String>()
+            val tagsArr = obj.optJSONArray("tags")
+            if (tagsArr != null) {
+                for (j in 0 until tagsArr.length()) {
+                    val t = tagsArr.optString(j, "").trim()
+                    if (t.isNotEmpty()) {
+                        tags.add(t)
+                    }
+                }
+            }
+            val cropRect = if (obj.has("crop_left")) {
+                RectF(
+                    obj.optDouble("crop_left", 0.0).toFloat(),
+                    obj.optDouble("crop_top", 0.0).toFloat(),
+                    obj.optDouble("crop_right", 1.0).toFloat(),
+                    obj.optDouble("crop_bottom", 1.0).toFloat()
+                )
+            } else {
+                null
+            }
+            val description = if (obj.has("description") && !obj.isNull("description")) {
+                obj.optString("description", null)
+            } else {
+                null
+            }
+            val linkedChatId = if (obj.has("linkedChatId") && !obj.isNull("linkedChatId")) {
+                obj.optString("linkedChatId", null)
+            } else {
+                null
+            }
+            val createdAtMs = obj.optLong("createdAtMs", 0L)
+            val updatedAtMs = obj.optLong("updatedAtMs", 0L).takeIf { it > 0L } ?: snapshotTs
+
+            val meta = CloudImageMeta(
+                uri = uriStr,
+                fileName = fileName,
+                tags = tags,
+                description = description,
+                linkedChatId = linkedChatId,
+                isActive = obj.optBoolean("isActive", true),
+                cropRect = cropRect,
+                createdAtMs = createdAtMs,
+                updatedAtMs = updatedAtMs
+            )
+            byExact[fileName] = meta
+            if (tailName.isNotBlank()) {
+                byExact.putIfAbsent(tailName, meta)
+            }
+            val clean = ImageTimestampPolicy.toCleanTimestampName(
+                fileName,
+                ImageTimestampPolicy.extractTimestampMs(fileName)
+            ).orEmpty()
+            if (clean.isNotBlank()) {
+                byClean.putIfAbsent(clean, meta)
+            }
+            canonicalImageMatchKey(fileName)?.let { byCanonical.putIfAbsent(it, meta) }
+        }
+        return CloudImageIndex(byExact, byClean, byCanonical)
+    }
+
+    internal fun findCloudMeta(index: CloudImageIndex, fileName: String): CloudImageMeta? {
+        if (fileName.isBlank()) {
+            return null
+        }
+        index.byExactName[fileName]?.let { return it }
+        val clean = ImageTimestampPolicy.toCleanTimestampName(
+            fileName,
+            ImageTimestampPolicy.extractTimestampMs(fileName)
+        ).orEmpty()
+        if (clean.isNotBlank()) {
+            index.byCleanName[clean]?.let { return it }
+        }
+        val canonical = canonicalImageMatchKey(fileName)
+        if (canonical != null) {
+            return index.byCanonicalKey[canonical]
+        }
+        return null
+    }
+
+    /** クラウドから取得した画像ファイルに、Drive 側のタグ・説明・AIチャット紐付けを復元した ImageEntry を生成する */
+    internal fun buildRestoredImageEntry(uri: Uri, cloudMeta: CloudImageMeta?): ImageEntry {
+        val fallbackCreated = ImageTimestampPolicy.extractTimestampMs(uri.toString()) ?: 0L
+        if (cloudMeta == null) {
+            return ImageEntry(uri = uri, createdAtMs = fallbackCreated)
+        }
+        return ImageEntry(
+            uri = uri,
+            tags = cloudMeta.tags.toMutableSet(),
+            isActive = cloudMeta.isActive,
+            linkedChatId = cloudMeta.linkedChatId,
+            cropRect = cloudMeta.cropRect?.let { RectF(it) },
+            description = cloudMeta.description,
+            createdAtMs = if (cloudMeta.createdAtMs > 0L) cloudMeta.createdAtMs else fallbackCreated,
+            updatedAtMs = cloudMeta.updatedAtMs
+        )
+    }
+
+    /** 端末とクラウドの画像メタデータ差分を検出し、最新更新日時をもとに既定の同期方向を決定する */
+    internal fun computeImageMetaDiff(local: ImageEntry, cloud: CloudImageMeta): ImageMetaDiff? {
+        val localTags = local.tags.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val cloudTags = cloud.tags.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val tagsDiffer = localTags != cloudTags
+        val descDiffer = local.description.orEmpty().trim() != cloud.description.orEmpty().trim()
+        val chatDiffer = local.linkedChatId.orEmpty() != cloud.linkedChatId.orEmpty()
+        val activeDiffer = local.isActive != cloud.isActive
+        val cropDiffer = !cropRectEquals(local.cropRect, cloud.cropRect)
+
+        if (!tagsDiffer && !descDiffer && !chatDiffer && !activeDiffer && !cropDiffer) {
+            return null
+        }
+
+        val defaultAction = resolveMetaDirection(
+            localUpdatedMs = local.updatedAtMs,
+            cloudUpdatedMs = cloud.updatedAtMs,
+            localTagCount = localTags.size,
+            cloudTagCount = cloudTags.size
+        )
+        val reasons = ArrayList<String>(4)
+        if (tagsDiffer) {
+            reasons.add("タグ(端末${localTags.size}↔クラウド${cloudTags.size})")
+        }
+        if (descDiffer) {
+            reasons.add("説明文")
+        }
+        if (chatDiffer) {
+            reasons.add("チャット紐付け")
+        }
+        if (cropDiffer || activeDiffer) {
+            reasons.add("表示設定")
+        }
+        val newerHint = if (defaultAction == VisualSyncAction.DRIVE_TO_PHONE) {
+            "クラウドが新しい"
+        } else {
+            "端末が新しい"
+        }
+        return ImageMetaDiff(
+            summary = "${reasons.joinToString("・")} · $newerHint",
+            defaultAction = defaultAction
+        )
+    }
+
+    private fun resolveMetaDirection(
+        localUpdatedMs: Long,
+        cloudUpdatedMs: Long,
+        localTagCount: Int,
+        cloudTagCount: Int
+    ): VisualSyncAction {
+        if (localUpdatedMs > 0L && cloudUpdatedMs > 0L && localUpdatedMs != cloudUpdatedMs) {
+            return if (localUpdatedMs > cloudUpdatedMs) {
+                VisualSyncAction.PHONE_TO_DRIVE
+            } else {
+                VisualSyncAction.DRIVE_TO_PHONE
+            }
+        }
+        if (localUpdatedMs > 0L && cloudUpdatedMs == 0L) {
+            return VisualSyncAction.PHONE_TO_DRIVE
+        }
+        if (cloudUpdatedMs > 0L && localUpdatedMs == 0L) {
+            return VisualSyncAction.DRIVE_TO_PHONE
+        }
+        if (localTagCount == 0 && cloudTagCount > 0) {
+            return VisualSyncAction.DRIVE_TO_PHONE
+        }
+        return VisualSyncAction.PHONE_TO_DRIVE
+    }
+
+    private fun cropRectEquals(a: RectF?, b: RectF?): Boolean {
+        if (a == null && b == null) {
+            return true
+        }
+        if (a == null || b == null) {
+            return false
+        }
+        val eps = 0.001f
+        return kotlin.math.abs(a.left - b.left) < eps &&
+            kotlin.math.abs(a.top - b.top) < eps &&
+            kotlin.math.abs(a.right - b.right) < eps &&
+            kotlin.math.abs(a.bottom - b.bottom) < eps
+    }
+
     fun applyPreset(items: List<VisualSyncItem>, preset: VisualSyncPreset) {
         for (item in items) {
             item.action = when (preset) {
                 VisualSyncPreset.CLEAR_ALL -> VisualSyncAction.SKIP
                 VisualSyncPreset.PREFER_CLOUD -> when (item.kind) {
                     VisualSyncKind.METADATA_BUNDLE,
+                    VisualSyncKind.MODIFIED_IMAGE,
                     VisualSyncKind.CLOUD_ONLY_IMAGE -> VisualSyncAction.DRIVE_TO_PHONE
                     VisualSyncKind.PHONE_ONLY_IMAGE,
                     VisualSyncKind.PHONE_ONLY_THUMB -> VisualSyncAction.SKIP
                 }
                 VisualSyncPreset.PREFER_DEVICE -> when (item.kind) {
                     VisualSyncKind.METADATA_BUNDLE,
+                    VisualSyncKind.MODIFIED_IMAGE,
                     VisualSyncKind.PHONE_ONLY_IMAGE,
                     VisualSyncKind.PHONE_ONLY_THUMB -> VisualSyncAction.PHONE_TO_DRIVE
                     VisualSyncKind.CLOUD_ONLY_IMAGE -> VisualSyncAction.SKIP
@@ -257,6 +504,7 @@ internal object VisualCloudDiffSync {
                     VisualSyncKind.CLOUD_ONLY_IMAGE -> VisualSyncAction.DRIVE_TO_PHONE
                     VisualSyncKind.PHONE_ONLY_IMAGE,
                     VisualSyncKind.PHONE_ONLY_THUMB -> VisualSyncAction.PHONE_TO_DRIVE
+                    VisualSyncKind.MODIFIED_IMAGE -> item.defaultAction
                     VisualSyncKind.METADATA_BUNDLE -> item.action
                 }
             }
@@ -308,6 +556,7 @@ internal object VisualCloudDiffSync {
 
         val cloudRoot = cloudSnapshotJson?.let { runCatching { JSONObject(it) }.getOrNull() }
         val cloudCounts = parseCloudMetadataCounts(cloudRoot)
+        val cloudImageIndex = buildCloudImageIndex(cloudRoot)
         val localChatCount = countLocalChatFiles(app)
         val localTagCount = TagManager.allTags.size
         val localImages = DataManager.allImages.toList()
@@ -388,6 +637,26 @@ internal object VisualCloudDiffSync {
 
             if (readable && matchedRemoteName.isNotBlank()) {
                 syncedImageCount++
+                val cloudMeta = findCloudMeta(cloudImageIndex, matchedRemoteName)
+                    ?: findCloudMeta(cloudImageIndex, displayName)
+                if (cloudMeta != null) {
+                    val metaDiff = computeImageMetaDiff(entry, cloudMeta)
+                    if (metaDiff != null) {
+                        items.add(
+                            VisualSyncItem(
+                                id = "mod_img_$uriStr",
+                                kind = VisualSyncKind.MODIFIED_IMAGE,
+                                title = displayName,
+                                subtitle = metaDiff.summary,
+                                localUri = uriStr,
+                                cloudFileName = matchedRemoteName,
+                                cloudMeta = cloudMeta,
+                                action = metaDiff.defaultAction,
+                                defaultAction = metaDiff.defaultAction
+                            )
+                        )
+                    }
+                }
                 continue
             }
 
@@ -415,15 +684,22 @@ internal object VisualCloudDiffSync {
             ) {
                 continue
             }
+            val cloudMeta = findCloudMeta(cloudImageIndex, cloudName)
+            val cloudSub = if (cloudMeta != null && cloudMeta.tags.isNotEmpty()) {
+                "クラウドのみ · タグ${cloudMeta.tags.size}件"
+            } else {
+                "クラウドのみ（端末へダウンロード可能）"
+            }
             items.add(
                 VisualSyncItem(
                     id = "cloud_img_$driveId",
                     kind = VisualSyncKind.CLOUD_ONLY_IMAGE,
                     title = cloudName,
-                    subtitle = "クラウドのみ（端末へダウンロード可能）",
+                    subtitle = cloudSub,
                     cloudFileName = cloudName,
                     driveFileId = driveId,
                     thumbnailUrl = thumbUrl,
+                    cloudMeta = cloudMeta,
                     action = VisualSyncAction.DRIVE_TO_PHONE
                 )
             )
@@ -478,6 +754,7 @@ internal object VisualCloudDiffSync {
         var metadataRestored = false
         var metadataUploaded = false
         var downloadedImages = 0
+        var updatedImages = 0
         var uploadedImages = 0
         var uploadedThumbs = 0
         var failed = 0
@@ -487,6 +764,12 @@ internal object VisualCloudDiffSync {
         }
         val uploadMeta = items.any {
             it.kind == VisualSyncKind.METADATA_BUNDLE && it.action == VisualSyncAction.PHONE_TO_DRIVE
+        }
+        val modifiedToPhone = items.filter {
+            it.kind == VisualSyncKind.MODIFIED_IMAGE && it.action == VisualSyncAction.DRIVE_TO_PHONE
+        }
+        val modifiedToDrive = items.filter {
+            it.kind == VisualSyncKind.MODIFIED_IMAGE && it.action == VisualSyncAction.PHONE_TO_DRIVE
         }
         val cloudOnlyToDownload = items.filter {
             it.kind == VisualSyncKind.CLOUD_ONLY_IMAGE && it.action == VisualSyncAction.DRIVE_TO_PHONE
@@ -514,7 +797,46 @@ internal object VisualCloudDiffSync {
             tracker?.taskFinished("メタデータ復元", metaItem?.id, success = report.metadataRestored)
         }
 
-        // 2. クラウドのみイラストの 6並列ダイレクトダウンロードと全画像への増分取り込み
+        // 1.5. 個別画像のメタデータ差分をクラウド→端末へ上書き反映
+        if (modifiedToPhone.isNotEmpty()) {
+            tracker?.startPhase("画像のタグ・メタデータを端末へ反映中", modifiedToPhone.size)
+            val addedTags = LinkedHashSet<String>()
+            var changedAny = false
+            CloudDirtyTracker.runSuppressed(SyncDomain.VISUAL) {
+                for (item in modifiedToPhone) {
+                    val meta = item.cloudMeta
+                    val target = DataManager.findImageByUri(item.localUri)
+                    tracker?.taskStarted("↓ ${item.title.take(32)}", item.id)
+                    if (meta != null && target != null) {
+                        target.tags.clear()
+                        target.tags.addAll(meta.tags)
+                        target.description = meta.description
+                        target.linkedChatId = meta.linkedChatId
+                        target.isActive = meta.isActive
+                        target.cropRect = meta.cropRect?.let { RectF(it) }
+                        if (meta.createdAtMs > 0L && target.createdAtMs == 0L) {
+                            target.createdAtMs = meta.createdAtMs
+                        }
+                        target.updatedAtMs = meta.updatedAtMs
+                        addedTags.addAll(meta.tags)
+                        updatedImages++
+                        changedAny = true
+                        tracker?.taskFinished("↓ ${item.title.take(32)}", item.id, success = true)
+                    } else {
+                        failed++
+                        tracker?.taskFinished("↓ ${item.title.take(32)}", item.id, success = false)
+                    }
+                }
+                if (addedTags.isNotEmpty()) {
+                    ensureTagsRegistered(app, addedTags)
+                }
+                if (changedAny) {
+                    DataManager.saveData(app, createBackup = false)
+                }
+            }
+        }
+
+        // 2. クラウドのみイラストの 6並列ダイレクトダウンロードとタグ付き増分取り込み
         if (cloudOnlyToDownload.isNotEmpty()) {
             val accessToken = runCatching {
                 GoogleDriveClient.requestDirectUploadSession(url, token).accessToken
@@ -524,11 +846,11 @@ internal object VisualCloudDiffSync {
             val doneCount = AtomicInteger(0)
             val dlSuccess = AtomicInteger(0)
             val dlFail = AtomicInteger(0)
-            val pendingFiles = ArrayList<File>(INCREMENTAL_IMAGE_COMMIT)
+            val pendingFiles = ArrayList<Pair<File, CloudImageMeta?>>(INCREMENTAL_IMAGE_COMMIT)
             val listLock = Any()
 
             fun flushDownloadedImages() {
-                val batch: List<File>
+                val batch: List<Pair<File, CloudImageMeta?>>
                 synchronized(listLock) {
                     if (pendingFiles.isEmpty()) {
                         return
@@ -536,18 +858,39 @@ internal object VisualCloudDiffSync {
                     batch = ArrayList(pendingFiles)
                     pendingFiles.clear()
                 }
-                val existingUris = DataManager.allImages.mapTo(HashSet()) { it.uri.toString() }
-                var addedAny = false
-                for (file in batch) {
-                    val fileUri = Uri.fromFile(file)
-                    if (fileUri.toString() !in existingUris) {
-                        DataManager.allImages.add(ImageEntry(uri = fileUri))
-                        existingUris.add(fileUri.toString())
-                        addedAny = true
+                CloudDirtyTracker.runSuppressed(SyncDomain.VISUAL) {
+                    val existingByUri = DataManager.allImages.associateBy { it.uri.toString() }.toMutableMap()
+                    val restoredTags = LinkedHashSet<String>()
+                    var changedAny = false
+                    for ((file, cloudMeta) in batch) {
+                        val fileUri = Uri.fromFile(file)
+                        val key = fileUri.toString()
+                        val existing = existingByUri[key]
+                        if (existing == null) {
+                            val entry = buildRestoredImageEntry(fileUri, cloudMeta)
+                            DataManager.allImages.add(entry)
+                            existingByUri[key] = entry
+                            restoredTags.addAll(entry.tags)
+                            changedAny = true
+                        } else if (cloudMeta != null && existing.tags.isEmpty() && cloudMeta.tags.isNotEmpty()) {
+                            existing.tags.addAll(cloudMeta.tags)
+                            if (existing.description.isNullOrBlank()) {
+                                existing.description = cloudMeta.description
+                            }
+                            if (existing.linkedChatId.isNullOrBlank()) {
+                                existing.linkedChatId = cloudMeta.linkedChatId
+                            }
+                            existing.updatedAtMs = maxOf(existing.updatedAtMs, cloudMeta.updatedAtMs)
+                            restoredTags.addAll(cloudMeta.tags)
+                            changedAny = true
+                        }
                     }
-                }
-                if (addedAny) {
-                    DataManager.saveData(app, createBackup = false)
+                    if (restoredTags.isNotEmpty()) {
+                        ensureTagsRegistered(app, restoredTags)
+                    }
+                    if (changedAny) {
+                        DataManager.saveData(app, createBackup = false)
+                    }
                 }
             }
 
@@ -584,7 +927,7 @@ internal object VisualCloudDiffSync {
                                 if (ok) {
                                     dlSuccess.incrementAndGet()
                                     val shouldFlush = synchronized(listLock) {
-                                        pendingFiles.add(destFile)
+                                        pendingFiles.add(destFile to item.cloudMeta)
                                         pendingFiles.size >= INCREMENTAL_IMAGE_COMMIT
                                     }
                                     if (shouldFlush) {
@@ -609,9 +952,9 @@ internal object VisualCloudDiffSync {
             failed += dlFail.get()
         }
 
-        // 3. 端末からクラウドへのアップロード（未バックアップ画像・サムネ + スナップショット）
-        if (hasLocalUploads || uploadMeta) {
-            tracker?.startPhase("端末の画像・タグ・チャットを6並列アップロード中", 0)
+        // 3. 端末からクラウドへのアップロード（未バックアップ画像・サムネ + 更新メタデータ）
+        if (hasLocalUploads || uploadMeta || modifiedToDrive.isNotEmpty()) {
+            tracker?.startPhase("端末の画像・タグ・チャットをクラウドへ同期中", 0)
             onProgress("端末の画像・タグ・チャット記録をクラウドへ同期中...")
             val report = DriveBackupSync.fullVaultBackupNow(app) { msg ->
                 tracker?.updateDetail(msg)
@@ -620,13 +963,19 @@ internal object VisualCloudDiffSync {
             metadataUploaded = true
             uploadedImages += report.uploadedImages
             uploadedThumbs += report.uploadedThumbs
+            updatedImages += modifiedToDrive.size
             failed += report.failedMediaCount
+            val uploadOk = report.failedMediaCount == 0
+            modifiedToDrive.forEach { item ->
+                tracker?.taskFinished("↑ ${item.title.take(32)}", item.id, success = uploadOk)
+            }
         }
 
         VisualSyncExecResult(
             metadataRestored = metadataRestored,
             metadataUploaded = metadataUploaded,
             downloadedImages = downloadedImages,
+            updatedImages = updatedImages,
             uploadedImages = uploadedImages,
             uploadedThumbs = uploadedThumbs,
             failed = failed
@@ -673,14 +1022,59 @@ internal object VisualCloudDiffSync {
         val chatCount: Int = 0
     )
 
+    /** クラウドから復元されたタグが TagManager に未登録なら「その他」カテゴリへ補完する */
+    private fun ensureTagsRegistered(app: Context, tags: Set<String>) {
+        if (tags.isEmpty()) {
+            return
+        }
+        TagManager.loadTags(app)
+        val existing = TagManager.allTags.toHashSet()
+        val missing = tags.filter { it.isNotBlank() && it !in existing }
+        if (missing.isEmpty()) {
+            return
+        }
+        val otherCat = TagManager.categories.firstOrNull { it.name == "その他" }
+            ?: TagManager.categories.firstOrNull()
+            ?: TagCategory("その他").also { TagManager.categories.add(it) }
+        for (tag in missing) {
+            if (tag !in otherCat.tags) {
+                otherCat.tags.add(tag)
+            }
+        }
+        TagManager.saveTags(app)
+    }
+
     private fun parseCloudMetadataCounts(root: JSONObject?): CloudMetaCounts {
         if (root == null) {
             return CloudMetaCounts()
         }
-        val imageCount = root.optJSONObject("data_manager")?.optJSONArray("images")?.length() ?: 0
-        val tagCount = root.optJSONObject("tag_manager")?.optJSONArray("tags")?.length() ?: 0
+        val dataObj = root.optJSONObject("data_manager")
+        val imageCount = (dataObj?.optJSONArray("all_images") ?: dataObj?.optJSONArray("images"))?.length() ?: 0
+        val tagObj = root.optJSONObject("tag_manager")
+        val tagCount = countCloudTags(tagObj)
         val chatCount = root.optJSONObject("chat_sessions")?.length() ?: 0
         return CloudMetaCounts(imageCount = imageCount, tagCount = tagCount, chatCount = chatCount)
+    }
+
+    private fun countCloudTags(tagObj: JSONObject?): Int {
+        if (tagObj == null) {
+            return 0
+        }
+        val cats = tagObj.optJSONArray("categories")
+        if (cats != null) {
+            val distinct = HashSet<String>()
+            for (i in 0 until cats.length()) {
+                val arr = cats.optJSONObject(i)?.optJSONArray("tags") ?: continue
+                for (j in 0 until arr.length()) {
+                    val t = arr.optString(j, "").trim()
+                    if (t.isNotEmpty()) {
+                        distinct.add(t)
+                    }
+                }
+            }
+            return distinct.size
+        }
+        return tagObj.optJSONArray("tags")?.length() ?: 0
     }
 
     private fun countLocalChatFiles(app: Context): Int {

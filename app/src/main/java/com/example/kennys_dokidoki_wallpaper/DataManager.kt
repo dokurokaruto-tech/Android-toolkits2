@@ -27,6 +27,10 @@ object DataManager {
     @Volatile
     private var isLoading = false
 
+    private var lastImageFingerprints: Map<String, Int> = emptyMap()
+    private var lastSetsFingerprint: Int = 0
+    private var baselineCaptured = false
+
     @Synchronized
     fun loadData(context: Context, forceReload: Boolean = false) {
         if (isLoaded && !forceReload) {
@@ -101,6 +105,7 @@ object DataManager {
                     } else {
                         ImageTimestampPolicy.extractTimestampMs(uri.toString()) ?: 0L
                     }
+                    val storedUpdatedMs = obj.optLong("updatedAtMs", 0L)
 
                     val entry = ImageEntry(
                         uri = uri,
@@ -110,7 +115,8 @@ object DataManager {
                         linkedChatId = linkedChatId,
                         cropRect = cropRect,
                         description = description,
-                        createdAtMs = resolvedCreatedMs
+                        createdAtMs = resolvedCreatedMs,
+                        updatedAtMs = storedUpdatedMs
                     )
                     sortEntryTags(context, entry)
                     newImages.add(entry)
@@ -171,6 +177,7 @@ object DataManager {
             imageSetList.clear()
             imageSetList.addAll(newSets)
             ChatSessionManager.applyImageLinks(context, allImages)
+            captureBaselineLocked()
             isLoaded = true
             Log.i("DataManager", "loadData: successfully loaded ${allImages.size} images and ${imageSetList.size} sets.")
 
@@ -221,6 +228,8 @@ object DataManager {
             }
             Log.w("DataManager", "integrity warning, but in-memory images exist. Saving user edits.")
         }
+
+        trackDirtyChangesLocked(context)
 
         try {
             persistToFile(context)
@@ -345,6 +354,9 @@ object DataManager {
                 if (entry.createdAtMs > 0L) {
                     put("createdAtMs", entry.createdAtMs)
                 }
+                if (entry.updatedAtMs > 0L) {
+                    put("updatedAtMs", entry.updatedAtMs)
+                }
 
                 sortEntryTags(context, entry)
 
@@ -378,6 +390,67 @@ object DataManager {
             put("image_sets", setsArray)
         }
         AtomicFiles.writeUtf8(dataFile(context), root.toString())
+    }
+
+    private fun imageFingerprint(entry: ImageEntry): Int {
+        var h = entry.tags.toList().sorted().hashCode()
+        h = 31 * h + (entry.description?.trim().orEmpty().hashCode())
+        h = 31 * h + (entry.linkedChatId.orEmpty().hashCode())
+        h = 31 * h + entry.isActive.hashCode()
+        h = 31 * h + (entry.cropRect?.let {
+            "${(it.left * 1000).toInt()},${(it.top * 1000).toInt()},${(it.right * 1000).toInt()},${(it.bottom * 1000).toInt()}"
+        }.orEmpty().hashCode())
+        return h
+    }
+
+    private fun setsFingerprint(): Int {
+        var h = imageSetList.size
+        for (set in imageSetList) {
+            h = 31 * h + set.name.hashCode()
+            h = 31 * h + set.matchMode.hashCode()
+            h = 31 * h + set.isActive.hashCode()
+            h = 31 * h + set.usage.hashCode()
+            h = 31 * h + set.sourceKind.hashCode()
+            h = 31 * h + set.targetTags.toList().sorted().hashCode()
+        }
+        return h
+    }
+
+    private fun captureBaselineLocked() {
+        lastImageFingerprints = allImages.associate { it.uri.toString() to imageFingerprint(it) }
+        lastSetsFingerprint = setsFingerprint()
+        baselineCaptured = true
+    }
+
+    /** 保存前後を比較し、変更された画像の更新日時を刻印しつつビジュアル未同期フラグを立てる */
+    private fun trackDirtyChangesLocked(context: Context) {
+        if (!baselineCaptured || CloudDirtyTracker.isSuppressed(SyncDomain.VISUAL)) {
+            captureBaselineLocked()
+            return
+        }
+        val now = System.currentTimeMillis()
+        val currentMap = HashMap<String, Int>(allImages.size)
+        for (entry in allImages) {
+            val key = entry.uri.toString()
+            val fp = imageFingerprint(entry)
+            currentMap[key] = fp
+            val prev = lastImageFingerprints[key]
+            if (prev == null || prev != fp) {
+                entry.updatedAtMs = now
+                CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "img:$key")
+            }
+        }
+        for (oldKey in lastImageFingerprints.keys) {
+            if (oldKey !in currentMap) {
+                CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "img_del:$oldKey")
+            }
+        }
+        val curSetsFp = setsFingerprint()
+        if (curSetsFp != lastSetsFingerprint) {
+            CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "image_sets")
+        }
+        lastImageFingerprints = currentMap
+        lastSetsFingerprint = curSetsFp
     }
 
     @Synchronized

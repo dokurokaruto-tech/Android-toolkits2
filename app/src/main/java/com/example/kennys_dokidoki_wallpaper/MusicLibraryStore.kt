@@ -186,6 +186,7 @@ object MusicLibraryStore {
             val rest = current.tracks.filterNot { it.id == merged.id }
             current.copy(tracks = listOf(merged) + rest)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:${saved.id}")
         return saved
     }
 
@@ -254,6 +255,7 @@ object MusicLibraryStore {
                 }
             )
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
     }
 
     fun updateTrackDriveId(context: Context, trackId: String, driveFileId: String) {
@@ -288,6 +290,7 @@ object MusicLibraryStore {
             }
             current.copy(favoriteTags = nextFavs, tagPool = nextPool)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag:${clean.lowercase()}")
         return nowFavorite
     }
 
@@ -300,6 +303,7 @@ object MusicLibraryStore {
             val nextPool = (current.tagPool + cleaned).distinctBy { it.lowercase() }
             current.copy(favoriteListTags = cleaned, tagPool = nextPool)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tags:favorite_list")
     }
 
     /** Library の「Favorite List」に対してタグを追加・削除する（お気に入り星は変更しない） */
@@ -325,6 +329,7 @@ object MusicLibraryStore {
             }
             current.copy(favoriteListTags = nextList, tagPool = nextPool)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag:${clean.lowercase()}")
         return nowInList
     }
 
@@ -339,6 +344,7 @@ object MusicLibraryStore {
             nextOrders[key] = orderedTrackIds.distinct()
             current.copy(tagTrackOrders = nextOrders)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag_order:$key")
     }
 
     /** タグ（Favorite List）のカスタムジャケットを設定・解除（null）する */
@@ -356,6 +362,7 @@ object MusicLibraryStore {
             }
             current.copy(tagCustomCovers = nextCovers)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag_cover:$key")
     }
 
     fun setFavoriteTags(context: Context, tags: List<String>) {
@@ -366,6 +373,7 @@ object MusicLibraryStore {
             val nextPool = (current.tagPool + cleaned).distinctBy { it.lowercase() }
             current.copy(favoriteTags = cleaned, tagPool = nextPool)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tags:favorites")
     }
 
     fun addTagToPool(context: Context, tag: String) {
@@ -380,6 +388,7 @@ object MusicLibraryStore {
                 current.copy(tagPool = current.tagPool + clean)
             }
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag:${clean.lowercase()}")
     }
 
     /** 指定タグを付与する楽曲セットを一括更新する（ジャケット複数選択用） */
@@ -407,6 +416,7 @@ object MusicLibraryStore {
             }
             current.copy(tracks = updatedTracks, tagPool = nextPool)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag:${clean.lowercase()}")
     }
 
     fun toggleFavorite(context: Context, trackId: String) {
@@ -417,6 +427,7 @@ object MusicLibraryStore {
                 }
             )
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
     }
 
     /** 楽曲のユーザー編集タグを更新し、JSON保存および Google Drive 自動同期を予約する */
@@ -436,6 +447,7 @@ object MusicLibraryStore {
                 }
             )
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
         MusicPlayerController.syncLibrary(_snapshot.value.tracks)
     }
 
@@ -448,6 +460,7 @@ object MusicLibraryStore {
                 }
             )
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
         MusicPlayerController.syncLibrary(_snapshot.value.tracks)
     }
 
@@ -477,6 +490,7 @@ object MusicLibraryStore {
                 }
             )
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
     }
 
     fun createPlaylist(
@@ -499,6 +513,7 @@ object MusicLibraryStore {
         update(context) { current ->
             current.copy(playlists = listOf(created) + current.playlists)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:${created.id}")
         return created
     }
 
@@ -556,6 +571,7 @@ object MusicLibraryStore {
                 }
             )
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:$playlistId")
     }
 
     fun removeTrackFromPlaylist(context: Context, playlistId: String, trackId: String) {
@@ -570,6 +586,7 @@ object MusicLibraryStore {
                 }
             )
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:$playlistId")
     }
 
     fun renamePlaylist(context: Context, playlistId: String, newName: String) {
@@ -584,12 +601,14 @@ object MusicLibraryStore {
                 }
             )
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:$playlistId")
     }
 
     fun deletePlaylist(context: Context, playlistId: String) {
         update(context) { current ->
             current.copy(playlists = current.playlists.filterNot { it.id == playlistId })
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:$playlistId")
     }
 
     /** クラウドのタグ・Favorite List 同期結果を安全に反映する（端末固有のローカルパス等は維持） */

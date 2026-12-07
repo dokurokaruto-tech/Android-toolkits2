@@ -80,6 +80,9 @@ object BackupManager {
                     if (entry.createdAtMs > 0L) {
                         put("createdAtMs", entry.createdAtMs)
                     }
+                    if (entry.updatedAtMs > 0L) {
+                        put("updatedAtMs", entry.updatedAtMs)
+                    }
                     put("tags", JSONArray(entry.tags.toList()))
                 }
                 imagesArray.put(obj)
@@ -206,6 +209,14 @@ object BackupManager {
     }
 
     fun importBackup(context: Context, inputStream: InputStream): Boolean {
+        return CloudDirtyTracker.runSuppressed(SyncDomain.VISUAL) {
+            CloudDirtyTracker.runSuppressed(SyncDomain.MUSIC) {
+                importBackupInternal(context, inputStream)
+            }
+        }
+    }
+
+    private fun importBackupInternal(context: Context, inputStream: InputStream): Boolean {
         return try {
             val jsonString = inputStream.bufferedReader().use { it.readText() }
             val root = JSONObject(jsonString)
@@ -278,8 +289,16 @@ object BackupManager {
                             obj.getDouble("crop_bottom").toFloat()
                         )
                     }
-                    entry.linkedChatId = if (obj.has("linkedChatId")) obj.getString("linkedChatId") else null
-                    entry.description = if (obj.has("description")) obj.getString("description") else null
+                    entry.linkedChatId = if (obj.has("linkedChatId") && !obj.isNull("linkedChatId")) obj.getString("linkedChatId") else null
+                    entry.description = if (obj.has("description") && !obj.isNull("description")) obj.getString("description") else null
+                    val cMs = obj.optLong("createdAtMs", 0L)
+                    if (cMs > 0L) {
+                        entry.createdAtMs = cMs
+                    }
+                    val uMs = obj.optLong("updatedAtMs", 0L)
+                    if (uMs > 0L) {
+                        entry.updatedAtMs = uMs
+                    }
                     val tags = obj.getJSONArray("tags")
                     for (j in 0 until tags.length()) entry.tags.add(tags.getString(j))
                     DataManager.allImages.add(entry)

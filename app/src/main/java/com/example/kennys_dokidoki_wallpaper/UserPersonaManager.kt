@@ -214,6 +214,7 @@ object UserPersonaManager {
             .putString(KEY_PERSONAS, array.toString())
             .putString(KEY_ACTIVE_ID, activePersonaId)
             .apply()
+        CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "ai_persona")
         DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 

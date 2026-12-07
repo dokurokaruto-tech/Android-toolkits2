@@ -247,6 +247,8 @@ object TagManager {
             .remove(KEY_PROMPTS) // 旧形式は新形式へ移行済みなので残さない
             .apply()
 
+        CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "tag_defs")
+
         // セーブ成功後、自動バックアップを作成
         BackupManager.createAutoBackup(context)
     }

@@ -83,6 +83,7 @@ object ChatSessionManager {
             val links = loadLinksLocked(context)
             val removed = links.entries.removeAll { it.value == sessionId }
             if (removed) saveLinksLocked(context, links)
+            CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "chat:$sessionId")
         }
     }
 
@@ -113,6 +114,7 @@ object ChatSessionManager {
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to save session $sessionId", e)
             }
+            CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "chat:$sessionId")
             DriveBackupSync.scheduleAutoBackupIfEnabled(context)
         }
     }

@@ -532,7 +532,28 @@ class MusicActivity : AppCompatActivity() {
                     cachedDriveScan = null
                     cachedTagDiff = null
                     cachedScanLibrarySig = librarySyncSignature(MusicLibraryStore.snapshot.value)
-                    renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
+                    val remainingDirty = CloudDirtyTracker.musicCount.value
+                    if (remainingDirty > 0) {
+                        renderCloudSyncButton(CloudSyncBtnState.HAS_CHANGES, changeCount = remainingDirty)
+                    } else {
+                        renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
+                    }
+                }
+            }
+        }
+        CloudDirtyTracker.init(this)
+        lifecycleScope.launch {
+            CloudDirtyTracker.musicCount.collect { dirtyCount ->
+                if (MusicDriveDiffSync.isSyncRunning() || cloudSyncState == CloudSyncBtnState.SCANNING) {
+                    return@collect
+                }
+                if (dirtyCount > 0) {
+                    cachedDriveScan = null
+                    cachedTagDiff = null
+                    cachedScanLibrarySig = null
+                    renderCloudSyncButton(CloudSyncBtnState.HAS_CHANGES, changeCount = dirtyCount)
+                } else if (cachedDriveScan == null && cloudSyncState == CloudSyncBtnState.HAS_CHANGES) {
+                    renderCloudSyncButton(CloudSyncBtnState.IDLE)
                 }
             }
         }
@@ -979,7 +1000,12 @@ class MusicActivity : AppCompatActivity() {
             cachedDriveScan = null
             cachedTagDiff = null
             cachedScanLibrarySig = null
-            renderCloudSyncButton(CloudSyncBtnState.IDLE)
+            val dirty = CloudDirtyTracker.musicCount.value
+            if (dirty > 0) {
+                renderCloudSyncButton(CloudSyncBtnState.HAS_CHANGES, changeCount = dirty)
+            } else {
+                renderCloudSyncButton(CloudSyncBtnState.IDLE)
+            }
         }
     }
 
@@ -1024,6 +1050,7 @@ class MusicActivity : AppCompatActivity() {
             if (totalChanges > 0) {
                 renderCloudSyncButton(CloudSyncBtnState.HAS_CHANGES, changeCount = totalChanges)
             } else {
+                CloudDirtyTracker.clearAll(this@MusicActivity, SyncDomain.MUSIC)
                 renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
             }
         }
@@ -1076,7 +1103,12 @@ class MusicActivity : AppCompatActivity() {
                 cachedDriveScan = null
                 cachedTagDiff = null
                 cachedScanLibrarySig = librarySyncSignature(MusicLibraryStore.snapshot.value)
-                renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
+                val remainingDirty = CloudDirtyTracker.musicCount.value
+                if (remainingDirty > 0) {
+                    renderCloudSyncButton(CloudSyncBtnState.HAS_CHANGES, changeCount = remainingDirty)
+                } else {
+                    renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
+                }
             }
         )
     }
