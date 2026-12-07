@@ -90,7 +90,8 @@ internal data class SyncPlanResult(
 internal data class MusicSyncSessionState(
     val running: Boolean = false,
     val progressMessage: String = "",
-    val completedSummary: String? = null
+    val completedSummary: String? = null,
+    val telemetry: SyncProgressSnapshot = SyncProgressSnapshot()
 )
 
 internal enum class DriveExtraPolicy {
@@ -152,12 +153,14 @@ internal object MusicDriveDiffSync {
     private const val DIR_STAGE = "music_diff_stage"
     private const val HASH_PARALLELISM = 6
     private const val PREVIEW_PARALLELISM = 3
+    private const val DOWNLOAD_NET_PARALLELISM = 6
+    private const val METADATA_PARSE_PARALLELISM = 3
     private const val PREVIEW_DOWNLOAD_MAX_ATTEMPTS = 3
-    private const val DRIVE_UPLOAD_PARALLELISM = 4
+    private const val DRIVE_UPLOAD_PARALLELISM = 6
     private const val DRIVE_META_PARALLELISM = 8
     private const val MAX_AUTO_PREVIEW_DOWNLOADS = 30
     private const val PROGRESS_STEP = 25
-    private const val INCREMENTAL_COMMIT_BATCH = 5
+    private const val INCREMENTAL_COMMIT_BATCH = 10
     private const val TIMESTAMP_TOLERANCE_MS = 2_000L
     private val INVALID_FILENAME_CHARS = Regex("""[\\/:*?"<>|]""")
 
@@ -193,30 +196,39 @@ internal object MusicDriveDiffSync {
             _sessionState.value = MusicSyncSessionState(
                 running = true,
                 progressMessage = "同期を実行しています...",
-                completedSummary = null
+                completedSummary = null,
+                telemetry = SyncProgressSnapshot(running = true, phaseTitle = "同期を準備中...")
             )
             val snapshotItems = items.map { it.copy() }
             activeSyncJob = backgroundScope.launch {
+                val tracker = SyncTransferTracker { snap ->
+                    _sessionState.value = _sessionState.value.copy(
+                        running = true,
+                        progressMessage = snap.detailMessage.ifBlank { snap.phaseTitle },
+                        telemetry = snap
+                    )
+                }
                 try {
                     var tagUpdated = 0
                     if (activeTagDiff != null) {
-                        _sessionState.value = _sessionState.value.copy(
-                            progressMessage = "タグ・Favorite List を反映中..."
-                        )
+                        tracker.startPhase("タグ・Favorite List を反映中...", 1)
                         tagUpdated = MusicTagCloudSync.applyTagDiff(app, activeTagDiff)
+                        tracker.taskFinished("タグ・Favorite List")
                     }
                     val hasAudio = snapshotItems.any { it.action != SyncAction.SKIP }
                     val res = if (hasAudio) {
                         executeSyncPlan(
                             context = app,
                             items = snapshotItems,
-                            targetFolderId = targetFolderId
+                            targetFolderId = targetFolderId,
+                            tracker = tracker
                         ) { msg ->
-                            _sessionState.value = _sessionState.value.copy(progressMessage = msg)
+                            tracker.updateDetail(msg)
                         }
                     } else {
                         SyncPlanResult()
                     }
+                    DriveBackupSync.scheduleAutoBackupIfEnabled(app)
                     val parts = buildList {
                         if (tagUpdated > 0) add("タグ/Favorite更新")
                         if (res.downloadedNew > 0) add("新曲DL ${res.downloadedNew}")
@@ -231,13 +243,16 @@ internal object MusicDriveDiffSync {
                     _sessionState.value = MusicSyncSessionState(
                         running = false,
                         progressMessage = "",
-                        completedSummary = summary
+                        completedSummary = summary,
+                        telemetry = SyncProgressSnapshot(running = false, completedSummary = summary)
                     )
                 } catch (e: Exception) {
+                    val errSummary = "同期エラー: ${e.message ?: "不明なエラー"}"
                     _sessionState.value = MusicSyncSessionState(
                         running = false,
                         progressMessage = "",
-                        completedSummary = "同期エラー: ${e.message ?: "不明なエラー"}"
+                        completedSummary = errSummary,
+                        telemetry = SyncProgressSnapshot(running = false, completedSummary = errSummary)
                     )
                 } finally {
                     clearStage(app)
@@ -1313,6 +1328,7 @@ internal object MusicDriveDiffSync {
         context: Context,
         items: List<UnifiedSyncItem>,
         targetFolderId: String?,
+        tracker: SyncTransferTracker? = null,
         onProgress: (String) -> Unit
     ): SyncPlanResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
@@ -1339,11 +1355,12 @@ internal object MusicDriveDiffSync {
         val trashedDrive = AtomicInteger(0)
         val failed = AtomicInteger(0)
 
-        val dlSem = Semaphore(PREVIEW_PARALLELISM)
+        val netDlSem = Semaphore(DOWNLOAD_NET_PARALLELISM)
+        val parseSem = Semaphore(METADATA_PARSE_PARALLELISM)
         val uploadSem = Semaphore(DRIVE_UPLOAD_PARALLELISM)
         val metaSem = Semaphore(DRIVE_META_PARALLELISM)
 
-        // 1. Drive 新曲の並列ダウンロード（途中中断しても完了済み曲を残すため増分保存）
+        // 1. Drive 新曲の 6並列ネットワーク + 3並列メタデータ解析パイプライン（途中中断でも増分保存）
         val newDownloads = activeItems.filter {
             it.kind == SyncItemKind.DRIVE_ONLY && it.action == SyncAction.DRIVE_TO_PHONE && it.remoteMeta != null
         }
@@ -1362,33 +1379,69 @@ internal object MusicDriveDiffSync {
                     batch = ArrayList(pendingCommit)
                     pendingCommit.clear()
                 }
-                MusicLibraryStore.upsertTracksBatch(app, batch)
+                MusicLibraryStore.upsertTracksBatch(app, batch, triggerAutoBackup = false)
                 MusicFileHashCache.flushIfDirty(app)
             }
 
+            tracker?.startPhase("Drive の新曲を6並列ダウンロード中", total)
             onProgress("Drive の新曲を並列ダウンロード中 (0/$total)...")
             try {
                 coroutineScope {
                     newDownloads.map { item ->
                         async(Dispatchers.IO) {
-                            dlSem.withPermit {
-                                val remote = item.remoteMeta!!
-                                val track = downloadNewTrackDirect(app, accessToken, remote, targetFolderId)
-                                if (track != null) {
-                                    downloadedNew.incrementAndGet()
-                                    val shouldFlush = synchronized(pendingLock) {
-                                        pendingCommit.add(track)
-                                        pendingCommit.size >= INCREMENTAL_COMMIT_BATCH
-                                    }
-                                    if (shouldFlush) {
-                                        flushPendingTracks()
-                                    }
-                                } else {
-                                    failed.incrementAndGet()
-                                }
-                                val n = done.incrementAndGet()
-                                onProgress("Drive の新曲を並列ダウンロード中 ($n/$total)...")
+                            val remote = item.remoteMeta!!
+                            val shortName = remote.name.substringBeforeLast('.').take(32)
+                            val taskLabel = "↓ $shortName"
+                            val trackId = "drv_${remote.id}"
+                            val ext = MusicDrivePolicy.extensionOf(remote.name).ifEmpty { "ogg" }
+                            val audioFile = MusicLibraryStore.audioFileFor(app, trackId, ext)
+
+                            // Stage 1: ネットワーク枠だけで高速ストリーム取得＋同時 MD5 計算し、完了即解放
+                            val downloadedMd5 = netDlSem.withPermit {
+                                tracker?.taskStarted(taskLabel)
+                                runCatching {
+                                    val (file, md5) = GoogleDriveClient.downloadFileDirectWithMd5(
+                                        accessToken = accessToken,
+                                        fileId = remote.id,
+                                        destFile = audioFile,
+                                        computeMd5 = true,
+                                        onBytesRead = { delta -> tracker?.recordBytes(delta) }
+                                    )
+                                    if (file.isFile && file.length() > 0L) md5 else null
+                                }.getOrNull()
                             }
+
+                            // Stage 2: ネットワークを塞がずに別枠でメタデータ・ジャケット抽出
+                            val track = if (downloadedMd5 != null) {
+                                parseSem.withPermit {
+                                    buildDownloadedTrack(
+                                        app = app,
+                                        trackId = trackId,
+                                        remote = remote,
+                                        audioFile = audioFile,
+                                        md5Hex = downloadedMd5,
+                                        folderId = targetFolderId
+                                    )
+                                }
+                            } else {
+                                null
+                            }
+
+                            if (track != null) {
+                                downloadedNew.incrementAndGet()
+                                val shouldFlush = synchronized(pendingLock) {
+                                    pendingCommit.add(track)
+                                    pendingCommit.size >= INCREMENTAL_COMMIT_BATCH
+                                }
+                                if (shouldFlush) {
+                                    flushPendingTracks()
+                                }
+                            } else {
+                                failed.incrementAndGet()
+                            }
+                            tracker?.taskFinished(taskLabel)
+                            val n = done.incrementAndGet()
+                            onProgress("Drive の新曲を並列ダウンロード中 ($n/$total)...")
                         }
                     }.awaitAll()
                 }
@@ -1612,20 +1665,15 @@ internal object MusicDriveDiffSync {
         )
     }
 
-    private suspend fun downloadNewTrackDirect(
+    private suspend fun buildDownloadedTrack(
         app: Context,
-        accessToken: String,
+        trackId: String,
         remote: DriveFileMeta,
+        audioFile: File,
+        md5Hex: String,
         folderId: String?
     ): MusicTrack? = runCatching {
-        val trackId = "drv_${remote.id}"
-        val ext = MusicDrivePolicy.extensionOf(remote.name).ifEmpty { "ogg" }
-        val audioFile = MusicLibraryStore.audioFileFor(app, trackId, ext)
-        GoogleDriveClient.downloadFileDirect(accessToken, remote.id, audioFile)
-        if (!audioFile.isFile || audioFile.length() == 0L) {
-            return null
-        }
-        MusicFileHashCache.recordFileHash(app, audioFile)
+        MusicFileHashCache.recordKnownHashDeferred(app, audioFile, md5Hex)
         val artFile = MusicLibraryStore.artFileFor(app, trackId)
         val thumbFile = MusicLibraryStore.thumbFileFor(app, trackId)
         val fallbackTitle = remote.name.substringBeforeLast('.').ifBlank { remote.name }

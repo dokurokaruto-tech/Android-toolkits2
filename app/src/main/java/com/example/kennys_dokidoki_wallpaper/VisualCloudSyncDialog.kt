@@ -155,25 +155,16 @@ internal object VisualCloudSyncDialog {
         presetScroll.addView(presetRow)
         root.addView(presetScroll)
 
-        // ローディング表示
-        val loadingBox = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+        // 目に優しいリアルタイム進捗ダッシュボード（速度・転送量・処理中タスク表示）
+        val loadingBox = SyncProgressDashboardView(context, COLOR_ACCENT).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
-        }
-        loadingBox.addView(ProgressBar(context))
-        val tvLoadingMsg = TextView(context).apply {
-            text = "クラウドのバックアップを検査中..."
-            textSize = 13.5f
-            setTextColor(COLOR_SECONDARY)
-            setPadding((24 * dp).toInt(), (12 * dp).toInt(), (24 * dp).toInt(), 0)
             gravity = Gravity.CENTER
+            renderSimpleMessage("クラウドを検査中...", "My digital record / user data を確認しています")
         }
-        loadingBox.addView(tvLoadingMsg)
         root.addView(loadingBox)
 
         // 差分リスト / グリッド
@@ -338,13 +329,13 @@ internal object VisualCloudSyncDialog {
             recycler.visibility = View.GONE
             tvEmpty.visibility = View.GONE
             presetScroll.visibility = View.GONE
-            tvLoadingMsg.text = "Google Drive と照合中..."
+            loadingBox.renderSimpleMessage("Google Drive と照合中...", "イラスト・タグ・チャット記録を検査しています")
             btnExecute.isEnabled = false
             btnExecute.alpha = 0.4f
 
             scope.launch {
                 val scan = VisualCloudDiffSync.scanDiffs(context) { msg ->
-                    scope.launch { tvLoadingMsg.text = msg }
+                    scope.launch { loadingBox.renderSimpleMessage("Google Drive と照合中...", msg) }
                 }
                 bindScanResult(scan)
             }
@@ -361,36 +352,34 @@ internal object VisualCloudSyncDialog {
             if (active.isEmpty()) {
                 return@setOnClickListener
             }
-            loadingBox.visibility = View.VISIBLE
-            recycler.visibility = View.GONE
-            presetScroll.visibility = View.GONE
-            tvEmpty.visibility = View.GONE
-            btnExecute.isEnabled = false
-            btnExecute.alpha = 0.4f
-            btnRescan.isEnabled = false
+            VisualCloudDiffSync.startBackgroundSync(context, syncItems)
+        }
 
-            scope.launch {
-                val res = VisualCloudDiffSync.executePlan(context, syncItems) { msg ->
-                    scope.launch { tvLoadingMsg.text = msg }
+        // バックグラウンド同期の進捗・速度をリアルタイム監視（画面を閉じても継続）
+        var sawRunningInDialog = false
+        scope.launch {
+            VisualCloudDiffSync.sessionState.collect { st ->
+                if (st.running) {
+                    sawRunningInDialog = true
+                    loadingBox.visibility = View.VISIBLE
+                    recycler.visibility = View.GONE
+                    presetScroll.visibility = View.GONE
+                    tvEmpty.visibility = View.GONE
+                    btnExecute.isEnabled = false
+                    btnExecute.alpha = 0.4f
+                    btnRescan.isEnabled = false
+                    tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
+                    loadingBox.render(st)
+                } else if (sawRunningInDialog) {
+                    sawRunningInDialog = false
+                    btnRescan.isEnabled = true
+                    val summary = VisualCloudDiffSync.consumeCompletedSummary()
+                    if (!summary.isNullOrBlank()) {
+                        Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                    }
+                    onSyncCompleted()
+                    dialog.dismiss()
                 }
-                btnRescan.isEnabled = true
-                val summaryMsg = buildString {
-                    append("同期完了: ")
-                    append("取得 ${res.downloadedImages}枚 / ")
-                    append("保存 ${res.uploadedImages}枚")
-                    if (res.metadataRestored) {
-                        append(" / メタデータ復元")
-                    }
-                    if (res.metadataUploaded) {
-                        append(" / メタデータ保存")
-                    }
-                    if (res.failed > 0) {
-                        append(" (失敗 ${res.failed}件)")
-                    }
-                }
-                Toast.makeText(context, summaryMsg, Toast.LENGTH_LONG).show()
-                onSyncCompleted()
-                dialog.dismiss()
             }
         }
 
@@ -398,7 +387,17 @@ internal object VisualCloudSyncDialog {
         dialog.setOnDismissListener { scope.cancel() }
         dialog.show()
 
-        if (preloadedScan != null) {
+        if (VisualCloudDiffSync.isSyncRunning()) {
+            loadingBox.visibility = View.VISIBLE
+            recycler.visibility = View.GONE
+            presetScroll.visibility = View.GONE
+            tvEmpty.visibility = View.GONE
+            btnExecute.isEnabled = false
+            btnExecute.alpha = 0.4f
+            btnRescan.isEnabled = false
+            tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
+            loadingBox.render(VisualCloudDiffSync.sessionState.value)
+        } else if (preloadedScan != null) {
             bindScanResult(preloadedScan)
         } else {
             runScan()

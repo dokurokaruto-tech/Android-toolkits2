@@ -72,6 +72,20 @@ internal object MusicFileHashCache {
         return computed
     }
 
+    /** ストリーム上で既に計算済みの MD5 をメモリへ記録する（再読み込み I/O なし、後で flushIfDirty） */
+    fun recordKnownHashDeferred(context: Context, file: File, md5Hex: String) {
+        ensureLoaded(context)
+        if (!file.isFile || md5Hex.isBlank()) {
+            return
+        }
+        entries[file.absolutePath] = CachedFileHash(
+            sizeBytes = file.length(),
+            lastModifiedMs = file.lastModified(),
+            md5 = md5Hex
+        )
+        dirty.set(true)
+    }
+
     /** 編集・ダウンロード直後に 1 ファイルの MD5 を即時計算して永続化する */
     fun recordFileHash(context: Context, file: File) {
         ensureLoaded(context)

@@ -148,4 +148,24 @@ class CloudSyncAndStorageTest {
         assertEquals(SyncViewLayout.GRID_3, SyncViewLayout.GRID_2.next())
         assertEquals(SyncViewLayout.LIST, SyncViewLayout.GRID_3.next())
     }
+
+    @Test
+    fun syncTransferTrackerComputesSpeedAndProgress() {
+        var latest = SyncProgressSnapshot()
+        val tracker = SyncTransferTracker { latest = it }
+        tracker.startPhase("Downloading", 4)
+        tracker.taskStarted("↓ song1.ogg")
+        tracker.recordBytes(2L * 1024L * 1024L)
+        tracker.taskFinished("↓ song1.ogg")
+
+        val snap = tracker.currentSnapshot()
+        assertEquals(1, snap.completedCount)
+        assertEquals(4, snap.totalCount)
+        assertEquals(25, snap.percent)
+        assertEquals(2L * 1024L * 1024L, snap.bytesTransferred)
+        assertTrue("Speed should be positive", snap.speedBytesPerSec > 0.0)
+        assertTrue("Formatted speed should contain MB/s", SyncTransferTracker.formatSpeed(snap.speedBytesPerSec).contains("MB/s"))
+        assertEquals("2.0 MB", SyncTransferTracker.formatBytes(snap.bytesTransferred))
+        assertTrue(latest.running)
+    }
 }

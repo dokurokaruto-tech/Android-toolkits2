@@ -190,12 +190,16 @@ object MusicLibraryStore {
     }
 
     /** 並列ダウンロード完了分をまとめて1回の原子的書き込みで保存する */
-    fun upsertTracksBatch(context: Context, tracks: List<MusicTrack>): List<MusicTrack> {
+    fun upsertTracksBatch(
+        context: Context,
+        tracks: List<MusicTrack>,
+        triggerAutoBackup: Boolean = true
+    ): List<MusicTrack> {
         if (tracks.isEmpty()) {
             return emptyList()
         }
         val savedList = ArrayList<MusicTrack>(tracks.size)
-        update(context) { current ->
+        update(context, triggerAutoBackup = triggerAutoBackup) { current ->
             val byId = current.tracks.associateBy { it.id }.toMutableMap()
             val byDriveId = current.tracks.mapNotNull { t -> t.driveFileId?.let { it to t } }.toMap()
             val added = ArrayList<MusicTrack>(tracks.size)
@@ -593,7 +597,11 @@ object MusicLibraryStore {
         update(context) { updated }
     }
 
-    private fun update(context: Context, transform: (MusicLibrarySnapshot) -> MusicLibrarySnapshot) {
+    private fun update(
+        context: Context,
+        triggerAutoBackup: Boolean = true,
+        transform: (MusicLibrarySnapshot) -> MusicLibrarySnapshot
+    ) {
         val app = context.applicationContext
         synchronized(lock) {
             if (!loaded) {
@@ -603,7 +611,9 @@ object MusicLibraryStore {
             _snapshot.value = next
             AtomicFiles.writeUtf8(libraryFile(app), serializeSnapshot(next))
         }
-        DriveBackupSync.scheduleAutoBackupIfEnabled(app)
+        if (triggerAutoBackup) {
+            DriveBackupSync.scheduleAutoBackupIfEnabled(app)
+        }
     }
 
     private fun musicRoot(context: Context): File = PersistentStorageResolver.musicDir(context)

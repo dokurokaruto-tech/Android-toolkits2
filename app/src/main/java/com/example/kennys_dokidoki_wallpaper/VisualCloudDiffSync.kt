@@ -2,10 +2,18 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -99,7 +107,72 @@ internal data class VisualSyncExecResult(
  */
 internal object VisualCloudDiffSync {
 
-    private const val DOWNLOAD_PARALLELISM = 4
+    private const val DOWNLOAD_PARALLELISM = 6
+    private const val INCREMENTAL_IMAGE_COMMIT = 10
+
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionLock = Any()
+    private var activeSyncJob: Job? = null
+    private val _sessionState = MutableStateFlow(SyncProgressSnapshot())
+    val sessionState: StateFlow<SyncProgressSnapshot> = _sessionState.asStateFlow()
+
+    fun isSyncRunning(): Boolean = _sessionState.value.running
+
+    fun consumeCompletedSummary(): String? {
+        val summary = _sessionState.value.completedSummary ?: return null
+        _sessionState.value = _sessionState.value.copy(completedSummary = null)
+        return summary
+    }
+
+    /** ダイアログを閉じても継続するバックグラウンドビジュアル同期セッションを開始する */
+    fun startBackgroundSync(
+        context: Context,
+        items: List<VisualSyncItem>
+    ): Boolean {
+        val app = context.applicationContext
+        synchronized(sessionLock) {
+            if (_sessionState.value.running) {
+                return false
+            }
+            _sessionState.value = SyncProgressSnapshot(
+                running = true,
+                phaseTitle = "ビジュアル同期を準備中..."
+            )
+            val snapshotItems = items.map { it.copy() }
+            activeSyncJob = backgroundScope.launch {
+                val tracker = SyncTransferTracker { snap ->
+                    _sessionState.value = snap
+                }
+                try {
+                    val res = executePlan(app, snapshotItems, tracker) { msg ->
+                        tracker.updateDetail(msg)
+                    }
+                    val summary = buildString {
+                        append("同期完了: 取得 ${res.downloadedImages}枚 / 保存 ${res.uploadedImages}枚")
+                        if (res.metadataRestored) {
+                            append(" / メタデータ復元")
+                        }
+                        if (res.metadataUploaded) {
+                            append(" / メタデータ保存")
+                        }
+                        if (res.failed > 0) {
+                            append(" (失敗 ${res.failed}件)")
+                        }
+                    }
+                    _sessionState.value = SyncProgressSnapshot(
+                        running = false,
+                        completedSummary = summary
+                    )
+                } catch (e: Exception) {
+                    _sessionState.value = SyncProgressSnapshot(
+                        running = false,
+                        completedSummary = "同期エラー: ${e.message ?: "不明なエラー"}"
+                    )
+                }
+            }
+            return true
+        }
+    }
 
     fun applyPreset(items: List<VisualSyncItem>, preset: VisualSyncPreset) {
         for (item in items) {
@@ -306,6 +379,7 @@ internal object VisualCloudDiffSync {
     suspend fun executePlan(
         context: Context,
         items: List<VisualSyncItem>,
+        tracker: SyncTransferTracker? = null,
         onProgress: (String) -> Unit
     ): VisualSyncExecResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
@@ -337,63 +411,43 @@ internal object VisualCloudDiffSync {
 
         // 1. クラウドからのメタデータ・欠損イラスト復元
         if (restoreMeta) {
+            tracker?.startPhase("タグ・全画像・チャット記録を復元中", 1)
             onProgress("クラウドから全画像・タグ・チャット記録を復元中...")
-            val report = DriveBackupSync.fullVaultRestore(app, onProgress)
+            val report = DriveBackupSync.fullVaultRestore(app) { msg ->
+                tracker?.updateDetail(msg)
+                onProgress(msg)
+            }
             metadataRestored = report.metadataRestored
             downloadedImages += report.downloadedImages
             failed += report.failedMediaCount
+            tracker?.taskFinished("メタデータ復元")
         }
 
-        // 2. クラウドのみイラストの個別ダウンロードと全画像への取り込み
+        // 2. クラウドのみイラストの 6並列ダイレクトダウンロードと全画像への増分取り込み
         if (cloudOnlyToDownload.isNotEmpty()) {
+            val accessToken = runCatching {
+                GoogleDriveClient.requestDirectUploadSession(url, token).accessToken
+            }.getOrNull()
             val destDir = PersistentStorageResolver.visualImagesDir(app)
             val semaphore = Semaphore(DOWNLOAD_PARALLELISM)
             val doneCount = AtomicInteger(0)
             val dlSuccess = AtomicInteger(0)
             val dlFail = AtomicInteger(0)
-            val newlyAddedFiles = ArrayList<File>()
+            val pendingFiles = ArrayList<File>(INCREMENTAL_IMAGE_COMMIT)
             val listLock = Any()
 
-            coroutineScope {
-                cloudOnlyToDownload.map { item ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            val fileName = item.cloudFileName.orEmpty()
-                            val fileId = item.driveFileId.orEmpty()
-                            val destFile = File(destDir, fileName)
-                            val ok = if (destFile.isFile && destFile.length() > 0L) {
-                                true
-                            } else {
-                                runCatching {
-                                    val bytes = GoogleDriveClient.downloadVaultMedia(
-                                        webAppUrl = url,
-                                        token = token,
-                                        category = VaultMediaCategory.IMAGES,
-                                        fileName = fileName,
-                                        fileId = fileId
-                                    )
-                                    destFile.parentFile?.mkdirs()
-                                    destFile.writeBytes(bytes)
-                                    true
-                                }.getOrDefault(false)
-                            }
-                            if (ok) {
-                                dlSuccess.incrementAndGet()
-                                synchronized(listLock) { newlyAddedFiles.add(destFile) }
-                            } else {
-                                dlFail.incrementAndGet()
-                            }
-                            val done = doneCount.incrementAndGet()
-                            onProgress("クラウド画像をダウンロード中 ($done / ${cloudOnlyToDownload.size})...")
-                        }
+            fun flushDownloadedImages() {
+                val batch: List<File>
+                synchronized(listLock) {
+                    if (pendingFiles.isEmpty()) {
+                        return
                     }
-                }.awaitAll()
-            }
-
-            if (newlyAddedFiles.isNotEmpty()) {
+                    batch = ArrayList(pendingFiles)
+                    pendingFiles.clear()
+                }
                 val existingUris = DataManager.allImages.mapTo(HashSet()) { it.uri.toString() }
                 var addedAny = false
-                for (file in newlyAddedFiles) {
+                for (file in batch) {
                     val fileUri = Uri.fromFile(file)
                     if (fileUri.toString() !in existingUris) {
                         DataManager.allImages.add(ImageEntry(uri = fileUri))
@@ -402,7 +456,56 @@ internal object VisualCloudDiffSync {
                     }
                 }
                 if (addedAny) {
-                    DataManager.saveData(app)
+                    DataManager.saveData(app, createBackup = false)
+                }
+            }
+
+            tracker?.startPhase("クラウド画像を6並列ダウンロード中", cloudOnlyToDownload.size)
+            try {
+                coroutineScope {
+                    cloudOnlyToDownload.map { item ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val fileName = item.cloudFileName.orEmpty()
+                                val fileId = item.driveFileId.orEmpty()
+                                val taskLabel = "↓ ${fileName.take(32)}"
+                                tracker?.taskStarted(taskLabel)
+                                val destFile = File(destDir, fileName)
+                                val ok = if (destFile.isFile && destFile.length() > 0L) {
+                                    true
+                                } else {
+                                    downloadImageFast(
+                                        accessToken = accessToken,
+                                        gasUrl = url,
+                                        gasToken = token,
+                                        fileName = fileName,
+                                        fileId = fileId,
+                                        destFile = destFile,
+                                        onBytesRead = { delta -> tracker?.recordBytes(delta) }
+                                    )
+                                }
+                                if (ok) {
+                                    dlSuccess.incrementAndGet()
+                                    val shouldFlush = synchronized(listLock) {
+                                        pendingFiles.add(destFile)
+                                        pendingFiles.size >= INCREMENTAL_IMAGE_COMMIT
+                                    }
+                                    if (shouldFlush) {
+                                        flushDownloadedImages()
+                                    }
+                                } else {
+                                    dlFail.incrementAndGet()
+                                }
+                                tracker?.taskFinished(taskLabel)
+                                val done = doneCount.incrementAndGet()
+                                onProgress("クラウド画像をダウンロード中 ($done / ${cloudOnlyToDownload.size})...")
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    flushDownloadedImages()
                 }
             }
             downloadedImages += dlSuccess.get()
@@ -411,8 +514,12 @@ internal object VisualCloudDiffSync {
 
         // 3. 端末からクラウドへのアップロード（未バックアップ画像・サムネ + スナップショット）
         if (hasLocalUploads || uploadMeta) {
+            tracker?.startPhase("端末の画像・タグ・チャットを6並列アップロード中", 0)
             onProgress("端末の画像・タグ・チャット記録をクラウドへ同期中...")
-            val report = DriveBackupSync.fullVaultBackupNow(app, onProgress)
+            val report = DriveBackupSync.fullVaultBackupNow(app) { msg ->
+                tracker?.updateDetail(msg)
+                onProgress(msg)
+            }
             metadataUploaded = true
             uploadedImages += report.uploadedImages
             uploadedThumbs += report.uploadedThumbs
@@ -427,6 +534,40 @@ internal object VisualCloudDiffSync {
             uploadedThumbs = uploadedThumbs,
             failed = failed
         )
+    }
+
+    /** Drive API v3 直接ダウンロードを優先し、失敗時のみ GAS へフォールバックする */
+    private suspend fun downloadImageFast(
+        accessToken: String?,
+        gasUrl: String,
+        gasToken: String,
+        fileName: String,
+        fileId: String,
+        destFile: File,
+        onBytesRead: (Long) -> Unit
+    ): Boolean {
+        if (!accessToken.isNullOrBlank() && fileId.isNotBlank()) {
+            val directOk = runCatching {
+                GoogleDriveClient.downloadFileDirect(accessToken, fileId, destFile, onBytesRead = onBytesRead)
+                destFile.isFile && destFile.length() > 0L
+            }.getOrDefault(false)
+            if (directOk) {
+                return true
+            }
+        }
+        return runCatching {
+            val bytes = GoogleDriveClient.downloadVaultMedia(
+                webAppUrl = gasUrl,
+                token = gasToken,
+                category = VaultMediaCategory.IMAGES,
+                fileName = fileName,
+                fileId = fileId
+            )
+            destFile.parentFile?.mkdirs()
+            destFile.writeBytes(bytes)
+            onBytesRead(bytes.size.toLong())
+            true
+        }.getOrDefault(false)
     }
 
     private data class CloudMetaCounts(

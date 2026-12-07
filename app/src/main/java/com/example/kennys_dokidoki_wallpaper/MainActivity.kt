@@ -953,6 +953,21 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         }
         renderVisualCloudBtn(VisualCloudBtnState.IDLE)
         btnVisualCloudSync.setOnClickListener { onVisualCloudSyncClicked() }
+        lifecycleScope.launch {
+            VisualCloudDiffSync.sessionState.collect { st ->
+                if (st.running) {
+                    renderVisualCloudBtn(VisualCloudBtnState.SCANNING)
+                } else if (!st.completedSummary.isNullOrBlank()) {
+                    val summary = VisualCloudDiffSync.consumeCompletedSummary()
+                    if (!summary.isNullOrBlank()) {
+                        Toast.makeText(this@MainActivity, summary, Toast.LENGTH_LONG).show()
+                    }
+                    cachedVisualScan = null
+                    refreshAllUI()
+                    renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
+                }
+            }
+        }
         btnSortDirection = findViewById(R.id.btn_sort_direction)
         btnPrioritySort = findViewById(R.id.btn_priority_sort)
         tvFilterCount = findViewById(R.id.tv_filter_count)
@@ -3703,6 +3718,10 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     private fun onVisualCloudSyncClicked() {
+        if (VisualCloudDiffSync.isSyncRunning()) {
+            openVisualCloudDialog()
+            return
+        }
         when (visualCloudState) {
             VisualCloudBtnState.IDLE -> startVisualCloudCheck()
             VisualCloudBtnState.SCANNING,

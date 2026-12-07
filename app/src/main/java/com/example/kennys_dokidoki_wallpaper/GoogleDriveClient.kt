@@ -802,12 +802,25 @@ object GoogleDriveClient {
         RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
     }
 
-    /** Google Drive API v3 から指定ファイルのバイナリ本体を 64KB バッファで直接高速ダウンロードする */
+    /** Google Drive API v3 から指定ファイルのバイナリ本体を 128KB バッファで直接高速ダウンロードする */
     suspend fun downloadFileDirect(
         accessToken: String,
         fileId: String,
-        destFile: File
-    ): File = withContext(Dispatchers.IO) {
+        destFile: File,
+        onBytesRead: ((Long) -> Unit)? = null
+    ): File = downloadFileDirectWithMd5(accessToken, fileId, destFile, computeMd5 = false, onBytesRead = onBytesRead).first
+
+    /**
+     * Google Drive API v3 からバイナリを 128KB バッファで直接高速ダウンロードし、
+     * 必要に応じて転送ストリーム上で同時に MD5 を計算する（SDカード再読み込み I/O を排除）。
+     */
+    suspend fun downloadFileDirectWithMd5(
+        accessToken: String,
+        fileId: String,
+        destFile: File,
+        computeMd5: Boolean = true,
+        onBytesRead: ((Long) -> Unit)? = null
+    ): Pair<File, String> = withContext(Dispatchers.IO) {
         val url = "https://www.googleapis.com/drive/v3/files/" +
             "${java.net.URLEncoder.encode(fileId, "UTF-8")}?alt=media"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -827,7 +840,8 @@ object GoogleDriveClient {
                 parent.mkdirs()
             }
             val partFile = File(parent, "${destFile.name}.part")
-            val bufSize = 64 * 1024
+            val bufSize = 128 * 1024
+            val md = if (computeMd5) java.security.MessageDigest.getInstance("MD5") else null
             var copied = 0L
             BufferedInputStream(conn.inputStream, bufSize).use { input ->
                 FileOutputStream(partFile).use { output ->
@@ -838,7 +852,9 @@ object GoogleDriveClient {
                             break
                         }
                         output.write(buffer, 0, read)
+                        md?.update(buffer, 0, read)
                         copied += read
+                        onBytesRead?.invoke(read.toLong())
                     }
                     output.flush()
                 }
@@ -854,7 +870,8 @@ object GoogleDriveClient {
                 partFile.copyTo(destFile, overwrite = true)
                 partFile.delete()
             }
-            destFile
+            val md5Hex = md?.digest()?.joinToString("") { "%02x".format(it) }.orEmpty()
+            destFile to md5Hex
         } finally {
             conn.disconnect()
         }

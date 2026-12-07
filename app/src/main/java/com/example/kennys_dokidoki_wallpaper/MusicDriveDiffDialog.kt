@@ -187,27 +187,15 @@ internal object MusicDriveDiffDialog {
             )
         }
 
-        // ローディング表示
-        val loadingBox = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+        // 目に優しいリアルタイム進捗ダッシュボード（速度・転送量・処理中タスク表示）
+        val loadingBox = SyncProgressDashboardView(context, accent).apply {
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER
             )
+            renderSimpleMessage("Drive と照合中...", "楽曲・タグ・Favorite List を確認しています")
         }
-        val progressBar = ProgressBar(context).apply {
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
-        }
-        val tvLoadingHint = TextView(context).apply {
-            text = "Drive と照合しています..."
-            textSize = 13.5f
-            setTextColor(COLOR_SECONDARY)
-            setPadding(0, (12 * dp).toInt(), 0, 0)
-        }
-        loadingBox.addView(progressBar)
-        loadingBox.addView(tvLoadingHint)
         centerBox.addView(loadingBox)
 
         // 最新状態 / エラー表示（Apple Music 風ヒーローカード）
@@ -522,7 +510,7 @@ internal object MusicDriveDiffDialog {
                 val (scan, tagPair) = coroutineScope {
                     val d1 = async(Dispatchers.IO) {
                         MusicDriveDiffSync.scanDiffs(context) { msg ->
-                            scope.launch { tvLoadingHint.text = msg }
+                            scope.launch { loadingBox.renderSimpleMessage("Drive と照合中...", msg) }
                         }
                     }
                     val d2 = async(Dispatchers.IO) {
@@ -586,7 +574,7 @@ internal object MusicDriveDiffDialog {
                     statsRow.visibility = View.GONE
                     loadingBox.visibility = View.VISIBLE
                     tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
-                    tvLoadingHint.text = st.progressMessage.ifBlank { "同期を実行しています..." }
+                    loadingBox.render(st.telemetry)
                 } else if (sawRunningInDialog) {
                     sawRunningInDialog = false
                     val summary = MusicDriveDiffSync.consumeCompletedSummary()
@@ -618,7 +606,7 @@ internal object MusicDriveDiffDialog {
             bottomDock.visibility = View.GONE
             statsRow.visibility = View.GONE
             tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
-            tvLoadingHint.text = MusicDriveDiffSync.sessionState.value.progressMessage.ifBlank { "同期を実行しています..." }
+            loadingBox.render(MusicDriveDiffSync.sessionState.value.telemetry)
         } else if (preloadedScan != null) {
             renderResult(preloadedScan, preloadedTagDiff)
         } else {

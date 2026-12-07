@@ -849,6 +849,16 @@ internal object DriveBackupSync {
         rec: VaultMediaRecord,
         destFile: File
     ): Boolean {
+        val direct = acquireDirectSession(url, token)
+        if (direct != null && rec.driveFileId.isNotBlank()) {
+            val directOk = runCatching {
+                GoogleDriveClient.downloadFileDirect(direct.accessToken, rec.driveFileId, destFile)
+                destFile.isFile && destFile.length() > 0L
+            }.getOrDefault(false)
+            if (directOk) {
+                return true
+            }
+        }
         return try {
             val bytes = GoogleDriveClient.downloadVaultMedia(
                 webAppUrl = url,
