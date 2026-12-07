@@ -172,14 +172,20 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             }
             lifecycleScope.launch(Dispatchers.IO) {
                 var addedCount = 0
+                val newlyAdded = ArrayList<ImageEntry>()
                 for (uriStr in urisString) {
                     val srcUri = Uri.parse(uriStr)
                     val managedUri = ManagedVisualStorage.copyIntoManagedDir(this@MainActivity, srcUri) ?: continue
                     val managedStr = managedUri.toString()
                     if (DataManager.allImages.none { it.uri.toString() == managedStr }) {
-                        DataManager.allImages.add(ImageEntry(managedUri))
+                        val entry = ImageEntry(managedUri)
+                        DataManager.allImages.add(entry)
+                        newlyAdded.add(entry)
                         addedCount++
                     }
+                }
+                if (newlyAdded.isNotEmpty()) {
+                    PngPromptTagExtractor.enrichEmptyEntries(this@MainActivity, newlyAdded)
                 }
                 if (addedCount > 0) {
                     DataManager.saveData(this@MainActivity)

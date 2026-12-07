@@ -462,4 +462,49 @@ class CloudSyncAndStorageTest {
             dirB.deleteRecursively()
         }
     }
+
+    @Test
+    fun pngPromptTagExtractorRecoversAppliedTagsFromPngParameters() {
+        val textPayload = "parameters\u0000masterpiece, akikawa yayoi, smile, night\nNegative prompt: beach, lowres"
+            .toByteArray(Charsets.UTF_8)
+        val out = java.io.ByteArrayOutputStream()
+        // PNG signature
+        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        // tEXt chunk (length + type + data + 4-byte dummy CRC)
+        val len = textPayload.size
+        out.write(byteArrayOf((len shr 24).toByte(), (len shr 16).toByte(), (len shr 8).toByte(), len.toByte()))
+        out.write("tEXt".toByteArray(Charsets.US_ASCII))
+        out.write(textPayload)
+        out.write(byteArrayOf(0, 0, 0, 0))
+        // IEND chunk
+        out.write(byteArrayOf(0, 0, 0, 0))
+        out.write("IEND".toByteArray(Charsets.US_ASCII))
+        out.write(byteArrayOf(0, 0, 0, 0))
+
+        val cards = listOf(
+            PromptCard(
+                id = "c1",
+                label = "秋川やよい",
+                mainPrompt = "akikawa yayoi",
+                negativePrompt = "",
+                appliedTags = mutableSetOf("秋川やよい")
+            ),
+            PromptCard(
+                id = "c2",
+                label = "夜",
+                mainPrompt = "night",
+                negativePrompt = "",
+                appliedTags = mutableSetOf("夜")
+            ),
+            PromptCard(
+                id = "c3",
+                label = "海",
+                mainPrompt = "beach",
+                negativePrompt = "",
+                appliedTags = mutableSetOf("海")
+            )
+        )
+        val extracted = PngPromptTagExtractor.extractTagsFromPngBytes(out.toByteArray(), cards)
+        assertEquals(setOf("秋川やよい", "夜"), extracted)
+    }
 }

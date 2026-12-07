@@ -936,6 +936,9 @@ internal object VisualCloudDiffSync {
                     pendingFiles.clear()
                 }
                 CloudDirtyTracker.runSuppressed(SyncDomain.VISUAL) {
+                    if (PromptCardManager.promptCards.isEmpty()) {
+                        PromptCardManager.loadCards(app)
+                    }
                     val existingByUri = DataManager.allImages.associateBy { it.uri.toString() }.toMutableMap()
                     val existingByName = HashMap<String, ImageEntry>(DataManager.allImages.size)
                     val existingByKey = HashMap<String, ImageEntry>(DataManager.allImages.size)
@@ -953,13 +956,15 @@ internal object VisualCloudDiffSync {
                         val existing = existingByUri[key]
                             ?: existingByName[file.name.lowercase()]
                             ?: canonKey?.let { existingByKey[it] }
+                        val targetEntry: ImageEntry
                         if (existing == null) {
-                            val entry = buildRestoredImageEntry(fileUri, cloudMeta)
-                            DataManager.allImages.add(entry)
-                            existingByUri[key] = entry
-                            restoredTags.addAll(entry.tags)
+                            targetEntry = buildRestoredImageEntry(fileUri, cloudMeta)
+                            DataManager.allImages.add(targetEntry)
+                            existingByUri[key] = targetEntry
+                            restoredTags.addAll(targetEntry.tags)
                             changedAny = true
                         } else {
+                            targetEntry = existing
                             // 外部パス（Download等）を指していた既存エントリがあれば管理フォルダへ差し替え、タグも統合する
                             if (existing.uri.toString() != key) {
                                 existing.uri = fileUri
@@ -981,6 +986,15 @@ internal object VisualCloudDiffSync {
                                     changedAny = true
                                 }
                                 existing.updatedAtMs = maxOf(existing.updatedAtMs, cloudMeta.updatedAtMs)
+                            }
+                        }
+                        // JSON 側にタグ未登録の画像でも PNG 埋め込みプロンプトから PromptCard 経由でタグを自動復元
+                        if (targetEntry.tags.isEmpty()) {
+                            val pngTags = PngPromptTagExtractor.extractTagsFromFile(file, PromptCardManager.promptCards)
+                            if (pngTags.isNotEmpty()) {
+                                targetEntry.tags.addAll(pngTags)
+                                restoredTags.addAll(pngTags)
+                                changedAny = true
                             }
                         }
                     }

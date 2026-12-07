@@ -186,11 +186,12 @@ object DataManager {
             imageSetList.clear()
             imageSetList.addAll(newSets)
             ChatSessionManager.applyImageLinks(context, allImages)
+            val pngEnriched = PngPromptTagExtractor.enrichEmptyEntries(context, allImages)
             captureBaselineLocked()
             isLoaded = true
-            Log.i("DataManager", "loadData: successfully loaded ${allImages.size} images and ${imageSetList.size} sets.")
+            Log.i("DataManager", "loadData: successfully loaded ${allImages.size} images (pngEnriched=$pngEnriched) and ${imageSetList.size} sets.")
 
-            if (loadedFromPrefs) {
+            if (loadedFromPrefs || pngEnriched > 0) {
                 persistToFile(context)
                 prefs.edit()
                     .remove(KEY_ALL_IMAGES)
