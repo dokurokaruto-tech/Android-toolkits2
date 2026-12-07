@@ -46,6 +46,8 @@ object DataManager {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val dataFile = dataFile(context)
             val fileJson = AtomicFiles.readUtf8(dataFile)
+                ?.takeIf { it.isNotBlank() }
+                ?: readFallbackVisualDataJson(context, dataFile)
             var loadedFromPrefs = false
 
             val imagesJson: String?
@@ -172,8 +174,15 @@ object DataManager {
                 }
             }
 
+            val managedDirs = ManagedVisualStorage.managedImageDirs(context)
+            val reconciledImages = if (managedDirs.any { it.isDirectory && (it.listFiles()?.isNotEmpty() == true) }) {
+                ManagedVisualStorage.reconcileEntries(newImages, managedDirs)
+            } else {
+                newImages
+            }
+
             allImages.clear()
-            allImages.addAll(newImages)
+            allImages.addAll(reconciledImages)
             imageSetList.clear()
             imageSetList.addAll(newSets)
             ChatSessionManager.applyImageLinks(context, allImages)
@@ -301,6 +310,27 @@ object DataManager {
 
     private fun dataFile(context: Context): File {
         return PersistentStorageResolver.visualDataFile(context)
+    }
+
+    /** 選択中ストレージに JSON がまだ無い場合、もう一方（本体/SD）の images_and_sets.json からタグ情報を引き継ぐ */
+    private fun readFallbackVisualDataJson(context: Context, primaryFile: File): String? {
+        val primaryCanon = runCatching { primaryFile.canonicalPath }.getOrDefault(primaryFile.absolutePath)
+        val candidates = ArrayList<File>(2)
+        candidates.add(File(File(PersistentStorageResolver.internalBaseDir(), "visual"), "images_and_sets.json"))
+        PersistentStorageResolver.sdCardBaseDir(context)?.let { sd ->
+            candidates.add(File(File(sd, "visual"), "images_and_sets.json"))
+        }
+        for (cand in candidates) {
+            val candCanon = runCatching { cand.canonicalPath }.getOrDefault(cand.absolutePath)
+            if (candCanon == primaryCanon || !cand.isFile || cand.length() <= 0L) {
+                continue
+            }
+            val raw = AtomicFiles.readUtf8(cand)
+            if (!raw.isNullOrBlank()) {
+                return raw
+            }
+        }
+        return null
     }
 
     /** 再インストールやストレージ切替で file:// パスが変わった場合、現在の共有フォルダから同名画像を再解決する */

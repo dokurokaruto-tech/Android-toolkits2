@@ -968,7 +968,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         tvVisualCloudBadge = findViewById(R.id.tv_visual_cloud_badge)
         tvVisualCloudBadge.background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = 10f * resources.displayMetrics.density
-            setColor(Color.parseColor("#D0BCFF"))
+            setColor(Color.parseColor("#FA2D48"))
         }
         renderVisualCloudBtn(VisualCloudBtnState.IDLE)
         btnVisualCloudSync.setOnClickListener { onVisualCloudSyncClicked() }
@@ -3925,7 +3925,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                 tvVisualCloudBadge.visibility = View.GONE
                 ivVisualCloudIcon.visibility = View.VISIBLE
                 ivVisualCloudIcon.setImageResource(R.drawable.ic_music_cloud)
-                ivVisualCloudIcon.setColorFilter(Color.parseColor("#D0BCFF"))
+                ivVisualCloudIcon.setColorFilter(Color.parseColor("#FA2D48"))
             }
             VisualCloudBtnState.SCANNING -> {
                 ivVisualCloudIcon.visibility = View.GONE

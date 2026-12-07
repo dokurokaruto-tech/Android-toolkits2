@@ -669,11 +669,12 @@ internal object VisualCloudDiffSync {
             }
         }
 
-        val visualDir = PersistentStorageResolver.visualImagesDir(app)
-        visualDir.listFiles()?.forEach { f ->
-            if (f.isFile && f.length() > 0L) {
-                managedFileNames.add(f.name)
-                canonicalImageMatchKey(f.name)?.let(managedCanonicalKeys::add)
+        for (visualDir in ManagedVisualStorage.managedImageDirs(app)) {
+            visualDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.length() > 0L) {
+                    managedFileNames.add(f.name)
+                    canonicalImageMatchKey(f.name)?.let(managedCanonicalKeys::add)
+                }
             }
         }
 

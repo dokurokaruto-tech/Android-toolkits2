@@ -421,4 +421,45 @@ class CloudSyncAndStorageTest {
         assertNotNull("Vault 16-hex prefix should match original filename in JSON", matched)
         assertEquals(setOf("キャラB", "私服"), matched?.tags)
     }
+
+    @Test
+    fun managedVisualReconcileScansBothDirsAndPreservesTags() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dirA = File(context.cacheDir, "managed_reconcile_a").apply { deleteRecursively(); mkdirs() }
+        val dirB = File(context.cacheDir, "managed_reconcile_b").apply { deleteRecursively(); mkdirs() }
+        try {
+            val fileA1 = File(dirA, "20260616_050001_GEN_378.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val fileB1 = File(dirB, "20260616_050001_GEN_378.png").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val fileB2 = File(dirB, "20260701_120000_new_only.png").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+
+            val existing = listOf(
+                ImageEntry(
+                    uri = android.net.Uri.parse("file:///storage/emulated/0/Download/GEN_20260616_050001_378.png"),
+                    tags = mutableSetOf("キャラA", "水着"),
+                    description = "keep me",
+                    linkedChatId = "chat_9"
+                ),
+                ImageEntry(
+                    uri = android.net.Uri.parse("file:///storage/emulated/0/Download/orphaned_not_in_managed.png"),
+                    tags = mutableSetOf("orphan")
+                )
+            )
+
+            val reconciled = ManagedVisualStorage.reconcileEntries(existing, listOf(dirA, dirB))
+            assertEquals(2, reconciled.size)
+
+            val matched = reconciled.firstOrNull { it.uri == android.net.Uri.fromFile(fileA1) }
+            assertNotNull("Primary dir file should win and repoint existing entry", matched)
+            assertEquals(setOf("キャラA", "水着"), matched?.tags)
+            assertEquals("keep me", matched?.description)
+            assertEquals("chat_9", matched?.linkedChatId)
+
+            val newlyDiscovered = reconciled.firstOrNull { it.uri == android.net.Uri.fromFile(fileB2) }
+            assertNotNull("Secondary dir file should also be included", newlyDiscovered)
+            assertTrue("Duplicate in secondary dir must not appear twice", reconciled.none { it.uri == android.net.Uri.fromFile(fileB1) })
+        } finally {
+            dirA.deleteRecursively()
+            dirB.deleteRecursively()
+        }
+    }
 }

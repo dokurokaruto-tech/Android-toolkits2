@@ -5,14 +5,15 @@
     android:id="@+id/main"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="#0B0B0D"
     tools:context=".MainActivity">
 
     <!-- 複数選択モード用のアクションバー -->
     <LinearLayout
         android:id="@+id/selection_action_bar"
         android:layout_width="match_parent"
-        android:layout_height="64dp"
-        android:background="#1C1B1F"
+        android:layout_height="60dp"
+        android:background="#111113"
         android:orientation="horizontal"
         android:padding="8dp"
         android:gravity="center_vertical"
@@ -24,11 +25,11 @@
 
         <ImageButton
             android:id="@+id/btn_selection_close"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:src="@android:drawable/ic_menu_close_clear_cancel"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="#E6E1E5" />
+            app:tint="#F5F5F7" />
 
         <TextView
             android:id="@+id/tv_selection_count"
@@ -36,10 +37,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="1 selected"
-            android:textColor="#E6E1E5"
-            android:textSize="18sp"
+            android:textColor="#F5F5F7"
+            android:textSize="17sp"
             android:textStyle="bold"
-            android:layout_marginStart="16dp"
+            android:layout_marginStart="12dp"
             tools:ignore="HardcodedText" />
 
         <Button
@@ -47,34 +48,34 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="すべて選択"
-            android:textColor="#D0BCFF"
+            android:textColor="#FA2D48"
             android:textStyle="bold"
             android:backgroundTint="#00000000"
             tools:ignore="HardcodedText" />
 
         <ImageButton
             android:id="@+id/btn_selection_inspect"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:src="@android:drawable/ic_menu_view"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="#D0BCFF" />
+            app:tint="#F5F5F7" />
 
         <ImageButton
             android:id="@+id/btn_selection_tag"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:src="@android:drawable/ic_menu_edit"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="#D0BCFF" />
+            app:tint="#FA2D48" />
 
         <ImageButton
             android:id="@+id/btn_selection_delete"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:src="@android:drawable/ic_menu_delete"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="#FF3366" />
+            app:tint="#FF453A" />
     </LinearLayout>
 
     <!-- 操作バーのコンテナ -->
@@ -87,15 +88,18 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <!-- 全画像タブ専用の操作バー -->
+        <!-- 全画像タブ専用の操作バー（Apple Music 調の落ち着いたヘッダー） -->
         <LinearLayout
             android:id="@+id/all_images_action_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:padding="8dp"
-            android:background="#1C1B1F"
+            android:paddingStart="14dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:background="#0E0E10"
             android:visibility="visible">
 
             <TextView
@@ -103,49 +107,48 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:layout_marginStart="12dp"
                 android:text=""
-                android:textColor="#CAC4D0"
-                android:textSize="12sp"
+                android:textColor="#F5F5F7"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btn_quick_sort"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:text="クイックソート"
-                android:textColor="#D0BCFF"
-                android:textSize="12sp"
+                android:text="絞り込み"
+                android:textColor="#FA2D48"
+                android:textSize="12.5sp"
                 android:textAllCaps="false"
                 style="@style/Widget.Material3.Button.TextButton"
                 tools:ignore="HardcodedText" />
 
             <ImageButton
                 android:id="@+id/btn_sort_direction"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="16dp"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="10dp"
                 android:background="@drawable/bg_persona_item"
                 android:src="@android:drawable/arrow_up_float"
-                app:tint="#D0BCFF" />
+                app:tint="#F5F5F7" />
 
             <CheckBox
                 android:id="@+id/cb_show_tags"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="タグ表示"
-                android:textColor="#CAC4D0"
+                android:text="タグ"
+                android:textColor="#98989D"
                 android:button="@drawable/checkbox_minimal_selector"
                 android:paddingStart="6dp"
-                android:textSize="11sp"
+                android:textSize="11.5sp"
                 android:minHeight="0dp"
                 android:minWidth="0dp"
                 tools:ignore="HardcodedText" />
 
-            <!-- ビジュアル クラウド同期ボタン（音楽画面のクラウド同期ボタンと同等の4状態遷移） -->
+            <!-- ビジュアル クラウド同期ボタン（音楽画面と統一した Apple Music ローズアクセント） -->
             <FrameLayout
                 android:id="@+id/btn_visual_cloud_sync"
                 android:layout_width="36dp"
@@ -162,7 +165,7 @@
                     android:layout_height="22dp"
                     android:layout_gravity="center"
                     android:src="@drawable/ic_music_cloud"
-                    app:tint="#D0BCFF" />
+                    app:tint="#FA2D48" />
 
                 <ProgressBar
                     android:id="@+id/pb_visual_cloud_loading"
@@ -170,7 +173,7 @@
                     android:layout_width="20dp"
                     android:layout_height="20dp"
                     android:layout_gravity="center"
-                    android:indeterminateTint="#D0BCFF"
+                    android:indeterminateTint="#FA2D48"
                     android:visibility="gone" />
 
                 <TextView
@@ -182,7 +185,7 @@
                     android:minWidth="20dp"
                     android:paddingStart="6dp"
                     android:paddingEnd="6dp"
-                    android:textColor="#000000"
+                    android:textColor="#FFFFFF"
                     android:textSize="11sp"
                     android:textStyle="bold"
                     android:visibility="gone" />
@@ -196,8 +199,8 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:padding="8dp"
-            android:background="#1C1B1F"
+            android:padding="12dp"
+            android:background="#0E0E10"
             android:visibility="gone">
 
             <TextView
@@ -205,12 +208,17 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:layout_marginStart="16dp"
+                android:layout_marginStart="8dp"
                 android:text="イメージセット"
-                android:textColor="#E6E1E5"
-                android:textSize="16sp"
+                android:textColor="#F5F5F7"
+                android:textSize="18sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#1F1F23" />
     </LinearLayout>
 
     <FrameLayout
@@ -681,8 +689,8 @@
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:srcCompat="@android:drawable/ic_input_add"
-        android:backgroundTint="#4F378B"
-        app:tint="#E6E1E5" />
+        android:backgroundTint="#FA2D48"
+        app:tint="#FFFFFF" />
 
     <com.google.android.material.floatingactionbutton.FloatingActionButton
         android:id="@+id/fab_add_prompt_category"
@@ -694,8 +702,8 @@
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:srcCompat="@android:drawable/ic_input_add"
-        android:backgroundTint="#4F378B"
-        app:tint="#E6E1E5"
+        android:backgroundTint="#FA2D48"
+        app:tint="#FFFFFF"
         android:contentDescription="Civitaiからモデルを取り込む"
         tools:ignore="HardcodedText" />
 
@@ -703,8 +711,11 @@
         android:id="@+id/bottom_nav_visual"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:background="#1C1B1F"
+        android:background="@color/music_bottom_bar_bg"
         android:visibility="gone"
+        app:itemActiveIndicatorStyle="@null"
+        app:itemIconTint="@color/music_bottom_nav_tint"
+        app:itemTextColor="@color/music_bottom_nav_tint"
         app:labelVisibilityMode="labeled"
         app:menu="@menu/menu_visual_bottom_nav"
         app:layout_constraintBottom_toBottomOf="parent"
