@@ -53,13 +53,15 @@ internal object VisualCloudSyncDialog {
     private const val COLOR_BG = 0xFF000000.toInt()
     private const val COLOR_SURFACE = 0xFF1C1C1E.toInt()
     private const val COLOR_ELEVATED = 0xFF2C2C2E.toInt()
+    private const val COLOR_HAIRLINE = 0xFF38383A.toInt()
     private const val COLOR_DOCK = 0xFF111113.toInt()
-    private const val COLOR_ACCENT = 0xFFD0BCFF.toInt()
-    private const val COLOR_ACCENT_SOFT = 0x26D0BCFF
+    private const val COLOR_ACCENT = 0xFFFA2D48.toInt()
+    private const val COLOR_ACCENT_SOFT = 0x26FA2D48
     private const val COLOR_SECONDARY = 0xFF98989D.toInt()
     private const val COLOR_SUCCESS = 0xFF30D158.toInt()
-    private const val COLOR_CLOUD = 0xFF64D2FF.toInt()
-    private const val COLOR_UPLOAD = 0xFFFF9F0A.toInt()
+    private const val COLOR_CLOUD = 0xFF30D158.toInt()
+    private const val COLOR_UPLOAD = 0xFFFA2D48.toInt()
+    private const val COLOR_WARN = 0xFFFF9F0A.toInt()
     private const val COLOR_DANGER = 0xFFFF453A.toInt()
     private const val COLOR_SCRIM = 0xB3000000.toInt()
 
@@ -101,7 +103,7 @@ internal object VisualCloudSyncDialog {
             setPadding((4 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
             setOnClickListener { dialog.dismiss() }
         }
-        var currentLayout = SyncViewLayout.GRID_2
+        var currentLayout = SyncViewLayout.LIST
         val btnLayout = createNavPill(context, dp, currentLayout.label)
         val btnConfig = createNavPill(context, dp, "総合設定")
         val btnRescan = createNavPill(context, dp, "再確認")
@@ -132,12 +134,19 @@ internal object VisualCloudSyncDialog {
         }
         header.addView(tvSubtitle)
 
-        val tvStats = TextView(context).apply {
-            textSize = 12f
-            setTextColor(COLOR_ACCENT)
+        val statsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, (8 * dp).toInt(), 0, 0)
             visibility = View.GONE
         }
+        val tvStats = TextView(context).apply {
+            textSize = 12f
+            setTextColor(COLOR_SECONDARY)
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+            visibility = View.GONE
+        }
+        header.addView(statsRow)
         header.addView(tvStats)
         root.addView(header)
 
@@ -313,10 +322,28 @@ internal object VisualCloudSyncDialog {
             }
             presetRow.addView(pill)
         }
-        addPresetPill("双方向同期", VisualSyncPreset.BIDIRECTIONAL)
-        addPresetPill("クラウド優先", VisualSyncPreset.PREFER_CLOUD)
-        addPresetPill("端末優先", VisualSyncPreset.PREFER_DEVICE)
+        addPresetPill("自動判定（新しい方）", VisualSyncPreset.BIDIRECTIONAL)
+        addPresetPill("クラウドを優先", VisualSyncPreset.PREFER_CLOUD)
+        addPresetPill("この端末を優先", VisualSyncPreset.PREFER_DEVICE)
         addPresetPill("すべてスキップ", VisualSyncPreset.CLEAR_ALL)
+
+        fun makeStatChip(label: String, color: Int): TextView = TextView(context).apply {
+            text = label
+            textSize = 12f
+            setTextColor(color)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor((color and 0x00FFFFFF) or 0x22000000)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+        }
 
         fun bindScanResult(scan: VisualDiffScanResult) {
             scanLoadingBox.visibility = View.GONE
@@ -328,6 +355,7 @@ internal object VisualCloudSyncDialog {
             if (!scan.errorMessage.isNullOrBlank()) {
                 recycler.visibility = View.GONE
                 presetScroll.visibility = View.GONE
+                statsRow.visibility = View.GONE
                 tvStats.visibility = View.GONE
                 tvEmpty.visibility = View.VISIBLE
                 tvEmpty.setTextColor(COLOR_DANGER)
@@ -340,8 +368,17 @@ internal object VisualCloudSyncDialog {
                 return
             }
 
+            statsRow.removeAllViews()
+            val modCnt = scan.items.count { it.kind == VisualSyncKind.MODIFIED_IMAGE || it.kind == VisualSyncKind.METADATA_BUNDLE }
+            val cloudOnlyCnt = scan.items.count { it.kind == VisualSyncKind.CLOUD_ONLY_IMAGE }
+            val phoneOnlyCnt = scan.items.count { it.kind == VisualSyncKind.PHONE_ONLY_IMAGE || it.kind == VisualSyncKind.PHONE_ONLY_THUMB }
+            if (modCnt > 0) statsRow.addView(makeStatChip("変更あり ${modCnt}件", COLOR_WARN))
+            if (cloudOnlyCnt > 0) statsRow.addView(makeStatChip("クラウド新規 ${cloudOnlyCnt}件", COLOR_SUCCESS))
+            if (phoneOnlyCnt > 0) statsRow.addView(makeStatChip("未送信 ${phoneOnlyCnt}件", COLOR_ACCENT))
+            statsRow.visibility = if (statsRow.childCount > 0) View.VISIBLE else View.GONE
+
             tvStats.visibility = View.VISIBLE
-            tvStats.text = "端末画像 ${scan.localImageCount} / クラウド画像 ${scan.cloudImageCount} / タグ ${scan.localTagCount}↔${scan.cloudTagCount} / チャット ${scan.localChatCount}↔${scan.cloudChatCount}"
+            tvStats.text = "管理フォルダ画像 ${scan.syncedImageCount} / クラウド画像 ${scan.cloudImageCount} / タグ ${scan.localTagCount}↔${scan.cloudTagCount} / チャット ${scan.localChatCount}↔${scan.cloudChatCount}"
             adapter.accessToken = scan.accessToken
             syncItems.clear()
             syncItems.addAll(scan.items)
@@ -533,9 +570,15 @@ internal object VisualCloudSyncDialog {
             val card: LinearLayout,
             val ivThumb: ImageView,
             val tvThumbIcon: TextView,
+            val tvStatusDot: TextView,
             val tvTitle: TextView,
             val tvSub: TextView,
             val tvBadge: TextView,
+            val tvReasons: TextView,
+            val choiceRow: LinearLayout,
+            val btnUseCloud: TextView,
+            val btnUsePhone: TextView,
+            val btnUseSkip: TextView,
             val progressBar: ProgressBar
         ) : RecyclerView.ViewHolder(card)
 
@@ -566,20 +609,25 @@ internal object VisualCloudSyncDialog {
 
         private fun createListHolder(ctx: Context): ListHolder {
             val card = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding((10 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+                orientation = LinearLayout.VERTICAL
+                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
                 background = GradientDrawable().apply {
-                    cornerRadius = 14f * dp
+                    cornerRadius = 16f * dp
                     setColor(COLOR_SURFACE)
+                    setStroke((1 * dp).toInt().coerceAtLeast(1), COLOR_HAIRLINE)
                 }
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
                     val m = (4 * dp).toInt()
-                    setMargins(m, 0, m, (8 * dp).toInt())
+                    setMargins(m, 0, m, (10 * dp).toInt())
                 }
+            }
+
+            val topRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
 
             val thumbSize = (54 * dp).toInt()
@@ -618,19 +666,73 @@ internal object VisualCloudSyncDialog {
                     marginEnd = (10 * dp).toInt()
                 }
             }
-            val tvTitle = TextView(ctx).apply {
-                textSize = 13.5f
-                setTextColor(Color.WHITE)
+            val tvStatusDot = TextView(ctx).apply {
+                textSize = 11f
                 setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            }
+            val tvTitle = TextView(ctx).apply {
+                textSize = 14.5f
+                setTextColor(Color.WHITE)
+                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.MIDDLE
+                setPadding(0, (1 * dp).toInt(), 0, 0)
             }
             val tvSub = TextView(ctx).apply {
-                textSize = 11.5f
+                textSize = 12f
                 setTextColor(COLOR_SECONDARY)
-                maxLines = 2
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, (2 * dp).toInt(), 0, 0)
             }
+            textCol.addView(tvStatusDot)
+            textCol.addView(tvTitle)
+            textCol.addView(tvSub)
+
+            val tvBadge = TextView(ctx).apply {
+                textSize = 11.5f
+                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+                setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+            }
+            topRow.addView(thumbBox)
+            topRow.addView(textCol)
+            topRow.addView(tvBadge)
+            card.addView(topRow)
+
+            val tvReasons = TextView(ctx).apply {
+                textSize = 12f
+                setTextColor(0xFFC7C7CC.toInt())
+                setLineSpacing(3f * dp, 1f)
+                setPadding(0, (8 * dp).toInt(), 0, 0)
+                visibility = View.GONE
+            }
+            card.addView(tvReasons)
+
+            fun makeChoiceChip(label: String): TextView = TextView(ctx).apply {
+                text = label
+                textSize = 11.5f
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+                gravity = Gravity.CENTER
+                setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (6 * dp).toInt()
+                }
+            }
+            val btnUseCloud = makeChoiceChip("クラウドを採用")
+            val btnUsePhone = makeChoiceChip("端末を採用")
+            val btnUseSkip = makeChoiceChip("スキップ").apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = 0
+            }
+            val choiceRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, (10 * dp).toInt(), 0, 0)
+                visibility = View.GONE
+                addView(btnUseCloud)
+                addView(btnUsePhone)
+                addView(btnUseSkip)
+            }
+            card.addView(choiceRow)
+
             val progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 100
                 progress = 0
@@ -641,22 +743,14 @@ internal object VisualCloudSyncDialog {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     (4 * dp).toInt()
                 ).apply {
-                    topMargin = (5 * dp).toInt()
+                    topMargin = (8 * dp).toInt()
                 }
             }
-            textCol.addView(tvTitle)
-            textCol.addView(tvSub)
-            textCol.addView(progressBar)
-
-            val tvBadge = TextView(ctx).apply {
-                textSize = 11.5f
-                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
-                setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
-            }
-            card.addView(thumbBox)
-            card.addView(textCol)
-            card.addView(tvBadge)
-            return ListHolder(card, ivThumb, tvThumbIcon, tvTitle, tvSub, tvBadge, progressBar)
+            card.addView(progressBar)
+            return ListHolder(
+                card, ivThumb, tvThumbIcon, tvStatusDot, tvTitle, tvSub, tvBadge,
+                tvReasons, choiceRow, btnUseCloud, btnUsePhone, btnUseSkip, progressBar
+            )
         }
 
         private fun createGridHolder(ctx: Context, parent: ViewGroup): GridHolder {
@@ -766,6 +860,15 @@ internal object VisualCloudSyncDialog {
 
             when (holder) {
                 is ListHolder -> {
+                    val (dotLabel, dotColor) = when (item.kind) {
+                        VisualSyncKind.MODIFIED_IMAGE -> "● 変更あり" to COLOR_WARN
+                        VisualSyncKind.METADATA_BUNDLE -> "● 全体メタデータ差分" to COLOR_WARN
+                        VisualSyncKind.CLOUD_ONLY_IMAGE -> "● クラウドの新規画像" to COLOR_SUCCESS
+                        VisualSyncKind.PHONE_ONLY_IMAGE,
+                        VisualSyncKind.PHONE_ONLY_THUMB -> "● 未アップロード" to COLOR_ACCENT
+                    }
+                    holder.tvStatusDot.text = dotLabel
+                    holder.tvStatusDot.setTextColor(dotColor)
                     holder.tvTitle.text = item.title
                     holder.tvSub.text = item.subtitle
                     holder.tvBadge.text = badgeLabel
@@ -774,6 +877,47 @@ internal object VisualCloudSyncDialog {
                         cornerRadius = 12f * dp
                         setColor((badgeColor and 0x00FFFFFF) or 0x26000000)
                     }
+                    if (item.changeReasons.isNotEmpty()) {
+                        holder.tvReasons.visibility = View.VISIBLE
+                        holder.tvReasons.text = item.changeReasons.joinToString("\n") { "• $it" }
+                    } else {
+                        holder.tvReasons.visibility = View.GONE
+                    }
+
+                    val isBidirectional = item.kind == VisualSyncKind.MODIFIED_IMAGE ||
+                        item.kind == VisualSyncKind.METADATA_BUNDLE
+                    if (isBidirectional && !isQueued) {
+                        holder.choiceRow.visibility = View.VISIBLE
+                        fun styleChip(tv: TextView, selected: Boolean, activeColor: Int) {
+                            tv.setTextColor(if (selected) Color.WHITE else COLOR_SECONDARY)
+                            tv.background = GradientDrawable().apply {
+                                cornerRadius = 10f * dp
+                                setColor(if (selected) activeColor else COLOR_ELEVATED)
+                            }
+                        }
+                        styleChip(holder.btnUseCloud, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_SUCCESS)
+                        styleChip(holder.btnUsePhone, item.action == VisualSyncAction.PHONE_TO_DRIVE, COLOR_ACCENT)
+                        styleChip(holder.btnUseSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
+
+                        holder.btnUseCloud.setOnClickListener {
+                            item.action = VisualSyncAction.DRIVE_TO_PHONE
+                            notifyItemChanged(position)
+                            onChanged()
+                        }
+                        holder.btnUsePhone.setOnClickListener {
+                            item.action = VisualSyncAction.PHONE_TO_DRIVE
+                            notifyItemChanged(position)
+                            onChanged()
+                        }
+                        holder.btnUseSkip.setOnClickListener {
+                            item.action = VisualSyncAction.SKIP
+                            notifyItemChanged(position)
+                            onChanged()
+                        }
+                    } else {
+                        holder.choiceRow.visibility = View.GONE
+                    }
+
                     if (activePct != null) {
                         holder.progressBar.visibility = View.VISIBLE
                         holder.progressBar.isIndeterminate = activePct <= 0
@@ -782,7 +926,7 @@ internal object VisualCloudSyncDialog {
                         holder.progressBar.visibility = View.GONE
                     }
                     bindThumbnail(holder.ivThumb, holder.tvThumbIcon, item)
-                    holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.5f else 1f
+                    holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.55f else 1f
                     holder.card.setOnClickListener {
                         if (isQueued) {
                             return@setOnClickListener

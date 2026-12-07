@@ -63,7 +63,8 @@ internal data class CloudImageIndex(
 
 internal data class ImageMetaDiff(
     val summary: String,
-    val defaultAction: VisualSyncAction
+    val defaultAction: VisualSyncAction,
+    val changeReasons: List<String> = emptyList()
 )
 
 internal data class VisualSyncItem(
@@ -76,6 +77,9 @@ internal data class VisualSyncItem(
     val driveFileId: String? = null,
     val thumbnailUrl: String? = null,
     val cloudMeta: CloudImageMeta? = null,
+    val changeReasons: List<String> = emptyList(),
+    val localUpdatedAtMs: Long = 0L,
+    val cloudUpdatedAtMs: Long = 0L,
     var action: VisualSyncAction,
     val defaultAction: VisualSyncAction = action
 ) {
@@ -429,28 +433,54 @@ internal object VisualCloudDiffSync {
             localTagCount = localTags.size,
             cloudTagCount = cloudTags.size
         )
-        val reasons = ArrayList<String>(4)
+        val reasons = ArrayList<String>(5)
         if (tagsDiffer) {
-            reasons.add("タグ(端末${localTags.size}↔クラウド${cloudTags.size})")
+            val onlyCloud = (cloudTags - localTags).take(4)
+            val onlyLocal = (localTags - cloudTags).take(4)
+            val deltaParts = ArrayList<String>(2)
+            if (onlyCloud.isNotEmpty()) {
+                deltaParts.add("クラウド側 +${onlyCloud.joinToString(", ")}")
+            }
+            if (onlyLocal.isNotEmpty()) {
+                deltaParts.add("端末側 +${onlyLocal.joinToString(", ")}")
+            }
+            val detail = if (deltaParts.isNotEmpty()) "（${deltaParts.joinToString(" / ")}）" else ""
+            reasons.add("タグ差分: 端末 ${localTags.size}件 ↔ クラウド ${cloudTags.size}件$detail")
         }
         if (descDiffer) {
-            reasons.add("説明文")
+            reasons.add("説明文が異なります（端末 ${local.description.orEmpty().length}文字 ↔ クラウド ${cloud.description.orEmpty().length}文字）")
         }
         if (chatDiffer) {
-            reasons.add("チャット紐付け")
+            reasons.add("AIキャラチャット紐付けが異なります")
         }
         if (cropDiffer || activeDiffer) {
-            reasons.add("表示設定")
+            reasons.add("表示・クロップ設定が異なります")
         }
         val newerHint = if (defaultAction == VisualSyncAction.DRIVE_TO_PHONE) {
             "クラウドが新しい"
         } else {
             "端末が新しい"
         }
+        val timeLine = buildTimestampComparison(local.updatedAtMs, cloud.updatedAtMs, newerHint)
+        reasons.add(timeLine)
+
+        val shortSummary = if (tagsDiffer) {
+            "タグ(端末${localTags.size}↔クラウド${cloudTags.size}) · $newerHint"
+        } else {
+            "メタデータ変更 · $newerHint"
+        }
         return ImageMetaDiff(
-            summary = "${reasons.joinToString("・")} · $newerHint",
-            defaultAction = defaultAction
+            summary = shortSummary,
+            defaultAction = defaultAction,
+            changeReasons = reasons
         )
+    }
+
+    private fun buildTimestampComparison(localMs: Long, cloudMs: Long, newerHint: String): String {
+        val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.getDefault())
+        val localStr = if (localMs > 0L) fmt.format(java.util.Date(localMs)) else "未記録"
+        val cloudStr = if (cloudMs > 0L) fmt.format(java.util.Date(cloudMs)) else "未記録"
+        return "更新日時: $newerHint（端末 $localStr / クラウド $cloudStr）"
     }
 
     private fun resolveMetaDirection(
@@ -609,12 +639,19 @@ internal object VisualCloudDiffSync {
                 cloudCounts.chatCount > localChatCount ||
                 (localImages.isEmpty() && cloudCounts.imageCount > 0)
             val metaSubtitle = "端末: 画像${localImages.size} / タグ${localTagCount} / チャット${localChatCount}  ↔  クラウド: 画像${cloudCounts.imageCount} / タグ${cloudCounts.tagCount} / チャット${cloudCounts.chatCount}"
+            val metaReasons = listOf(
+                "画像インデックス: 端末 ${localImages.size}件 ↔ クラウド ${cloudCounts.imageCount}件",
+                "タグ定義: 端末 ${localTagCount}件 ↔ クラウド ${cloudCounts.tagCount}件",
+                "AIチャット履歴: 端末 ${localChatCount}件 ↔ クラウド ${cloudCounts.chatCount}件",
+                if (preferCloud) "推奨: クラウドを反映（クラウド側が多い）" else "推奨: この端末を反映（端末側が最新）"
+            )
             items.add(
                 VisualSyncItem(
                     id = "meta_bundle",
                     kind = VisualSyncKind.METADATA_BUNDLE,
                     title = "全画像インデックス・タグ・AIキャラチャット記録",
                     subtitle = metaSubtitle,
+                    changeReasons = metaReasons,
                     action = if (preferCloud) VisualSyncAction.DRIVE_TO_PHONE else VisualSyncAction.PHONE_TO_DRIVE
                 )
             )
@@ -678,6 +715,9 @@ internal object VisualCloudDiffSync {
                                 localUri = uriStr,
                                 cloudFileName = matchedRemoteName,
                                 cloudMeta = cloudMeta,
+                                changeReasons = metaDiff.changeReasons,
+                                localUpdatedAtMs = entry.updatedAtMs,
+                                cloudUpdatedAtMs = cloudMeta.updatedAtMs,
                                 action = metaDiff.defaultAction,
                                 defaultAction = metaDiff.defaultAction
                             )
@@ -717,6 +757,13 @@ internal object VisualCloudDiffSync {
             } else {
                 "クラウドのみ · タグ未登録"
             }
+            val cloudReasons = if (cloudMeta != null && cloudMeta.tags.isNotEmpty()) {
+                val preview = cloudMeta.tags.take(6).joinToString(", ")
+                val more = if (cloudMeta.tags.size > 6) " ほか${cloudMeta.tags.size - 6}件" else ""
+                listOf("復元されるタグ (${cloudMeta.tags.size}件): $preview$more")
+            } else {
+                listOf("クラウドの JSON にタグ未登録（画像本体のみ取得）")
+            }
             items.add(
                 VisualSyncItem(
                     id = "cloud_img_$driveId",
@@ -727,6 +774,8 @@ internal object VisualCloudDiffSync {
                     driveFileId = driveId,
                     thumbnailUrl = thumbUrl,
                     cloudMeta = cloudMeta,
+                    changeReasons = cloudReasons,
+                    cloudUpdatedAtMs = cloudMeta?.updatedAtMs ?: 0L,
                     action = VisualSyncAction.DRIVE_TO_PHONE
                 )
             )
