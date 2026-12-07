@@ -3422,8 +3422,8 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             )
             addView(
                 createSettingsRow(
-                    "💾 共通保存先ストレージ（音楽・壁紙 共通）",
-                    "$storageModeLabel・${storageSummary.activeRootDir.absolutePath}"
+                    "💾 保存先ストレージ・移住設定（音楽 / イラスト個別）",
+                    PersistentStorageResolver.buildShortSummary(this@MainActivity)
                 ) {
                     PersistentStorageResolver.showSettingsDialog(this@MainActivity) {
                         refreshAllUI()

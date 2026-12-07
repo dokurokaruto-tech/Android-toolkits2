@@ -107,6 +107,7 @@ internal object ChatSuggestProfileStore {
             .putString(KEY_ACTIVE_PROFILE_ID, selected.id)
             .putString(KEY_LEGACY_INSTRUCTIONS, selected.instructions)
             .apply()
+        DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 
     fun activate(context: Context, profileId: String): Boolean {

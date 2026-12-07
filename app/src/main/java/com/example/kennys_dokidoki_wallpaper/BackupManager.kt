@@ -188,6 +188,9 @@ object BackupManager {
                 root.put("diary_entries", diaryObj)
             }
 
+            // --- AI Character Chat Settings (User Persona, Suggest Profiles, Instructions, Memories) ---
+            root.put("ai_chat_settings", exportAiChatSettingsJson(context))
+
             // --- Cloud Media Vault Manifest ---
             val manifestJson = DriveBackupSync.exportManifestJson(context)
             if (manifestJson.length() > 0) {
@@ -437,6 +440,13 @@ object BackupManager {
                 }
             }
 
+            // --- Restore AI Character Chat Settings ---
+            if (root.has("ai_chat_settings")) {
+                root.optJSONObject("ai_chat_settings")?.let {
+                    importAiChatSettingsJson(context, it)
+                }
+            }
+
             // --- Restore Cloud Media Vault Manifest ---
             if (root.has("media_vault_manifest")) {
                 root.optJSONObject("media_vault_manifest")?.let {
@@ -448,6 +458,91 @@ object BackupManager {
         } catch (e: Exception) {
             Log.e("BackupManager", "Import failed", e)
             false
+        }
+    }
+
+    /** AIキャラチャット用（自分の性格/ペルソナ・サジェスト設定・各種指示書・記憶）を JSON 化する */
+    internal fun exportAiChatSettingsJson(context: Context): JSONObject {
+        val app = context.applicationContext
+        val personaPrefs = app.getSharedPreferences("user_persona_prefs", Context.MODE_PRIVATE)
+        val memoryPrefs = app.getSharedPreferences("memory_prefs", Context.MODE_PRIVATE)
+        val settingsPrefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+        val personaObj = JSONObject().apply {
+            personaPrefs.getString("personas_list", null)?.let { put("personas_list", it) }
+            personaPrefs.getString("active_persona_id", null)?.let { put("active_persona_id", it) }
+            personaPrefs.getString("persona_categories", null)?.let { put("persona_categories", it) }
+            personaPrefs.getString("persona_pool", null)?.let { put("persona_pool", it) }
+        }
+        val chatSettingsObj = JSONObject().apply {
+            val stringKeys = listOf(
+                ChatInstructionPolicy.ROLE_KEY,
+                ChatInstructionPolicy.SUGGEST_KEY,
+                "chat_suggest_custom_instructions",
+                "chat_suggest_profiles",
+                "chat_suggest_active_profile_id",
+                "chat_first_user_line_target_lengths",
+                "ai_system_prompt"
+            )
+            for (k in stringKeys) {
+                if (settingsPrefs.contains(k)) {
+                    settingsPrefs.getString(k, null)?.let { put(k, it) }
+                }
+            }
+            if (settingsPrefs.contains("chat_suggest_reply")) {
+                put("chat_suggest_reply", settingsPrefs.getBoolean("chat_suggest_reply", true))
+            }
+        }
+        return JSONObject().apply {
+            put("user_persona_prefs", personaObj)
+            memoryPrefs.getString("memories_list", null)?.let { put("memories_list", it) }
+            put("chat_settings", chatSettingsObj)
+        }
+    }
+
+    /** AIキャラチャット用の性格/ペルソナ・サジェスト・指示書・記憶を復元する */
+    internal fun importAiChatSettingsJson(context: Context, obj: JSONObject) {
+        val app = context.applicationContext
+        obj.optJSONObject("user_persona_prefs")?.let { personaObj ->
+            val edit = app.getSharedPreferences("user_persona_prefs", Context.MODE_PRIVATE).edit()
+            listOf("personas_list", "active_persona_id", "persona_categories", "persona_pool").forEach { key ->
+                if (personaObj.has(key) && !personaObj.isNull(key)) {
+                    edit.putString(key, personaObj.optString(key))
+                }
+            }
+            edit.apply()
+            UserPersonaManager.loadPersonas(app)
+        }
+        if (obj.has("memories_list") && !obj.isNull("memories_list")) {
+            val memRaw = obj.optString("memories_list")
+            if (memRaw.isNotBlank()) {
+                app.getSharedPreferences("memory_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("memories_list", memRaw)
+                    .apply()
+                MemoryManager.loadMemories(app)
+            }
+        }
+        obj.optJSONObject("chat_settings")?.let { cs ->
+            val edit = app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
+            val stringKeys = listOf(
+                ChatInstructionPolicy.ROLE_KEY,
+                ChatInstructionPolicy.SUGGEST_KEY,
+                "chat_suggest_custom_instructions",
+                "chat_suggest_profiles",
+                "chat_suggest_active_profile_id",
+                "chat_first_user_line_target_lengths",
+                "ai_system_prompt"
+            )
+            for (k in stringKeys) {
+                if (cs.has(k) && !cs.isNull(k)) {
+                    edit.putString(k, cs.optString(k))
+                }
+            }
+            if (cs.has("chat_suggest_reply")) {
+                edit.putBoolean("chat_suggest_reply", cs.optBoolean("chat_suggest_reply", true))
+            }
+            edit.apply()
         }
     }
 

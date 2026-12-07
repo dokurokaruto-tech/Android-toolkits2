@@ -92,13 +92,7 @@ internal object AppCloudSyncSettingsDialog {
 
         val btnStorage = MaterialButton(context).apply {
             fun updateStorageLabel() {
-                val summary = PersistentStorageResolver.getStatusSummary(context)
-                val modeName = when (summary.mode) {
-                    StorageLocationMode.AUTO -> "自動検出"
-                    StorageLocationMode.INTERNAL -> "内部ストレージ"
-                    StorageLocationMode.SD_CARD -> "SDカード"
-                }
-                text = "💾 共通保存先ストレージ: $modeName"
+                text = "💾 保存先・移住 (${PersistentStorageResolver.buildShortSummary(context)})"
             }
             updateStorageLabel()
             setOnClickListener {

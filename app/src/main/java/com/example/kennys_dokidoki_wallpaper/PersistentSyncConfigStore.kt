@@ -10,6 +10,8 @@ internal data class PersistedSyncConfig(
     val musicFolderId: String,
     val musicFolderName: String,
     val storageMode: StorageLocationMode,
+    val musicStorageMode: StorageLocationMode = storageMode,
+    val visualStorageMode: StorageLocationMode = storageMode,
     val autoBackupEnabled: Boolean
 )
 
@@ -52,12 +54,16 @@ internal object PersistentSyncConfigStore {
         }
         val (url, token) = MusicLibraryStore.loadDriveSyncConfigRaw(app)
         val folder = MusicLibraryStore.snapshot.value.driveFolders.firstOrNull()
+        val musicMode = PersistentStorageResolver.getMode(app, StorageDataCategory.MUSIC)
+        val visualMode = PersistentStorageResolver.getMode(app, StorageDataCategory.VISUAL)
         val cfg = PersistedSyncConfig(
             gasUrl = url,
             gasToken = token,
             musicFolderId = folder?.folderId.orEmpty(),
             musicFolderName = folder?.name.orEmpty(),
-            storageMode = PersistentStorageResolver.getMode(app),
+            storageMode = musicMode,
+            musicStorageMode = musicMode,
+            visualStorageMode = visualMode,
             autoBackupEnabled = DriveBackupSync.isAutoBackupEnabled(app)
         )
         val target = configFileUnder(PersistentStorageResolver.resolveBaseDir(app))
@@ -86,7 +92,8 @@ internal object PersistentSyncConfigStore {
         val raw = AtomicFiles.readUtf8(file) ?: return false
         val cfg = parse(raw) ?: return false
 
-        PersistentStorageResolver.setMode(app, cfg.storageMode)
+        PersistentStorageResolver.setMode(app, StorageDataCategory.MUSIC, cfg.musicStorageMode, persistToExternal = false)
+        PersistentStorageResolver.setMode(app, StorageDataCategory.VISUAL, cfg.visualStorageMode, persistToExternal = false)
         if (cfg.gasUrl.isNotBlank() || cfg.gasToken.isNotBlank()) {
             MusicLibraryStore.saveDriveSyncConfig(app, cfg.gasUrl, cfg.gasToken, persistToExternal = false)
         }
@@ -126,6 +133,8 @@ internal object PersistentSyncConfigStore {
             put("musicFolderId", cfg.musicFolderId)
             put("musicFolderName", cfg.musicFolderName)
             put("storageMode", cfg.storageMode.wireName)
+            put("musicStorageMode", cfg.musicStorageMode.wireName)
+            put("visualStorageMode", cfg.visualStorageMode.wireName)
             put("autoBackupEnabled", cfg.autoBackupEnabled)
             put("updatedAtMs", System.currentTimeMillis())
         }.toString(2)
@@ -133,12 +142,19 @@ internal object PersistentSyncConfigStore {
 
     internal fun parse(raw: String): PersistedSyncConfig? {
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val baseMode = StorageLocationMode.fromWire(obj.optString("storageMode", ""))
+        val musicMode = obj.optString("musicStorageMode", "").takeIf { it.isNotBlank() }
+            ?.let { StorageLocationMode.fromWire(it) } ?: baseMode
+        val visualMode = obj.optString("visualStorageMode", "").takeIf { it.isNotBlank() }
+            ?.let { StorageLocationMode.fromWire(it) } ?: baseMode
         return PersistedSyncConfig(
             gasUrl = obj.optString("gasUrl", "").trim(),
             gasToken = obj.optString("gasToken", "").trim(),
             musicFolderId = obj.optString("musicFolderId", "").trim(),
             musicFolderName = obj.optString("musicFolderName", "").trim(),
-            storageMode = StorageLocationMode.fromWire(obj.optString("storageMode", "")),
+            storageMode = baseMode,
+            musicStorageMode = musicMode,
+            visualStorageMode = visualMode,
             autoBackupEnabled = obj.optBoolean("autoBackupEnabled", false)
         )
     }

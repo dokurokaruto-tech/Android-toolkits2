@@ -214,6 +214,7 @@ object UserPersonaManager {
             .putString(KEY_PERSONAS, array.toString())
             .putString(KEY_ACTIVE_ID, activePersonaId)
             .apply()
+        DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 
     fun addPersona(context: Context, name: String, description: String, items: List<PersonaItem> = emptyList()): UserPersona {

@@ -188,4 +188,42 @@ class CloudSyncAndStorageTest {
         val batch4 = VisualCloudDiffSync.canonicalImageMatchKey("20261002_081313_294_GEN_964595c9_0004.png")
         assertTrue("Distinct batch indices must not collide", batch2 != batch4)
     }
+
+    @Test
+    fun musicAndVisualStorageModesAreIndependent() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val origMusic = PersistentStorageResolver.getMode(context, StorageDataCategory.MUSIC)
+        val origVisual = PersistentStorageResolver.getMode(context, StorageDataCategory.VISUAL)
+        try {
+            PersistentStorageResolver.setMode(context, StorageDataCategory.MUSIC, StorageLocationMode.SD_CARD, persistToExternal = false)
+            PersistentStorageResolver.setMode(context, StorageDataCategory.VISUAL, StorageLocationMode.INTERNAL, persistToExternal = false)
+            assertEquals(StorageLocationMode.SD_CARD, PersistentStorageResolver.getMode(context, StorageDataCategory.MUSIC))
+            assertEquals(StorageLocationMode.INTERNAL, PersistentStorageResolver.getMode(context, StorageDataCategory.VISUAL))
+
+            val cfg = PersistedSyncConfig(
+                gasUrl = "https://example.com",
+                gasToken = "tok",
+                musicFolderId = "fid",
+                musicFolderName = "Music",
+                storageMode = StorageLocationMode.SD_CARD,
+                musicStorageMode = StorageLocationMode.SD_CARD,
+                visualStorageMode = StorageLocationMode.INTERNAL,
+                autoBackupEnabled = true
+            )
+            val parsed = PersistentSyncConfigStore.parse(PersistentSyncConfigStore.serialize(cfg))
+            assertEquals(StorageLocationMode.SD_CARD, parsed?.musicStorageMode)
+            assertEquals(StorageLocationMode.INTERNAL, parsed?.visualStorageMode)
+        } finally {
+            PersistentStorageResolver.setMode(context, StorageDataCategory.MUSIC, origMusic, persistToExternal = false)
+            PersistentStorageResolver.setMode(context, StorageDataCategory.VISUAL, origVisual, persistToExternal = false)
+        }
+    }
+
+    @Test
+    fun aiChatSettingsRoundTripInBackupManager() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val exported = BackupManager.exportAiChatSettingsJson(context)
+        assertTrue(exported.has("user_persona_prefs"))
+        assertTrue(exported.has("chat_settings"))
+    }
 }
