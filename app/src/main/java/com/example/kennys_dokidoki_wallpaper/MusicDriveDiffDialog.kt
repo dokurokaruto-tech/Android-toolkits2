@@ -928,8 +928,14 @@ internal object MusicDriveDiffDialog {
                         }
                         SyncItemKind.MODIFIED -> {
                             val cand = item.diffCandidate!!
-                            h.tvBadge.text = if (cand.contentChanged) "● 変更あり" else "● タイトル変更"
-                            h.tvBadge.setTextColor(COLOR_WARN)
+                            h.tvBadge.text = when {
+                                cand.remoteJacketFile != null && !cand.contentChanged -> "● ジャケット追加"
+                                cand.contentChanged -> "● 変更あり"
+                                else -> "● タイトル変更"
+                            }
+                            h.tvBadge.setTextColor(
+                                if (cand.remoteJacketFile != null && !cand.contentChanged) COLOR_SUCCESS else COLOR_WARN
+                            )
                             h.tvTitle.text = cand.track.title
                             h.tvSubtitle.text = cand.track.artist
                             MusicArtworkBinder.bind(
@@ -938,7 +944,7 @@ internal object MusicDriveDiffDialog {
                                 cand.track.thumbPath,
                                 cand.track.artPath
                             )
-                            val showCompare = cand.contentChanged && cand.coverChanged
+                            val showCompare = cand.coverChanged && (cand.contentChanged || cand.remoteJacketFile != null)
                             h.compareRow.visibility = if (showCompare) View.VISIBLE else View.GONE
                             if (showCompare) {
                                 MusicArtworkBinder.bind(

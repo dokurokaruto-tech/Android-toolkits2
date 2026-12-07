@@ -50,11 +50,15 @@ internal data class UnifiedSyncItem(
             SyncAction.TRASH_DRIVE,
             SyncAction.SKIP
         )
-        SyncItemKind.MODIFIED -> listOf(
-            SyncAction.DRIVE_TO_PHONE,
-            SyncAction.PHONE_TO_DRIVE,
-            SyncAction.SKIP
-        )
+        SyncItemKind.MODIFIED -> if (diffCandidate?.remoteJacketFile != null && !diffCandidate.contentChanged) {
+            listOf(SyncAction.DRIVE_TO_PHONE, SyncAction.SKIP)
+        } else {
+            listOf(
+                SyncAction.DRIVE_TO_PHONE,
+                SyncAction.PHONE_TO_DRIVE,
+                SyncAction.SKIP
+            )
+        }
         SyncItemKind.PHONE_ONLY -> listOf(SyncAction.PHONE_TO_DRIVE, SyncAction.SKIP)
     }
 
@@ -109,6 +113,7 @@ internal data class TrackDiffCandidate(
     val nameChanged: Boolean,
     val expectedDriveName: String,
     val changeReasons: List<String>,
+    val remoteJacketFile: DriveFileMeta? = null,
     var selected: Boolean = true
 )
 
@@ -378,7 +383,50 @@ internal object MusicDriveDiffSync {
         }
         MusicFileHashCache.flushIfDirty(app)
 
-        if (changedItems.isEmpty()) {
+        val stageDir = stageDir(app)
+        stageDir.mkdirs()
+
+        val nameOnlyItems = changedItems.filter { !it.third }
+        val contentItems = changedItems.filter { it.third }
+        val candidates = Collections.synchronizedList(ArrayList<TrackDiffCandidate>(changedItems.size))
+
+        // 既存曲で端末側ジャケット未設定の曲について、Drive の「ジャケット」サブフォルダを確認する
+        val changedTrackIds = changedItems.mapTo(HashSet()) { it.first.id }
+        val coverlessTracks = localTracks.filter { track ->
+            track.id !in changedTrackIds &&
+                (track.artPath.isNullOrBlank() || !File(track.artPath).isFile)
+        }
+        val jacketMatches = ArrayList<Triple<MusicTrack, DriveFileMeta?, DriveFileMeta>>()
+        if (coverlessTracks.isNotEmpty()) {
+            val jacketFolders = remoteById.values.filter { meta ->
+                meta.md5Checksum.isBlank() &&
+                    (meta.name.equals("ジャケット", ignoreCase = true) ||
+                        meta.name.equals("jacket", ignoreCase = true) ||
+                        meta.name.equals("covers", ignoreCase = true))
+            }
+            if (jacketFolders.isNotEmpty()) {
+                onProgress("Drive の「ジャケット」フォルダを確認中...")
+                val jacketFiles = ArrayList<DriveFileMeta>()
+                for (jf in jacketFolders) {
+                    val entries = runCatching {
+                        GoogleDriveClient.listFolderFileMetaDirect(accessToken, jf.id)
+                    }.getOrDefault(emptyList())
+                    jacketFiles.addAll(entries)
+                }
+                if (jacketFiles.isNotEmpty()) {
+                    val jacketIndex = buildJacketIndex(jacketFiles)
+                    for (track in coverlessTracks) {
+                        val remoteAudio = track.driveFileId?.let { remoteById[it] }
+                        val matchedJacket = findBestJacketMatch(track, remoteAudio, jacketIndex)
+                        if (matchedJacket != null) {
+                            jacketMatches.add(Triple(track, remoteAudio, matchedJacket))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (changedItems.isEmpty() && jacketMatches.isEmpty()) {
             return@withContext DiffScanResult(
                 checkedTrackCount = checkedCount,
                 candidates = emptyList(),
@@ -388,12 +436,98 @@ internal object MusicDriveDiffSync {
             )
         }
 
-        val stageDir = stageDir(app)
-        stageDir.mkdirs()
-
-        val nameOnlyItems = changedItems.filter { !it.third }
-        val contentItems = changedItems.filter { it.third }
-        val candidates = Collections.synchronizedList(ArrayList<TrackDiffCandidate>(changedItems.size))
+        // 「ジャケット」フォルダで見つかった未設定曲のジャケット画像をステージング取得してプレビュー生成
+        if (jacketMatches.isNotEmpty()) {
+            val jSem = Semaphore(PREVIEW_PARALLELISM)
+            val jDone = AtomicInteger(0)
+            val jTotal = jacketMatches.size
+            onProgress("クラウドのジャケットを取得中 (0/$jTotal)...")
+            coroutineScope {
+                jacketMatches.map { (track, remoteAudio, jacketMeta) ->
+                    async(Dispatchers.IO) {
+                        jSem.withPermit {
+                            val ext = MusicDrivePolicy.extensionOf(jacketMeta.name).ifEmpty { "jpg" }
+                            val rawFile = File(stageDir, "${track.id}_jacket_raw.$ext")
+                            var downloaded = false
+                            for (attempt in 1..PREVIEW_DOWNLOAD_MAX_ATTEMPTS) {
+                                downloaded = runCatching {
+                                    GoogleDriveClient.downloadFileDirect(accessToken, jacketMeta.id, rawFile)
+                                    rawFile.isFile && rawFile.length() > 0L
+                                }.getOrDefault(false)
+                                if (downloaded) {
+                                    break
+                                }
+                                if (attempt < PREVIEW_DOWNLOAD_MAX_ATTEMPTS) {
+                                    delay(400L * attempt)
+                                }
+                            }
+                            var stagedArt: File? = null
+                            var stagedThumb: File? = null
+                            var remoteArtW = 0
+                            var remoteArtH = 0
+                            if (downloaded && rawFile.isFile) {
+                                val rawBytes = runCatching { rawFile.readBytes() }.getOrNull()
+                                if (rawBytes != null && rawBytes.isNotEmpty()) {
+                                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                                    remoteArtW = opts.outWidth.coerceAtLeast(0)
+                                    remoteArtH = opts.outHeight.coerceAtLeast(0)
+                                    val artDest = File(stageDir, "${track.id}_jacket_art.jpg")
+                                    val thumbDest = File(stageDir, "${track.id}_jacket_thumb.jpg")
+                                    val (savedArt, savedThumb) = MusicMetadataReader.saveArtFromBytes(
+                                        bytes = rawBytes,
+                                        artDestFile = artDest,
+                                        thumbDestFile = thumbDest
+                                    )
+                                    stagedArt = savedArt?.let { File(it) }
+                                    stagedThumb = savedThumb?.let { File(it) }
+                                }
+                            }
+                            val localFile = File(track.localPath)
+                            val fallbackMeta = ExtractedTrackMeta(
+                                title = track.title,
+                                artist = track.artist,
+                                album = track.album,
+                                durationMs = track.durationMs,
+                                artPath = stagedArt?.absolutePath,
+                                thumbPath = stagedThumb?.absolutePath
+                            )
+                            val resLabel = if (remoteArtW > 0 && remoteArtH > 0) {
+                                "${remoteArtW}×${remoteArtH}"
+                            } else {
+                                "画像あり"
+                            }
+                            candidates.add(
+                                TrackDiffCandidate(
+                                    track = track,
+                                    remoteMeta = remoteAudio ?: jacketMeta,
+                                    stagedAudioFile = null,
+                                    stagedArtFile = stagedArt,
+                                    stagedThumbFile = stagedThumb,
+                                    remoteExtracted = fallbackMeta,
+                                    localArtWidth = 0,
+                                    localArtHeight = 0,
+                                    remoteArtWidth = remoteArtW,
+                                    remoteArtHeight = remoteArtH,
+                                    localFileSizeBytes = localFile.length(),
+                                    remoteFileSizeBytes = remoteAudio?.sizeBytes ?: jacketMeta.sizeBytes,
+                                    localModifiedMs = localFile.lastModified(),
+                                    remoteModifiedMs = jacketMeta.modifiedTimeMs,
+                                    coverChanged = true,
+                                    contentChanged = false,
+                                    nameChanged = false,
+                                    expectedDriveName = remoteAudio?.name ?: expectedDriveFileName(track),
+                                    changeReasons = listOf("ジャケット追加 (端末 なし ↔ クラウド $resLabel · ${jacketMeta.name})"),
+                                    remoteJacketFile = jacketMeta
+                                )
+                            )
+                            val n = jDone.incrementAndGet()
+                            onProgress("クラウドのジャケットを取得中 ($n/$jTotal)...")
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
 
         // ファイル名のみ差分は MediaMetadataRetriever もダウンロードも不要で即構築する
         for ((track, remote, _) in nameOnlyItems) {
@@ -1015,6 +1149,8 @@ internal object MusicDriveDiffSync {
         for (cand in scan.candidates) {
             // 未編集曲のタイトル差分はクラウド側を初期選択し、それ以外は最終更新日時が新しい側を初期選択する
             val defaultAction = when {
+                cand.remoteJacketFile != null && !cand.contentChanged ->
+                    SyncAction.DRIVE_TO_PHONE
                 !cand.contentChanged && cand.nameChanged && !cand.track.titleEditedLocally ->
                     SyncAction.DRIVE_TO_PHONE
                 !cand.contentChanged && cand.nameChanged && cand.track.titleEditedLocally ->
@@ -1139,17 +1275,59 @@ internal object MusicDriveDiffSync {
             }
         }
 
-        // 2. クラウド → この端末（既存曲の内容反映 + タイトルのみ反映）
+        // 2. クラウド → この端末（既存曲の内容反映 + ジャケットのみ反映 + タイトルのみ反映）
         val localModTargets = activeItems
             .filter { it.kind == SyncItemKind.MODIFIED && it.action == SyncAction.DRIVE_TO_PHONE }
             .mapNotNull { it.diffCandidate }
         val localContentUpdates = localModTargets.filter { it.contentChanged }
-        val localNameOnlyUpdates = localModTargets.filter { !it.contentChanged && it.nameChanged }
+        val localJacketOnlyUpdates = localModTargets.filter { !it.contentChanged && it.remoteJacketFile != null }
+        val localNameOnlyUpdates = localModTargets.filter { !it.contentChanged && it.remoteJacketFile == null && it.nameChanged }
         var updatedLocal = if (localContentUpdates.isNotEmpty()) {
             onProgress("クラウドの変更をこの端末へ反映中 (${localContentUpdates.size}曲)...")
             applySelected(app, localContentUpdates)
         } else {
             0
+        }
+        if (localJacketOnlyUpdates.isNotEmpty()) {
+            onProgress("クラウドのジャケットを反映中 (${localJacketOnlyUpdates.size}曲)...")
+            val stageDir = stageDir(app).apply { mkdirs() }
+            for (cand in localJacketOnlyUpdates) {
+                val jacketMeta = cand.remoteJacketFile ?: continue
+                var bytes = cand.stagedArtFile?.takeIf { it.isFile }?.let { runCatching { it.readBytes() }.getOrNull() }
+                if (bytes == null || bytes.isEmpty()) {
+                    val tmpFile = File(stageDir, "${cand.track.id}_apply_jacket.img")
+                    val ok = runCatching {
+                        GoogleDriveClient.downloadFileDirect(accessToken, jacketMeta.id, tmpFile)
+                        tmpFile.isFile && tmpFile.length() > 0L
+                    }.getOrDefault(false)
+                    if (ok) {
+                        bytes = runCatching { tmpFile.readBytes() }.getOrNull()
+                    }
+                }
+                if (bytes == null || bytes.isEmpty()) {
+                    failed.incrementAndGet()
+                    continue
+                }
+                val artKey = "${cand.track.id}_${System.currentTimeMillis()}"
+                val artDest = MusicLibraryStore.artFileFor(app, artKey)
+                val thumbDest = MusicLibraryStore.thumbFileFor(app, artKey)
+                val (savedArt, savedThumb) = MusicMetadataReader.saveArtFromBytes(
+                    bytes = bytes,
+                    artDestFile = artDest,
+                    thumbDestFile = thumbDest
+                )
+                if (savedArt != null) {
+                    deleteOldFile(cand.track.artPath, savedArt)
+                    deleteOldFile(cand.track.thumbPath, savedThumb)
+                    MusicLibraryStore.upsertTrack(
+                        app,
+                        cand.track.copy(artPath = savedArt, thumbPath = savedThumb)
+                    )
+                    updatedLocal++
+                } else {
+                    failed.incrementAndGet()
+                }
+            }
         }
         for (cand in localNameOnlyUpdates) {
             val remoteTitle = cand.remoteMeta.name.substringBeforeLast('.').trim()
@@ -1442,6 +1620,93 @@ internal object MusicDriveDiffSync {
         val sec = totalSec % 60L
         val tenths = (clamped % 1000L) / 100L
         return String.format(Locale.US, "%d:%02d.%d", min, sec, tenths)
+    }
+
+    private data class JacketEntry(
+        val meta: DriveFileMeta,
+        val priority: Int
+    )
+
+    private class JacketIndex(
+        val exact: Map<String, JacketEntry>,
+        val normalized: Map<String, JacketEntry>
+    )
+
+    private val JACKET_NORM_STRIP = Regex("""[\s_\-・　\\/:*?"<>|]+""")
+    private val JACKET_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp")
+
+    private fun buildJacketIndex(files: List<DriveFileMeta>): JacketIndex {
+        val exact = HashMap<String, JacketEntry>()
+        val normalized = HashMap<String, JacketEntry>()
+        for (f in files) {
+            val ext = MusicDrivePolicy.extensionOf(f.name)
+            if (ext !in JACKET_IMAGE_EXTS) {
+                continue
+            }
+            val stem = f.name.substringBeforeLast('.').trim()
+            if (stem.isEmpty()) {
+                continue
+            }
+            val (base, priority) = when {
+                stem.endsWith("_4") && stem.length > 2 -> stem.dropLast(2).trim() to 3
+                stem.endsWith("_0") && stem.length > 2 -> stem.dropLast(2).trim() to 1
+                else -> stem to 2
+            }
+            if (base.isEmpty()) {
+                continue
+            }
+            val entry = JacketEntry(f, priority)
+            val exactKey = base.lowercase(Locale.ROOT)
+            val prevExact = exact[exactKey]
+            if (prevExact == null || entry.priority > prevExact.priority) {
+                exact[exactKey] = entry
+            }
+            val normKey = normalizeJacketKey(base)
+            if (normKey.isNotEmpty()) {
+                val prevNorm = normalized[normKey]
+                if (prevNorm == null || entry.priority > prevNorm.priority) {
+                    normalized[normKey] = entry
+                }
+            }
+        }
+        return JacketIndex(exact, normalized)
+    }
+
+    private fun findBestJacketMatch(
+        track: MusicTrack,
+        remoteAudio: DriveFileMeta?,
+        index: JacketIndex
+    ): DriveFileMeta? {
+        val rawKeys = ArrayList<String>(5)
+        rawKeys.add(track.title)
+        remoteAudio?.name?.substringBeforeLast('.')?.trim()?.let {
+            if (it.isNotEmpty()) rawKeys.add(it)
+        }
+        val localStem = File(track.localPath).nameWithoutExtension.trim()
+        if (localStem.isNotEmpty()) {
+            rawKeys.add(localStem)
+        }
+        val artist = track.artist.trim()
+        if (artist.isNotEmpty() && !artist.equals("Unknown Artist", ignoreCase = true)) {
+            rawKeys.add("${artist}_${track.title}")
+            rawKeys.add("$artist - ${track.title}")
+        }
+        for (k in rawKeys) {
+            val clean = k.trim()
+            if (clean.isEmpty()) continue
+            index.exact[clean.lowercase(Locale.ROOT)]?.let { return it.meta }
+        }
+        for (k in rawKeys) {
+            val norm = normalizeJacketKey(k)
+            if (norm.isEmpty()) continue
+            index.normalized[norm]?.let { return it.meta }
+        }
+        return null
+    }
+
+    private fun normalizeJacketKey(raw: String): String {
+        val sanitized = INVALID_FILENAME_CHARS.replace(raw.trim(), "_")
+        return JACKET_NORM_STRIP.replace(sanitized.lowercase(Locale.ROOT), "")
     }
 
     private fun formatShortDate(epochMs: Long): String {
