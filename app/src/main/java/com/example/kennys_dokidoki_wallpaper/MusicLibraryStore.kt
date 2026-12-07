@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 楽曲・プレイリスト・Google Drive フォルダ参照の永続化とインメモリ状態を管理する。
@@ -23,9 +25,14 @@ object MusicLibraryStore {
     private const val PREFS_DRIVE_SYNC = "music_drive_sync"
     private const val KEY_GAS_URL = "gas_web_app_url"
     private const val KEY_GAS_TOKEN = "gas_secret_token"
+    private const val PERSIST_THREAD_NAME = "MusicLibraryPersist"
 
     private val lock = Any()
     private var loaded = false
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, PERSIST_THREAD_NAME).apply { isDaemon = true }
+    }
+    private val pendingPersist = AtomicReference<Pair<Context, MusicLibrarySnapshot>?>(null)
 
     private val _snapshot = MutableStateFlow(MusicLibrarySnapshot())
     val snapshot: StateFlow<MusicLibrarySnapshot> = _snapshot.asStateFlow()
@@ -479,7 +486,7 @@ object MusicLibraryStore {
 
     fun markPlayed(context: Context, trackId: String) {
         val now = System.currentTimeMillis()
-        update(context) { current ->
+        update(context, triggerAutoBackup = false) { current ->
             current.copy(
                 tracks = current.tracks.map { track ->
                     if (track.id == trackId) track.copy(lastPlayedAtMs = now) else track
@@ -635,16 +642,33 @@ object MusicLibraryStore {
         transform: (MusicLibrarySnapshot) -> MusicLibrarySnapshot
     ) {
         val app = context.applicationContext
-        synchronized(lock) {
+        val next = synchronized(lock) {
             if (!loaded) {
                 ensureLoaded(app)
             }
-            val next = transform(_snapshot.value)
-            _snapshot.value = next
-            AtomicFiles.writeUtf8(libraryFile(app), serializeSnapshot(next))
+            val updated = transform(_snapshot.value)
+            _snapshot.value = updated
+            updated
         }
+        // Coalesce disk serialization off the caller thread so UI playback never stalls on FUSE I/O.
+        enqueuePersist(app, next)
         if (triggerAutoBackup) {
             DriveBackupSync.scheduleAutoBackupIfEnabled(app)
+        }
+    }
+
+    private fun enqueuePersist(app: Context, snapshot: MusicLibrarySnapshot) {
+        val prev = pendingPersist.getAndSet(app to snapshot)
+        if (prev != null) {
+            return
+        }
+        persistExecutor.execute {
+            while (true) {
+                val item = pendingPersist.getAndSet(null) ?: break
+                runCatching {
+                    AtomicFiles.writeUtf8(libraryFile(item.first), serializeSnapshot(item.second))
+                }
+            }
         }
     }
 

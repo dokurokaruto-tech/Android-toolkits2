@@ -4,6 +4,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 音楽プレイヤーの再生キュー・直前再生曲・再生モードの永続化と復元を担うストア。
@@ -36,8 +38,15 @@ internal object MusicPlaybackStateStore {
     private const val KEY_QUEUE_INDEX = "queueIndex"
     private const val KEY_QUEUE_LABEL = "queueLabel"
     private const val KEY_PLAYBACK_MODE = "playbackMode"
+    private const val PERSIST_THREAD_NAME = "MusicPlaybackPersist"
+
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, PERSIST_THREAD_NAME).apply { isDaemon = true }
+    }
+    private val pendingSave = AtomicReference<Pair<Context, PersistedPlaybackState>?>(null)
 
     fun save(context: Context, state: MusicPlaybackState, originalQueue: List<MusicTrack>) {
+        val app = context.applicationContext
         val persisted = PersistedPlaybackState(
             queueTrackIds = state.queue.map { it.id },
             originalQueueTrackIds = originalQueue.map { it.id },
@@ -46,8 +55,18 @@ internal object MusicPlaybackStateStore {
             queueLabel = state.queueLabel.ifBlank { DEFAULT_QUEUE_LABEL },
             playbackMode = state.playbackMode
         )
-        runCatching {
-            AtomicFiles.writeUtf8(stateFile(context), encode(persisted))
+        // Persist asynchronously and coalesce rapid track skips to prevent main-thread ANRs.
+        val prev = pendingSave.getAndSet(app to persisted)
+        if (prev != null) {
+            return
+        }
+        persistExecutor.execute {
+            while (true) {
+                val item = pendingSave.getAndSet(null) ?: break
+                runCatching {
+                    AtomicFiles.writeUtf8(stateFile(item.first), encode(item.second))
+                }
+            }
         }
     }
 
@@ -57,10 +76,14 @@ internal object MusicPlaybackStateStore {
     }
 
     fun clear(context: Context) {
-        runCatching {
-            val file = stateFile(context)
-            if (file.exists()) {
-                file.delete()
+        val app = context.applicationContext
+        pendingSave.set(null)
+        persistExecutor.execute {
+            runCatching {
+                val file = stateFile(app)
+                if (file.exists()) {
+                    file.delete()
+                }
             }
         }
     }

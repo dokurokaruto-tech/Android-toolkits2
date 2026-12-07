@@ -423,7 +423,10 @@ object MusicPlayerController {
             queue = updatedQueue,
             queueIndex = newIndex
         )
-        if (updatedQueue != current.queue || updatedTrack != current.currentTrack || newIndex != current.queueIndex) {
+        val queueIdsChanged = updatedQueue.size != current.queue.size ||
+            updatedQueue.indices.any { updatedQueue[it].id != current.queue[it].id }
+        val currentIdChanged = updatedTrack?.id != current.currentTrack?.id
+        if (queueIdsChanged || currentIdChanged || newIndex != current.queueIndex) {
             persistCurrentState()
         }
     }

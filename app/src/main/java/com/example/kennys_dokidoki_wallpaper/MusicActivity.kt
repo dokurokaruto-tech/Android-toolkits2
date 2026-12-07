@@ -346,11 +346,15 @@ class MusicActivity : AppCompatActivity() {
                 viewHolder.itemView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 draggingTagTracks = false
                 val tagScreen = detailScreen as? DetailScreen.Tag ?: return
-                MusicLibraryStore.setTagTrackOrder(
-                    this@MusicActivity,
-                    tagScreen.tagName,
-                    detailTrackAdapter.currentTrackIds()
-                )
+                val orderedIds = detailTrackAdapter.currentTrackIds()
+                // clearView can run during RecyclerView layout detach; defer store update past layout.
+                rv.post {
+                    MusicLibraryStore.setTagTrackOrder(
+                        this@MusicActivity,
+                        tagScreen.tagName,
+                        orderedIds
+                    )
+                }
             }
         })
         detailTouchHelper.attachToRecyclerView(recyclerDetail)
@@ -871,7 +875,13 @@ class MusicActivity : AppCompatActivity() {
             recyclerDetail.layoutManager = LinearLayoutManager(this)
             recyclerDetail.adapter = detailTrackAdapter
         }
-        detailTrackAdapter.submit(tracks, currentId, enableReorder)
+        if (recyclerDetail.isComputingLayout) {
+            recyclerDetail.post {
+                detailTrackAdapter.submit(tracks, currentId, enableReorder)
+            }
+        } else {
+            detailTrackAdapter.submit(tracks, currentId, enableReorder)
+        }
         tvDetailEmpty.visibility = if (tracks.isEmpty()) View.VISIBLE else View.GONE
         tvDetailEmpty.text = emptyMsg
     }
