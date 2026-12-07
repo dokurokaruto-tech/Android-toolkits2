@@ -154,7 +154,7 @@ internal object MusicFileHashCache {
     }
 
     private fun cacheFile(context: Context): File {
-        val dir = File(context.applicationContext.filesDir, DIR_MUSIC)
+        val dir = PersistentStorageResolver.musicDir(context.applicationContext)
         if (!dir.exists()) {
             dir.mkdirs()
         }

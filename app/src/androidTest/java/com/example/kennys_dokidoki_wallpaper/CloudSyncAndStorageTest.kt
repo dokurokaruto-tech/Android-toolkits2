@@ -1,0 +1,92 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+@RunWith(AndroidJUnit4::class)
+class CloudSyncAndStorageTest {
+
+    @Test
+    fun persistentStorageResolvesRelocatedFileByName() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempDir = File(context.cacheDir, "storage_resolve_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            val relocated = File(tempDir, "sample_track.ogg").apply {
+                writeText("dummy-audio")
+            }
+            val oldRecordedPath = "/storage/old_volume/MyDigitalRecord/music/audio/sample_track.ogg"
+            val resolved = PersistentStorageResolver.resolveExistingFile(oldRecordedPath, tempDir)
+            assertNotNull("Relocated file should resolve by filename", resolved)
+            assertEquals(relocated.absolutePath, resolved?.absolutePath)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun storageModePersistsAndRestores() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val original = PersistentStorageResolver.getMode(context)
+        try {
+            PersistentStorageResolver.setMode(context, StorageLocationMode.SD_CARD)
+            assertEquals(StorageLocationMode.SD_CARD, PersistentStorageResolver.getMode(context))
+
+            PersistentStorageResolver.setMode(context, StorageLocationMode.INTERNAL)
+            assertEquals(StorageLocationMode.INTERNAL, PersistentStorageResolver.getMode(context))
+
+            PersistentStorageResolver.setMode(context, StorageLocationMode.AUTO)
+            assertEquals(StorageLocationMode.AUTO, PersistentStorageResolver.getMode(context))
+        } finally {
+            PersistentStorageResolver.setMode(context, original)
+        }
+    }
+
+    @Test
+    fun visualCloudPresetAppliesExpectedActions() {
+        val items = listOf(
+            VisualSyncItem(
+                id = "m1",
+                kind = VisualSyncKind.METADATA_BUNDLE,
+                title = "Meta",
+                subtitle = "",
+                action = VisualSyncAction.SKIP
+            ),
+            VisualSyncItem(
+                id = "c1",
+                kind = VisualSyncKind.CLOUD_ONLY_IMAGE,
+                title = "cloud.png",
+                subtitle = "",
+                action = VisualSyncAction.SKIP
+            ),
+            VisualSyncItem(
+                id = "p1",
+                kind = VisualSyncKind.PHONE_ONLY_IMAGE,
+                title = "local.png",
+                subtitle = "",
+                action = VisualSyncAction.SKIP
+            )
+        )
+
+        VisualCloudDiffSync.applyPreset(items, VisualSyncPreset.PREFER_CLOUD)
+        assertEquals(VisualSyncAction.DRIVE_TO_PHONE, items[0].action)
+        assertEquals(VisualSyncAction.DRIVE_TO_PHONE, items[1].action)
+        assertEquals(VisualSyncAction.SKIP, items[2].action)
+
+        VisualCloudDiffSync.applyPreset(items, VisualSyncPreset.PREFER_DEVICE)
+        assertEquals(VisualSyncAction.PHONE_TO_DRIVE, items[0].action)
+        assertEquals(VisualSyncAction.SKIP, items[1].action)
+        assertEquals(VisualSyncAction.PHONE_TO_DRIVE, items[2].action)
+
+        VisualCloudDiffSync.applyPreset(items, VisualSyncPreset.CLEAR_ALL)
+        assertTrue(items.all { it.action == VisualSyncAction.SKIP })
+    }
+}

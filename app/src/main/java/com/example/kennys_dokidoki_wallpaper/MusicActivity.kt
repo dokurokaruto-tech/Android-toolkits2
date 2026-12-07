@@ -1092,6 +1092,7 @@ class MusicActivity : AppCompatActivity() {
         popup.menu.add(0, 8, 2, "Artwork Manager")
         popup.menu.add(0, 3, 3, "Add Local Audio")
         popup.menu.add(0, 4, 4, "Drive Sync Settings (GAS)")
+        popup.menu.add(0, 9, 5, "Storage Location")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
@@ -1099,6 +1100,7 @@ class MusicActivity : AppCompatActivity() {
                 8 -> MusicCoverManagerSheet.show(this)
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))
                 4 -> MusicTrackEditDialog.showDriveConfigDialog(this)
+                9 -> PersistentStorageResolver.showSettingsDialog(this)
             }
             true
         }

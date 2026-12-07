@@ -34,19 +34,45 @@ object MusicLibraryStore {
         val app = context.applicationContext
         synchronized(lock) {
             if (!loaded) {
-                val raw = AtomicFiles.readUtf8(libraryFile(app))
-                val parsed = if (raw != null) parseSnapshot(raw) else MusicLibrarySnapshot()
-                // 物理ファイルが消えた曲は静かに除外して不整合を防ぐ。
-                val validTracks = parsed.tracks.filter { File(it.localPath).isFile }
-                val validIds = validTracks.mapTo(mutableSetOf()) { it.id }
-                val cleanPlaylists = parsed.playlists.map { pl ->
-                    pl.copy(trackIds = pl.trackIds.filter { it in validIds })
-                }
-                _snapshot.value = parsed.copy(tracks = validTracks, playlists = cleanPlaylists)
+                loadFromDiskLocked(app)
                 loaded = true
             }
         }
         MusicPlayerController.ensureRestored(app, _snapshot.value.tracks)
+    }
+
+    /** ストレージ設定変更や権限付与後に、現在の共有フォルダから再読み込みする */
+    fun reloadFromStorage(context: Context) {
+        val app = context.applicationContext
+        synchronized(lock) {
+            loadFromDiskLocked(app)
+            loaded = true
+        }
+        MusicPlayerController.ensureRestored(app, _snapshot.value.tracks)
+    }
+
+    private fun loadFromDiskLocked(app: Context) {
+        val raw = AtomicFiles.readUtf8(libraryFile(app))
+        val parsed = if (raw != null) parseSnapshot(raw) else MusicLibrarySnapshot()
+        val audioDir = File(musicRoot(app), DIR_AUDIO)
+        val artDir = File(musicRoot(app), DIR_ART)
+        // 再インストールやストレージ切替で旧パスが無効でも、同名ファイルから自動再解決する
+        val validTracks = parsed.tracks.mapNotNull { track ->
+            val resolvedAudio = PersistentStorageResolver.resolveExistingFile(track.localPath, audioDir)
+                ?: return@mapNotNull null
+            val resolvedArt = PersistentStorageResolver.resolveExistingFile(track.artPath, artDir)?.absolutePath
+                ?: track.artPath
+            if (resolvedAudio.absolutePath != track.localPath || resolvedArt != track.artPath) {
+                track.copy(localPath = resolvedAudio.absolutePath, artPath = resolvedArt)
+            } else {
+                track
+            }
+        }
+        val validIds = validTracks.mapTo(mutableSetOf()) { it.id }
+        val cleanPlaylists = parsed.playlists.map { pl ->
+            pl.copy(trackIds = pl.trackIds.filter { it in validIds })
+        }
+        _snapshot.value = parsed.copy(tracks = validTracks, playlists = cleanPlaylists)
     }
 
     fun audioFileFor(context: Context, trackId: String, extension: String): File {
@@ -558,7 +584,7 @@ object MusicLibraryStore {
         DriveBackupSync.scheduleAutoBackupIfEnabled(app)
     }
 
-    private fun musicRoot(context: Context): File = File(context.filesDir, DIR_MUSIC)
+    private fun musicRoot(context: Context): File = PersistentStorageResolver.musicDir(context)
     private fun libraryFile(context: Context): File = File(musicRoot(context), FILE_LIBRARY)
 
     private fun serializeSnapshot(snapshot: MusicLibrarySnapshot): String {

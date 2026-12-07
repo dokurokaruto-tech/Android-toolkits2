@@ -873,13 +873,21 @@ internal object DriveBackupSync {
         rec: VaultMediaRecord,
         subDir: String
     ): Uri? {
-        val dir = File(app.filesDir, subDir)
+        val dir = when (subDir) {
+            RESTORED_IMAGES_DIR -> PersistentStorageResolver.visualImagesDir(app)
+            RESTORED_THUMBS_DIR -> PersistentStorageResolver.visualThumbsDir(app)
+            else -> File(PersistentStorageResolver.resolveBaseDir(app), subDir)
+        }
         if (!dir.exists()) {
             dir.mkdirs()
         }
         val destFile = File(dir, rec.cloudFileName)
         if (destFile.isFile && destFile.length() > 0L) {
             return Uri.fromFile(destFile)
+        }
+        val legacyFile = File(File(app.filesDir, subDir), rec.cloudFileName)
+        if (legacyFile.isFile && legacyFile.length() > 0L) {
+            return Uri.fromFile(legacyFile)
         }
         return if (downloadToExactFile(url, token, rec, destFile)) Uri.fromFile(destFile) else null
     }
@@ -948,7 +956,7 @@ internal object DriveBackupSync {
     }
 
     private fun loadManifest(app: Context): Map<String, VaultMediaRecord> = synchronized(manifestLock) {
-        val file = File(app.filesDir, MANIFEST_FILE)
+        val file = PersistentStorageResolver.vaultManifestFile(app)
         val raw = AtomicFiles.readUtf8(file) ?: return emptyMap()
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
         val map = HashMap<String, VaultMediaRecord>()
@@ -976,7 +984,7 @@ internal object DriveBackupSync {
                 }
             )
         }
-        AtomicFiles.writeUtf8(File(app.filesDir, MANIFEST_FILE), root.toString())
+        AtomicFiles.writeUtf8(PersistentStorageResolver.vaultManifestFile(app), root.toString())
     }
 
     private fun readUriBytes(app: Context, uri: Uri): ByteArray? = runCatching {

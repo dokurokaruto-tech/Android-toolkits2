@@ -169,7 +169,7 @@ internal object MusicPlaybackStateStore {
     }
 
     private fun stateFile(context: Context): File {
-        val dir = File(context.applicationContext.filesDir, DIR_MUSIC)
+        val dir = PersistentStorageResolver.musicDir(context.applicationContext)
         if (!dir.exists()) {
             dir.mkdirs()
         }

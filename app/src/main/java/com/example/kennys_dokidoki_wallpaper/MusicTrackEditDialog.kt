@@ -191,8 +191,11 @@ internal class MusicTrackEditDialog(
 
     companion object {
         fun showDriveConfigDialog(context: Context, onSaved: () -> Unit = {}) {
+            MusicLibraryStore.ensureLoaded(context)
             val (currentUrl, currentToken) = MusicLibraryStore.loadDriveSyncConfig(context)
-            val pad = (18 * context.resources.displayMetrics.density).toInt()
+            val currentFolder = MusicLibraryStore.snapshot.value.driveFolders.firstOrNull()
+            val dp = context.resources.displayMetrics.density
+            val pad = (18 * dp).toInt()
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(pad, pad / 2, pad, 0)
@@ -207,17 +210,67 @@ internal class MusicTrackEditDialog(
                 setSingleLine(true)
                 setText(currentToken)
             }
+            val etFolder = EditText(context).apply {
+                hint = "Music Drive Folder URL or Folder ID"
+                setSingleLine(true)
+                setText(currentFolder?.url.orEmpty())
+            }
+            val tvFolderStatus = TextView(context).apply {
+                textSize = 12f
+                setPadding(0, (4 * dp).toInt(), 0, (8 * dp).toInt())
+                text = if (currentFolder != null) {
+                    "現在の音楽同期フォルダ: ${currentFolder.name} (${currentFolder.folderId})"
+                } else {
+                    "音楽同期フォルダ未登録: Drive フォルダの共有URLまたはIDを入力してください"
+                }
+            }
+            val btnStorage = MaterialButton(context).apply {
+                text = "保存先ストレージ設定 (${PersistentStorageResolver.getMode(context).name})"
+                setOnClickListener {
+                    PersistentStorageResolver.showSettingsDialog(context) {
+                        text = "保存先ストレージ設定 (${PersistentStorageResolver.getMode(context).name})"
+                    }
+                }
+            }
             container.addView(etUrl)
             container.addView(etToken)
+            container.addView(etFolder)
+            container.addView(tvFolderStatus)
+            container.addView(btnStorage)
 
             MaterialAlertDialogBuilder(context)
                 .setTitle("Drive Sync Settings (GAS)")
-                .setMessage("Enter the deployed Web App URL and token for tools/google_drive_overwrite.gs.")
+                .setMessage("GAS Web App URL・トークンと、音楽同期対象の Google Drive フォルダを設定します。")
                 .setView(container)
                 .setPositiveButton("Save") { _, _ ->
                     val url = etUrl.text?.toString().orEmpty().trim()
                     val token = etToken.text?.toString().orEmpty().trim()
+                    val folderRaw = etFolder.text?.toString().orEmpty().trim()
                     MusicLibraryStore.saveDriveSyncConfig(context, url, token)
+
+                    if (folderRaw.isNotEmpty()) {
+                        val folderId = MusicDrivePolicy.extractFolderId(folderRaw)
+                        if (folderId != null) {
+                            val folderName = if (currentFolder?.folderId == folderId) {
+                                currentFolder.name
+                            } else {
+                                "Google Drive"
+                            }
+                            MusicLibraryStore.saveDriveFolder(
+                                context = context,
+                                folderId = folderId,
+                                url = MusicDrivePolicy.folderShareUrl(folderId),
+                                name = folderName
+                            )
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Drive フォルダ URL/ID の形式が不正です（URL とトークンのみ保存）",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+
                     if (url.isNotEmpty() && token.isNotEmpty()) {
                         DriveBackupSync.enableAndSyncAfterConfig(context)
                         Toast.makeText(context, "Drive sync saved & auto-backup enabled", Toast.LENGTH_LONG).show()

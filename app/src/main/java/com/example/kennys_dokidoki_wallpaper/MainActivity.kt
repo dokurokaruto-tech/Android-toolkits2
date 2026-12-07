@@ -102,6 +102,20 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     private lateinit var allImagesActionBar: LinearLayout
     private lateinit var imageSetsActionBar: LinearLayout
     private lateinit var cbShowTags: CheckBox
+    private lateinit var btnVisualCloudSync: View
+    private lateinit var ivVisualCloudIcon: ImageView
+    private lateinit var pbVisualCloudLoading: ProgressBar
+    private lateinit var tvVisualCloudBadge: TextView
+
+    private enum class VisualCloudBtnState {
+        IDLE,
+        SCANNING,
+        HAS_CHANGES,
+        UP_TO_DATE
+    }
+
+    private var visualCloudState: VisualCloudBtnState = VisualCloudBtnState.IDLE
+    private var cachedVisualScan: VisualDiffScanResult? = null
     private lateinit var btnSortDirection: ImageButton
     private lateinit var btnPrioritySort: ImageButton
     private lateinit var tvFilterCount: TextView
@@ -929,6 +943,16 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
 
         cbShowTags = findViewById(R.id.cb_show_tags)
+        btnVisualCloudSync = findViewById(R.id.btn_visual_cloud_sync)
+        ivVisualCloudIcon = findViewById(R.id.iv_visual_cloud_icon)
+        pbVisualCloudLoading = findViewById(R.id.pb_visual_cloud_loading)
+        tvVisualCloudBadge = findViewById(R.id.tv_visual_cloud_badge)
+        tvVisualCloudBadge.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 10f * resources.displayMetrics.density
+            setColor(Color.parseColor("#D0BCFF"))
+        }
+        renderVisualCloudBtn(VisualCloudBtnState.IDLE)
+        btnVisualCloudSync.setOnClickListener { onVisualCloudSyncClicked() }
         btnSortDirection = findViewById(R.id.btn_sort_direction)
         btnPrioritySort = findViewById(R.id.btn_priority_sort)
         tvFilterCount = findViewById(R.id.tv_filter_count)
@@ -3583,6 +3607,91 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         DriveVaultDialog(this) {
             refreshAllUI()
         }.show()
+    }
+
+    private fun onVisualCloudSyncClicked() {
+        when (visualCloudState) {
+            VisualCloudBtnState.IDLE -> startVisualCloudCheck()
+            VisualCloudBtnState.SCANNING,
+            VisualCloudBtnState.HAS_CHANGES,
+            VisualCloudBtnState.UP_TO_DATE -> openVisualCloudDialog()
+        }
+    }
+
+    private fun startVisualCloudCheck() {
+        renderVisualCloudBtn(VisualCloudBtnState.SCANNING)
+        lifecycleScope.launch {
+            val scan = VisualCloudDiffSync.scanDiffs(this@MainActivity) {}
+            if (!scan.errorMessage.isNullOrBlank()) {
+                cachedVisualScan = null
+                renderVisualCloudBtn(VisualCloudBtnState.IDLE)
+                VisualCloudSyncDialog.show(
+                    context = this@MainActivity,
+                    preloadedScan = scan,
+                    onSyncCompleted = {
+                        cachedVisualScan = null
+                        refreshAllUI()
+                        renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
+                    }
+                )
+                return@launch
+            }
+            cachedVisualScan = scan
+            if (scan.hasAnyDiff) {
+                renderVisualCloudBtn(VisualCloudBtnState.HAS_CHANGES, changeCount = scan.items.size)
+            } else {
+                renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
+            }
+        }
+    }
+
+    private fun openVisualCloudDialog() {
+        VisualCloudSyncDialog.show(
+            context = this,
+            preloadedScan = cachedVisualScan,
+            onSyncCompleted = {
+                cachedVisualScan = null
+                refreshAllUI()
+                renderVisualCloudBtn(VisualCloudBtnState.UP_TO_DATE)
+            }
+        )
+    }
+
+    private fun renderVisualCloudBtn(state: VisualCloudBtnState, changeCount: Int = 0) {
+        visualCloudState = state
+        when (state) {
+            VisualCloudBtnState.IDLE -> {
+                pbVisualCloudLoading.visibility = View.GONE
+                tvVisualCloudBadge.visibility = View.GONE
+                ivVisualCloudIcon.visibility = View.VISIBLE
+                ivVisualCloudIcon.setImageResource(R.drawable.ic_music_cloud)
+                ivVisualCloudIcon.setColorFilter(Color.parseColor("#D0BCFF"))
+            }
+            VisualCloudBtnState.SCANNING -> {
+                ivVisualCloudIcon.visibility = View.GONE
+                tvVisualCloudBadge.visibility = View.GONE
+                pbVisualCloudLoading.visibility = View.VISIBLE
+            }
+            VisualCloudBtnState.HAS_CHANGES -> {
+                pbVisualCloudLoading.visibility = View.GONE
+                ivVisualCloudIcon.visibility = View.GONE
+                tvVisualCloudBadge.visibility = View.VISIBLE
+                tvVisualCloudBadge.text = changeCount.toString()
+                tvVisualCloudBadge.scaleX = 0.7f
+                tvVisualCloudBadge.scaleY = 0.7f
+                tvVisualCloudBadge.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+            }
+            VisualCloudBtnState.UP_TO_DATE -> {
+                pbVisualCloudLoading.visibility = View.GONE
+                tvVisualCloudBadge.visibility = View.GONE
+                ivVisualCloudIcon.visibility = View.VISIBLE
+                ivVisualCloudIcon.setImageResource(R.drawable.ic_md3_check)
+                ivVisualCloudIcon.setColorFilter(Color.parseColor("#30D158"))
+                ivVisualCloudIcon.scaleX = 0.7f
+                ivVisualCloudIcon.scaleY = 0.7f
+                ivVisualCloudIcon.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+            }
+        }
     }
 
     private fun maybePromptDriveVaultSyncOnStartup() {

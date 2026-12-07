@@ -300,7 +300,7 @@ internal object MusicDriveDiffSync {
             return@withContext DiffScanResult(
                 checkedTrackCount = 0,
                 candidates = emptyList(),
-                errorMessage = "同期先の Google Drive フォルダが登録されていません。先に「Sync Google Drive」でフォルダを開いてください。"
+                errorMessage = "同期先の Google Drive フォルダが登録されていません。「Drive Sync Settings (GAS)」で同期フォルダ URL または ID を設定してください。"
             )
         }
         val primaryFolderId = snapshot.driveFolders.firstOrNull()?.folderId ?: folderIds.first()

@@ -206,7 +206,7 @@ internal object MusicOnlineSearchService {
 
         val trackId = "dl_${item.addon.id}_${item.sourceId}"
         val cleanTitle = INVALID_FILE_CHARS.replace(item.title.trim(), "_").ifEmpty { trackId }
-        val audioDir = File(app.filesDir, "music/audio").apply { mkdirs() }
+        val audioDir = PersistentStorageResolver.musicAudioDir(app)
         var destOgg = File(audioDir, "$cleanTitle.ogg")
         if (destOgg.exists()) {
             destOgg = File(audioDir, "${cleanTitle}_${item.sourceId.take(6)}.ogg")
