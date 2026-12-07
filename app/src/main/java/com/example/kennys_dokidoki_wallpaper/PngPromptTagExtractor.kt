@@ -22,6 +22,10 @@ internal object PngPromptTagExtractor {
     private const val CHUNK_IEND = "IEND"
     private const val KEY_PARAMETERS = "parameters"
     private val WHITESPACE_REGEX = Regex("""\s+""")
+    private val WEIGHT_REGEX = Regex(""":\s*-?\d+(?:\.\d+)?""")
+    private val BRACKET_REGEX = Regex("""[()\[\]]""")
+    private val COMMA_SPACE_REGEX = Regex("""\s*,\s*""")
+    private val HYPHEN_REGEX = Regex("""[-_]+""")
 
     fun extractTagsFromFile(file: File, cards: List<PromptCard>): Set<String> {
         if (!file.isFile || file.length() < PNG_SIG_LEN || !file.name.endsWith(".png", ignoreCase = true)) {
@@ -173,7 +177,13 @@ internal object PngPromptTagExtractor {
     }
 
     private fun normalize(text: String): String =
-        text.trim().lowercase().replace(WHITESPACE_REGEX, " ")
+        text.lowercase()
+            .replace(WEIGHT_REGEX, "")
+            .replace(BRACKET_REGEX, " ")
+            .replace(HYPHEN_REGEX, " ")
+            .replace(COMMA_SPACE_REGEX, ", ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim(' ', ',')
 
     private fun readFully(dis: DataInputStream, buf: ByteArray): Boolean {
         return runCatching {

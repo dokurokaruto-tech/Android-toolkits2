@@ -465,7 +465,7 @@ class CloudSyncAndStorageTest {
 
     @Test
     fun pngPromptTagExtractorRecoversAppliedTagsFromPngParameters() {
-        val textPayload = "parameters\u0000masterpiece, akikawa yayoi, smile, night\nNegative prompt: beach, lowres"
+        val textPayload = "parameters\u0000masterpiece, akikawa yayoi, (perfect muscle, muscle body:1.2), night\nNegative prompt: beach, lowres"
             .toByteArray(Charsets.UTF_8)
         val out = java.io.ByteArrayOutputStream()
         // PNG signature
@@ -502,9 +502,16 @@ class CloudSyncAndStorageTest {
                 mainPrompt = "beach",
                 negativePrompt = "",
                 appliedTags = mutableSetOf("海")
+            ),
+            PromptCard(
+                id = "c4",
+                label = "筋肉質",
+                mainPrompt = "(perfect-muscle , muscle_body :0.8)",
+                negativePrompt = "",
+                appliedTags = mutableSetOf("筋肉質❤")
             )
         )
         val extracted = PngPromptTagExtractor.extractTagsFromPngBytes(out.toByteArray(), cards)
-        assertEquals(setOf("秋川やよい", "夜"), extracted)
+        assertEquals(setOf("秋川やよい", "夜", "筋肉質❤"), extracted)
     }
 }
