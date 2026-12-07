@@ -520,6 +520,22 @@ class MusicActivity : AppCompatActivity() {
                 renderSearch(MusicLibraryStore.snapshot.value)
             }
         }
+        lifecycleScope.launch {
+            MusicDriveDiffSync.sessionState.collect { st ->
+                if (st.running) {
+                    renderCloudSyncButton(CloudSyncBtnState.SCANNING)
+                } else if (!st.completedSummary.isNullOrBlank()) {
+                    val summary = MusicDriveDiffSync.consumeCompletedSummary()
+                    if (!summary.isNullOrBlank()) {
+                        Toast.makeText(this@MusicActivity, summary, Toast.LENGTH_LONG).show()
+                    }
+                    cachedDriveScan = null
+                    cachedTagDiff = null
+                    cachedScanLibrarySig = librarySyncSignature(MusicLibraryStore.snapshot.value)
+                    renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
+                }
+            }
+        }
     }
 
     private fun renderLibrary(snap: MusicLibrarySnapshot) {
@@ -921,6 +937,10 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun onCloudSyncButtonClicked() {
+        if (MusicDriveDiffSync.isSyncRunning()) {
+            openCloudSyncDialog()
+            return
+        }
         when (cloudSyncState) {
             CloudSyncBtnState.IDLE -> startInPlaceCloudCheck()
             CloudSyncBtnState.SCANNING,
@@ -950,6 +970,9 @@ class MusicActivity : AppCompatActivity() {
     }
 
     private fun invalidateStaleCloudScanIfNeeded(snap: MusicLibrarySnapshot) {
+        if (MusicDriveDiffSync.isSyncRunning()) {
+            return
+        }
         val prevSig = cachedScanLibrarySig ?: return
         val curSig = librarySyncSignature(snap)
         if (curSig != prevSig && cloudSyncState != CloudSyncBtnState.SCANNING) {

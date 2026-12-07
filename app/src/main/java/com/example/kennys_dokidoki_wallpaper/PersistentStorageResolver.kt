@@ -122,16 +122,8 @@ internal object PersistentStorageResolver {
         }
     }
 
-    fun musicDir(context: Context): File {
-        val target = File(resolveBaseDir(context), DIR_MUSIC)
-        if (hasAllFilesAccess() && !hasMusicData(target)) {
-            val legacy = File(context.applicationContext.filesDir, DIR_MUSIC)
-            if (hasMusicData(legacy)) {
-                return legacy
-            }
-        }
-        return target
-    }
+    fun musicDir(context: Context): File =
+        File(resolveBaseDir(context), DIR_MUSIC).apply { mkdirs() }
 
     fun musicAudioDir(context: Context): File = File(musicDir(context), DIR_AUDIO).apply { mkdirs() }
 
@@ -143,32 +135,32 @@ internal object PersistentStorageResolver {
     fun visualThumbsDir(context: Context): File =
         File(File(resolveBaseDir(context), DIR_VISUAL), DIR_THUMBS).apply { mkdirs() }
 
-    /** 壁紙の全画像・セット定義 JSON の永続パス（旧 filesDir にのみ存在すればフォールバック） */
+    /** 壁紙の全画像・セット定義 JSON の永続パス（旧 filesDir にのみ存在すれば自動コピー移行する） */
     fun visualDataFile(context: Context): File {
-        val targetDir = File(resolveBaseDir(context), DIR_VISUAL)
+        val app = context.applicationContext
+        val targetDir = File(resolveBaseDir(app), DIR_VISUAL).apply { mkdirs() }
         val targetFile = File(targetDir, FILE_VISUAL_DATA)
         if (targetFile.isFile) {
             return targetFile
         }
-        val legacyFile = File(File(context.applicationContext.filesDir, LEGACY_APP_DATA_DIR), FILE_VISUAL_DATA)
-        if (legacyFile.isFile) {
-            return legacyFile
+        val legacyFile = File(File(app.filesDir, LEGACY_APP_DATA_DIR), FILE_VISUAL_DATA)
+        if (legacyFile.isFile && targetFile.canonicalPath != legacyFile.canonicalPath) {
+            runCatching { legacyFile.copyTo(targetFile, overwrite = false) }
         }
-        targetDir.mkdirs()
         return targetFile
     }
 
     fun vaultManifestFile(context: Context): File {
-        val targetDir = File(resolveBaseDir(context), DIR_VAULT)
+        val app = context.applicationContext
+        val targetDir = File(resolveBaseDir(app), DIR_VAULT).apply { mkdirs() }
         val targetFile = File(targetDir, LEGACY_MANIFEST)
         if (targetFile.isFile) {
             return targetFile
         }
-        val legacyFile = File(context.applicationContext.filesDir, LEGACY_MANIFEST)
-        if (legacyFile.isFile) {
-            return legacyFile
+        val legacyFile = File(app.filesDir, LEGACY_MANIFEST)
+        if (legacyFile.isFile && targetFile.canonicalPath != legacyFile.canonicalPath) {
+            runCatching { legacyFile.copyTo(targetFile, overwrite = false) }
         }
-        targetDir.mkdirs()
         return targetFile
     }
 

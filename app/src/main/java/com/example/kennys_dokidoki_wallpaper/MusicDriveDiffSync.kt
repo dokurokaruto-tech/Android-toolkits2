@@ -3,11 +3,19 @@ package com.example.kennys_dokidoki_wallpaper
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -79,6 +87,12 @@ internal data class SyncPlanResult(
     val failed: Int = 0
 )
 
+internal data class MusicSyncSessionState(
+    val running: Boolean = false,
+    val progressMessage: String = "",
+    val completedSummary: String? = null
+)
+
 internal enum class DriveExtraPolicy {
     TRASH_EXTRAS,
     KEEP_EXTRAS
@@ -143,8 +157,95 @@ internal object MusicDriveDiffSync {
     private const val DRIVE_META_PARALLELISM = 8
     private const val MAX_AUTO_PREVIEW_DOWNLOADS = 30
     private const val PROGRESS_STEP = 25
+    private const val INCREMENTAL_COMMIT_BATCH = 5
     private const val TIMESTAMP_TOLERANCE_MS = 2_000L
     private val INVALID_FILENAME_CHARS = Regex("""[\\/:*?"<>|]""")
+
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionLock = Any()
+    private var activeSyncJob: Job? = null
+    private val _sessionState = MutableStateFlow(MusicSyncSessionState())
+    val sessionState: StateFlow<MusicSyncSessionState> = _sessionState.asStateFlow()
+
+    fun isSyncRunning(): Boolean = _sessionState.value.running
+
+    fun consumeCompletedSummary(): String? {
+        val current = _sessionState.value.completedSummary ?: return null
+        _sessionState.value = _sessionState.value.copy(completedSummary = null)
+        return current
+    }
+
+    /**
+     * ダイアログのライフサイクルから独立したバックグラウンド同期セッションを開始する。
+     * 画面を閉じても同期は継続し、再オープン時に現在の進捗へそのまま再接続できる。
+     */
+    fun startBackgroundSync(
+        context: Context,
+        items: List<UnifiedSyncItem>,
+        targetFolderId: String?,
+        activeTagDiff: MusicTagSyncDiff?
+    ): Boolean {
+        val app = context.applicationContext
+        synchronized(sessionLock) {
+            if (_sessionState.value.running) {
+                return false
+            }
+            _sessionState.value = MusicSyncSessionState(
+                running = true,
+                progressMessage = "同期を実行しています...",
+                completedSummary = null
+            )
+            val snapshotItems = items.map { it.copy() }
+            activeSyncJob = backgroundScope.launch {
+                try {
+                    var tagUpdated = 0
+                    if (activeTagDiff != null) {
+                        _sessionState.value = _sessionState.value.copy(
+                            progressMessage = "タグ・Favorite List を反映中..."
+                        )
+                        tagUpdated = MusicTagCloudSync.applyTagDiff(app, activeTagDiff)
+                    }
+                    val hasAudio = snapshotItems.any { it.action != SyncAction.SKIP }
+                    val res = if (hasAudio) {
+                        executeSyncPlan(
+                            context = app,
+                            items = snapshotItems,
+                            targetFolderId = targetFolderId
+                        ) { msg ->
+                            _sessionState.value = _sessionState.value.copy(progressMessage = msg)
+                        }
+                    } else {
+                        SyncPlanResult()
+                    }
+                    val parts = buildList {
+                        if (tagUpdated > 0) add("タグ/Favorite更新")
+                        if (res.downloadedNew > 0) add("新曲DL ${res.downloadedNew}")
+                        if (res.updatedLocal > 0) add("端末更新 ${res.updatedLocal}")
+                        if (res.overwrittenDrive > 0) add("Drive上書き ${res.overwrittenDrive}")
+                        if (res.renamedDrive > 0) add("リネーム ${res.renamedDrive}")
+                        if (res.uploadedDrive > 0) add("送信 ${res.uploadedDrive}")
+                        if (res.trashedDrive > 0) add("削除 ${res.trashedDrive}")
+                        if (res.failed > 0) add("失敗 ${res.failed}")
+                    }
+                    val summary = if (parts.isEmpty()) "同期完了" else "同期完了: ${parts.joinToString(" · ")}"
+                    _sessionState.value = MusicSyncSessionState(
+                        running = false,
+                        progressMessage = "",
+                        completedSummary = summary
+                    )
+                } catch (e: Exception) {
+                    _sessionState.value = MusicSyncSessionState(
+                        running = false,
+                        progressMessage = "",
+                        completedSummary = "同期エラー: ${e.message ?: "不明なエラー"}"
+                    )
+                } finally {
+                    clearStage(app)
+                }
+            }
+            return true
+        }
+    }
 
     fun expectedDriveFileName(track: MusicTrack): String {
         val ext = MusicDrivePolicy.extensionOf(File(track.localPath).name).ifEmpty { "ogg" }
@@ -1242,36 +1343,60 @@ internal object MusicDriveDiffSync {
         val uploadSem = Semaphore(DRIVE_UPLOAD_PARALLELISM)
         val metaSem = Semaphore(DRIVE_META_PARALLELISM)
 
-        // 1. Drive 新曲の並列ダウンロード
+        // 1. Drive 新曲の並列ダウンロード（途中中断しても完了済み曲を残すため増分保存）
         val newDownloads = activeItems.filter {
             it.kind == SyncItemKind.DRIVE_ONLY && it.action == SyncAction.DRIVE_TO_PHONE && it.remoteMeta != null
         }
         if (newDownloads.isNotEmpty()) {
             val done = AtomicInteger(0)
             val total = newDownloads.size
-            val newTracks = Collections.synchronizedList(ArrayList<MusicTrack>(total))
-            onProgress("Drive の新曲を並列ダウンロード中 (0/$total)...")
-            coroutineScope {
-                newDownloads.map { item ->
-                    async(Dispatchers.IO) {
-                        dlSem.withPermit {
-                            val remote = item.remoteMeta!!
-                            val track = downloadNewTrackDirect(app, accessToken, remote, targetFolderId)
-                            if (track != null) {
-                                newTracks.add(track)
-                                downloadedNew.incrementAndGet()
-                            } else {
-                                failed.incrementAndGet()
-                            }
-                            val n = done.incrementAndGet()
-                            onProgress("Drive の新曲を並列ダウンロード中 ($n/$total)...")
-                        }
+            val pendingLock = Any()
+            val pendingCommit = ArrayList<MusicTrack>(INCREMENTAL_COMMIT_BATCH)
+
+            fun flushPendingTracks() {
+                val batch: List<MusicTrack>
+                synchronized(pendingLock) {
+                    if (pendingCommit.isEmpty()) {
+                        return
                     }
-                }.awaitAll()
-            }
-            if (newTracks.isNotEmpty()) {
-                MusicLibraryStore.upsertTracksBatch(app, newTracks)
+                    batch = ArrayList(pendingCommit)
+                    pendingCommit.clear()
+                }
+                MusicLibraryStore.upsertTracksBatch(app, batch)
                 MusicFileHashCache.flushIfDirty(app)
+            }
+
+            onProgress("Drive の新曲を並列ダウンロード中 (0/$total)...")
+            try {
+                coroutineScope {
+                    newDownloads.map { item ->
+                        async(Dispatchers.IO) {
+                            dlSem.withPermit {
+                                val remote = item.remoteMeta!!
+                                val track = downloadNewTrackDirect(app, accessToken, remote, targetFolderId)
+                                if (track != null) {
+                                    downloadedNew.incrementAndGet()
+                                    val shouldFlush = synchronized(pendingLock) {
+                                        pendingCommit.add(track)
+                                        pendingCommit.size >= INCREMENTAL_COMMIT_BATCH
+                                    }
+                                    if (shouldFlush) {
+                                        flushPendingTracks()
+                                    }
+                                } else {
+                                    failed.incrementAndGet()
+                                }
+                                val n = done.incrementAndGet()
+                                onProgress("Drive の新曲を並列ダウンロード中 ($n/$total)...")
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                // 途中キャンセル・例外発生時でも、ダウンロード済みの曲は必ずライブラリへ保存する
+                withContext(NonCancellable) {
+                    flushPendingTracks()
+                }
             }
         }
 

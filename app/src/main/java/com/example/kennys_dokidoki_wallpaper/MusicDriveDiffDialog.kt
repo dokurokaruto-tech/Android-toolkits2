@@ -529,56 +529,65 @@ internal object MusicDriveDiffDialog {
                 .setMessage(lines.joinToString("\n"))
                 .setNegativeButton("キャンセル", null)
                 .setPositiveButton("実行する") { _, _ ->
-                    btnExecute.isEnabled = false
-                    btnRescan.isEnabled = false
-                    presetScroll.visibility = View.GONE
-                    recycler.visibility = View.GONE
-                    loadingBox.visibility = View.VISIBLE
-                    tvLoadingHint.text = "同期を実行しています..."
-                    scope.launch {
-                        var tagUpdated = 0
-                        if (activeTagRow != null) {
-                            tvLoadingHint.text = "タグ・Favorite List を反映中..."
-                            tagUpdated = MusicTagCloudSync.applyTagDiff(context, activeTagRow.diff)
-                        }
-                        val res = if (activeAudio.isNotEmpty()) {
-                            MusicDriveDiffSync.executeSyncPlan(
-                                context = context,
-                                items = audioItems,
-                                targetFolderId = currentScan?.targetDriveFolderId
-                            ) { msg ->
-                                scope.launch { tvLoadingHint.text = msg }
-                            }
-                        } else {
-                            SyncPlanResult()
-                        }
-                        val parts = buildList {
-                            if (tagUpdated > 0) add("タグ/Favorite更新")
-                            if (res.downloadedNew > 0) add("新曲DL ${res.downloadedNew}")
-                            if (res.updatedLocal > 0) add("端末更新 ${res.updatedLocal}")
-                            if (res.overwrittenDrive > 0) add("Drive上書き ${res.overwrittenDrive}")
-                            if (res.renamedDrive > 0) add("リネーム ${res.renamedDrive}")
-                            if (res.uploadedDrive > 0) add("送信 ${res.uploadedDrive}")
-                            if (res.trashedDrive > 0) add("削除 ${res.trashedDrive}")
-                            if (res.failed > 0) add("失敗 ${res.failed}")
-                        }
-                        val summary = if (parts.isEmpty()) "同期完了" else "同期完了: ${parts.joinToString(" · ")}"
-                        Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
-                        onSyncCompleted?.invoke()
-                        dialog.dismiss()
-                    }
+                    MusicDriveDiffSync.startBackgroundSync(
+                        context = context,
+                        items = audioItems,
+                        targetFolderId = currentScan?.targetDriveFolderId,
+                        activeTagDiff = activeTagRow?.diff
+                    )
                 }
                 .show()
         }
 
+        // バックグラウンド同期セッションの進捗を監視し、画面を閉じても中断させない
+        var sawRunningInDialog = false
+        scope.launch {
+            MusicDriveDiffSync.sessionState.collect { st ->
+                if (st.running) {
+                    sawRunningInDialog = true
+                    btnExecute.isEnabled = false
+                    btnRescan.isEnabled = false
+                    presetScroll.visibility = View.GONE
+                    recycler.visibility = View.GONE
+                    emptyBox.visibility = View.GONE
+                    bottomDock.visibility = View.GONE
+                    statsRow.visibility = View.GONE
+                    loadingBox.visibility = View.VISIBLE
+                    tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
+                    tvLoadingHint.text = st.progressMessage.ifBlank { "同期を実行しています..." }
+                } else if (sawRunningInDialog) {
+                    sawRunningInDialog = false
+                    val summary = MusicDriveDiffSync.consumeCompletedSummary()
+                    if (!summary.isNullOrBlank()) {
+                        Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                    }
+                    onSyncCompleted?.invoke()
+                    dialog.dismiss()
+                }
+            }
+        }
+
         dialog.setOnDismissListener {
             scope.cancel()
-            MusicDriveDiffSync.clearStage(context)
+            if (!MusicDriveDiffSync.isSyncRunning()) {
+                MusicDriveDiffSync.clearStage(context)
+            }
         }
         dialog.setContentView(root)
         dialog.show()
 
-        if (preloadedScan != null) {
+        if (MusicDriveDiffSync.isSyncRunning()) {
+            // 進行中の同期セッションがある場合は新規スキャンを始めずそのまま進捗へ再接続する
+            btnRescan.isEnabled = false
+            loadingBox.visibility = View.VISIBLE
+            emptyBox.visibility = View.GONE
+            recycler.visibility = View.GONE
+            presetScroll.visibility = View.GONE
+            bottomDock.visibility = View.GONE
+            statsRow.visibility = View.GONE
+            tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
+            tvLoadingHint.text = MusicDriveDiffSync.sessionState.value.progressMessage.ifBlank { "同期を実行しています..." }
+        } else if (preloadedScan != null) {
             renderResult(preloadedScan, preloadedTagDiff)
         } else {
             runFullScan()

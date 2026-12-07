@@ -100,4 +100,32 @@ class CloudSyncAndStorageTest {
             visualImagesPath.startsWith(basePath)
         )
     }
+
+    @Test
+    fun musicDirRespectsSelectedBaseEvenWhenLegacyExists() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        if (!PersistentStorageResolver.hasAllFilesAccess()) {
+            return
+        }
+        val legacyDir = File(context.filesDir, "music").apply { mkdirs() }
+        val legacyLib = File(legacyDir, "library.json")
+        val createdDummy = if (!legacyLib.exists()) {
+            legacyLib.writeText("{}")
+            true
+        } else {
+            false
+        }
+        try {
+            val basePath = PersistentStorageResolver.resolveBaseDir(context).absolutePath
+            val musicPath = PersistentStorageResolver.musicDir(context).absolutePath
+            assertTrue(
+                "musicDir ($musicPath) must live under active base ($basePath), not legacy filesDir",
+                musicPath.startsWith(basePath)
+            )
+        } finally {
+            if (createdDummy) {
+                legacyLib.delete()
+            }
+        }
+    }
 }
