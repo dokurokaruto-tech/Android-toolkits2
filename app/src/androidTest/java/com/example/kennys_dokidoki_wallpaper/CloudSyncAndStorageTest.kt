@@ -514,4 +514,28 @@ class CloudSyncAndStorageTest {
         val extracted = PngPromptTagExtractor.extractTagsFromPngBytes(out.toByteArray(), cards)
         assertEquals(setOf("秋川やよい", "夜", "筋肉質❤"), extracted)
     }
+
+    @Test
+    fun autoBackupGuardBlocksClobberingRicherCloudTags() {
+        val richerCloud = """
+            {
+              "data_manager": {
+                "all_images": [
+                  {"uri": "a.png", "tags": ["t1","t2","t3","t4","t5","t6","t7","t8","t9","t10","t11","t12"]}
+                ]
+              }
+            }
+        """.trimIndent()
+        val poorerLocal = """
+            {
+              "data_manager": {
+                "all_images": [
+                  {"uri": "a.png", "tags": ["t1"]}
+                ]
+              }
+            }
+        """.trimIndent()
+        assertTrue(DriveBackupSync.isAutoOverwriteUnsafe(poorerLocal, richerCloud))
+        assertEquals(false, DriveBackupSync.isAutoOverwriteUnsafe(richerCloud, poorerLocal))
+    }
 }

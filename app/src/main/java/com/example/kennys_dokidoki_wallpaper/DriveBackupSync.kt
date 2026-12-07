@@ -923,10 +923,46 @@ internal object DriveBackupSync {
                 return@withContext "unchanged"
             }
 
+            if (mode == BackupTriggerMode.AUTO_IF_CHANGED) {
+                val existingCloud = runCatching { GoogleDriveClient.downloadBackupJson(url, token) }.getOrNull()
+                if (!existingCloud.isNullOrBlank() && isAutoOverwriteUnsafe(json, existingCloud)) {
+                    Log.w(TAG, "Auto-backup skipped: cloud snapshot has richer image/tag data than local device.")
+                    return@withContext "skipped_cloud_richer"
+                }
+            }
+
             val savedName = GoogleDriveClient.uploadBackupJson(url, token, json)
             markSynced(app, hash)
             savedName
         }
+
+    /**
+     * 自動バックアップがクラウド側の豊富な画像・タグデータを少ない端末データで
+     * 誤上書きしないよう、画像数・総タグ数を比較して安全性を判定する。
+     */
+    internal fun isAutoOverwriteUnsafe(localJson: String, cloudJson: String): Boolean {
+        val localStats = countImagesAndTags(localJson) ?: return false
+        val cloudStats = countImagesAndTags(cloudJson) ?: return false
+        if (cloudStats.second > localStats.second && cloudStats.second - localStats.second >= 10) {
+            return true
+        }
+        if (cloudStats.first > localStats.first && cloudStats.first - localStats.first >= 5) {
+            return true
+        }
+        return false
+    }
+
+    private fun countImagesAndTags(rawJson: String): Pair<Int, Int>? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val dataObj = root.optJSONObject("data_manager") ?: return null
+        val arr = dataObj.optJSONArray("all_images") ?: return null
+        var tagSum = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            tagSum += obj.optJSONArray("tags")?.length() ?: 0
+        }
+        return arr.length() to tagSum
+    }
 
     private fun requireConfig(app: Context): Pair<String, String> {
         val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
