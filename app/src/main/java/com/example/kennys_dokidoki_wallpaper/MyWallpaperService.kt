@@ -351,19 +351,8 @@ class MyWallpaperService : WallpaperService() {
             }
         }
 
-        @Volatile
-        private var currentWallpaperZoom: Float = 0f
-
-        override fun onZoomChanged(zoom: Float) {
-            super.onZoomChanged(zoom)
-            currentWallpaperZoom = zoom
-            if (zoom < 0.35f) {
-                MusicWallpaperLayoutStore.setSystemOverlayActive(false)
-            }
-        }
-
         private fun isRecentsObstructingMusicTap(): Boolean {
-            return currentWallpaperZoom >= 0.45f || MusicWallpaperLayoutStore.isSystemOverlayActive()
+            return MusicWallpaperLayoutStore.isSystemOverlayActive()
         }
 
         override fun onTouchEvent(event: MotionEvent?) {
