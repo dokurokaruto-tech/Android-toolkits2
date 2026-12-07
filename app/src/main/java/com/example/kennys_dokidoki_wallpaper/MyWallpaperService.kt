@@ -353,18 +353,17 @@ class MyWallpaperService : WallpaperService() {
 
         @Volatile
         private var currentWallpaperZoom: Float = 0f
-        private var touchStartedWhileObstructed: Boolean = false
 
         override fun onZoomChanged(zoom: Float) {
             super.onZoomChanged(zoom)
             currentWallpaperZoom = zoom
-            if (zoom > 0.05f) {
-                touchStartedWhileObstructed = true
+            if (zoom < 0.35f) {
+                MusicWallpaperLayoutStore.setSystemOverlayActive(false)
             }
         }
 
-        private fun isHomeWallpaperObstructed(): Boolean {
-            return currentWallpaperZoom > 0.05f || MusicWallpaperLayoutStore.isSystemOverlayActive()
+        private fun isRecentsObstructingMusicTap(): Boolean {
+            return currentWallpaperZoom >= 0.45f || MusicWallpaperLayoutStore.isSystemOverlayActive()
         }
 
         override fun onTouchEvent(event: MotionEvent?) {
@@ -372,10 +371,6 @@ class MyWallpaperService : WallpaperService() {
             event?.let {
                 when (it.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        touchStartedWhileObstructed = isHomeWallpaperObstructed()
-                        if (touchStartedWhileObstructed) {
-                            return
-                        }
                         onHomeSurfaceTouched()
                         showSetNameText()
                         
@@ -436,11 +431,6 @@ class MyWallpaperService : WallpaperService() {
                         }
 
                         if (it.action == MotionEvent.ACTION_UP) {
-                            val blocked = touchStartedWhileObstructed || isHomeWallpaperObstructed()
-                            touchStartedWhileObstructed = false
-                            if (blocked) {
-                                return
-                            }
                             val upX = it.x
                             val upY = it.y
                             val upTime = System.currentTimeMillis()
@@ -451,6 +441,7 @@ class MyWallpaperService : WallpaperService() {
                             if (distance <= TOUCH_TOLERANCE && (upTime - downTime) < 300L) {
                                 if (activeSourceKind == WallpaperSourceKind.MUSIC &&
                                     tapCount == 0 &&
+                                    !isRecentsObstructingMusicTap() &&
                                     handleMusicTap(upX, upY)
                                 ) {
                                     tapCount = 0

@@ -136,13 +136,11 @@ class MusicLockOverlayService : AccessibilityService() {
         if (cls.contains("volume") || cls.contains("toast") || cls.contains("popup")) {
             return
         }
-        val isRecentsOrShade = cls.contains("recents") ||
+        val isRecents = cls.contains("recents") ||
             cls.contains("overview") ||
             cls.contains("taskstack") ||
-            cls.contains("recentapps") ||
-            cls.contains("notificationshade") ||
-            cls.contains("quicksettings")
-        MusicWallpaperLayoutStore.setSystemOverlayActive(isRecentsOrShade)
+            cls.contains("recentapps")
+        MusicWallpaperLayoutStore.setSystemOverlayActive(isRecents)
     }
 
     override fun onInterrupt() {
