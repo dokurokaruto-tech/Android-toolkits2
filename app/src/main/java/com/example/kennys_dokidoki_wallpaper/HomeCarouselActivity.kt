@@ -253,6 +253,10 @@ class HomeCarouselActivity : AppCompatActivity() {
         adapter.attachDrag(recycler)
 
         val dialog = Md3PopupDialog.show(this, view)
+        view.findViewById<MaterialButton>(R.id.btn_home_cloud_storage_settings).setOnClickListener {
+            dialog.dismiss()
+            AppCloudSyncSettingsDialog.show(this)
+        }
         view.findViewById<MaterialButton>(R.id.btn_home_settings_close).setOnClickListener {
             dialog.dismiss()
         }

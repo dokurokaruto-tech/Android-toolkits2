@@ -64,6 +64,8 @@ internal object PersistentStorageResolver {
     private const val DIR_IMAGES = "images"
     private const val DIR_THUMBS = "thumbnails"
     private const val DIR_VAULT = "vault"
+    private const val FILE_VISUAL_DATA = "images_and_sets.json"
+    private const val LEGACY_APP_DATA_DIR = "app_data"
     private const val LEGACY_VAULT_IMAGES = "vault_restored/images"
     private const val LEGACY_VAULT_THUMBS = "vault_restored/thumbnails"
     private const val LEGACY_MANIFEST = "drive_vault_manifest.json"
@@ -140,6 +142,21 @@ internal object PersistentStorageResolver {
 
     fun visualThumbsDir(context: Context): File =
         File(File(resolveBaseDir(context), DIR_VISUAL), DIR_THUMBS).apply { mkdirs() }
+
+    /** 壁紙の全画像・セット定義 JSON の永続パス（旧 filesDir にのみ存在すればフォールバック） */
+    fun visualDataFile(context: Context): File {
+        val targetDir = File(resolveBaseDir(context), DIR_VISUAL)
+        val targetFile = File(targetDir, FILE_VISUAL_DATA)
+        if (targetFile.isFile) {
+            return targetFile
+        }
+        val legacyFile = File(File(context.applicationContext.filesDir, LEGACY_APP_DATA_DIR), FILE_VISUAL_DATA)
+        if (legacyFile.isFile) {
+            return legacyFile
+        }
+        targetDir.mkdirs()
+        return targetFile
+    }
 
     fun vaultManifestFile(context: Context): File {
         val targetDir = File(resolveBaseDir(context), DIR_VAULT)
@@ -221,6 +238,15 @@ internal object PersistentStorageResolver {
             targetManifest.parentFile?.mkdirs()
             runCatching {
                 legacyManifest.copyTo(targetManifest, overwrite = false)
+                copied++
+            }
+        }
+        val legacyVisualData = File(File(app.filesDir, LEGACY_APP_DATA_DIR), FILE_VISUAL_DATA)
+        val targetVisualData = File(File(targetBase, DIR_VISUAL), FILE_VISUAL_DATA)
+        if (legacyVisualData.isFile && !targetVisualData.exists()) {
+            targetVisualData.parentFile?.mkdirs()
+            runCatching {
+                legacyVisualData.copyTo(targetVisualData, overwrite = false)
                 copied++
             }
         }
@@ -314,6 +340,7 @@ internal object PersistentStorageResolver {
                             Toast.LENGTH_LONG
                         ).show()
                         MusicLibraryStore.reloadFromStorage(context)
+                        DataManager.loadData(context, forceReload = true)
                         onChanged()
                         text = "移行完了 (${moved} 件)"
                     }
@@ -333,6 +360,7 @@ internal object PersistentStorageResolver {
                 }
                 setMode(context, nextMode)
                 MusicLibraryStore.reloadFromStorage(context)
+                DataManager.loadData(context, forceReload = true)
                 Toast.makeText(
                     context,
                     "保存先を更新しました: ${resolveBaseDir(context).absolutePath}",

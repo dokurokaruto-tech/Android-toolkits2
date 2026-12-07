@@ -89,4 +89,15 @@ class CloudSyncAndStorageTest {
         VisualCloudDiffSync.applyPreset(items, VisualSyncPreset.CLEAR_ALL)
         assertTrue(items.all { it.action == VisualSyncAction.SKIP })
     }
+
+    @Test
+    fun visualAndMusicShareSameStorageBaseRoot() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val basePath = PersistentStorageResolver.resolveBaseDir(context).absolutePath
+        val visualImagesPath = PersistentStorageResolver.visualImagesDir(context).absolutePath
+        assertTrue(
+            "Visual images dir ($visualImagesPath) must live under shared base ($basePath)",
+            visualImagesPath.startsWith(basePath)
+        )
+    }
 }

@@ -860,6 +860,49 @@ object GoogleDriveClient {
         }
     }
 
+    /**
+     * 指定フォルダ配下のサブフォルダ一覧を Google Drive API v3 で名前順取得する。
+     * parentFolderId に "root" を渡すとマイドライブ直下のフォルダ一覧を返す。
+     */
+    suspend fun listSubfoldersDirect(
+        accessToken: String,
+        parentFolderId: String = "root"
+    ): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val out = ArrayList<Pair<String, String>>()
+        val safeParent = parentFolderId.trim().ifEmpty { "root" }.replace("'", "\\'")
+        val q = java.net.URLEncoder.encode(
+            "'$safeParent' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+            "UTF-8"
+        )
+        val fields = java.net.URLEncoder.encode("nextPageToken,files(id,name)", "UTF-8")
+        val orderBy = java.net.URLEncoder.encode("name", "UTF-8")
+        var pageToken: String? = null
+
+        do {
+            val tokenPart = if (!pageToken.isNullOrBlank()) {
+                "&pageToken=${java.net.URLEncoder.encode(pageToken, "UTF-8")}"
+            } else {
+                ""
+            }
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=$fields&orderBy=$orderBy&pageSize=200$tokenPart"
+            val root = getDriveApiJson(accessToken, url)
+            val files = root.optJSONArray("files")
+            if (files != null) {
+                for (i in 0 until files.length()) {
+                    val obj = files.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        out.add(id to name)
+                    }
+                }
+            }
+            pageToken = root.optString("nextPageToken", "").ifBlank { null }
+        } while (pageToken != null)
+
+        out
+    }
+
     /** Google Drive API v3 から指定ファイルのテキスト本体を直接ダウンロードする */
     suspend fun downloadFileTextDirect(
         accessToken: String,

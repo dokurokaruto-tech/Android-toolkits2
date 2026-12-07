@@ -61,7 +61,8 @@ object DataManager {
                 val array = JSONArray(imagesJson)
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    val uri = Uri.parse(obj.getString("uri"))
+                    val rawUri = Uri.parse(obj.getString("uri"))
+                    val uri = resolveRelocatedVisualUri(context, rawUri)
                     val isActive = obj.optBoolean("isActive", true)
                     
                     // クロップ済みURIの読み込み（互換性のために残す）
@@ -290,7 +291,28 @@ object DataManager {
     }
 
     private fun dataFile(context: Context): File {
-        return File(File(context.filesDir, "app_data").also { if (!it.exists()) it.mkdirs() }, "images_and_sets.json")
+        return PersistentStorageResolver.visualDataFile(context)
+    }
+
+    /** 再インストールやストレージ切替で file:// パスが変わった場合、現在の共有フォルダから同名画像を再解決する */
+    private fun resolveRelocatedVisualUri(context: Context, uri: Uri): Uri {
+        if (!uri.scheme.equals("file", ignoreCase = true)) {
+            return uri
+        }
+        val path = uri.path ?: return uri
+        if (File(path).isFile) {
+            return uri
+        }
+        val visualDir = PersistentStorageResolver.visualImagesDir(context)
+        val direct = PersistentStorageResolver.resolveExistingFile(path, visualDir)
+        if (direct != null) {
+            return Uri.fromFile(direct)
+        }
+        val fileName = File(path).name
+        val nested = visualDir.listFiles()?.firstOrNull { sub ->
+            sub.isDirectory && File(sub, fileName).isFile
+        }?.let { File(it, fileName) }
+        return if (nested != null) Uri.fromFile(nested) else uri
     }
 
     private fun persistToFile(context: Context) {

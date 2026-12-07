@@ -1091,16 +1091,14 @@ class MusicActivity : AppCompatActivity() {
         popup.menu.add(0, 6, 1, "Lock Screen Controls ($lockStatus)")
         popup.menu.add(0, 8, 2, "Artwork Manager")
         popup.menu.add(0, 3, 3, "Add Local Audio")
-        popup.menu.add(0, 4, 4, "Drive Sync Settings (GAS)")
-        popup.menu.add(0, 9, 5, "Storage Location")
+        popup.menu.add(0, 4, 4, "App Cloud & Storage Settings")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 5 -> startActivity(MusicWallpaperDesignerActivity.createIntent(this))
                 6 -> MusicLockOverlayService.openAccessibilitySettings(this)
                 8 -> MusicCoverManagerSheet.show(this)
                 3 -> localAudioPicker.launch(arrayOf("audio/*"))
-                4 -> MusicTrackEditDialog.showDriveConfigDialog(this)
-                9 -> PersistentStorageResolver.showSettingsDialog(this)
+                4 -> AppCloudSyncSettingsDialog.show(this)
             }
             true
         }

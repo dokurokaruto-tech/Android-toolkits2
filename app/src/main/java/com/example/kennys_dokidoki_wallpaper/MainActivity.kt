@@ -3343,10 +3343,103 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         }
     }
 
+    /** アプリ全体（音楽・壁紙・チャット・日記）のクラウド連携と共通保存先をまとめる総合設定枠 */
+    private fun createCloudAndStorageSettingsFrame(): LinearLayout {
+        val density = resources.displayMetrics.density
+        val marginV = (6 * density).toInt()
+        val strokePx = (1 * density).toInt().coerceAtLeast(1)
+        val headerPadH = (14 * density).toInt()
+        val headerPadTop = (10 * density).toInt()
+        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(this)
+        val folder = MusicLibraryStore.snapshot.value.driveFolders.firstOrNull()
+        val driveSummary = if (url.isNotBlank() && token.isNotBlank()) {
+            val folderText = folder?.name ?: "フォルダ未選択"
+            "連携済み・音楽フォルダ: $folderText"
+        } else {
+            "未設定（タップして GAS URL・トークン・Drive フォルダを設定）"
+        }
+        val storageSummary = PersistentStorageResolver.getStatusSummary(this)
+        val storageModeLabel = when (storageSummary.mode) {
+            StorageLocationMode.AUTO -> "自動検出"
+            StorageLocationMode.INTERNAL -> "内部ストレージ"
+            StorageLocationMode.SD_CARD -> "SDカード"
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, marginV, 0, marginV)
+            }
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = 12f * density
+                setColor(Color.parseColor("#13121C"))
+                setStroke(strokePx, Color.parseColor("#2E2842"))
+            }
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = "クラウド同期・保存先（アプリ全体共通）"
+                    textSize = 11.5f
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.parseColor("#D0BCFF"))
+                    setPadding(headerPadH, headerPadTop, headerPadH, 0)
+                }
+            )
+            addView(
+                createSettingsRow("☁️ Google Drive 総合連携設定", driveSummary) {
+                    AppCloudSyncSettingsDialog.show(this@MainActivity) {
+                        refreshAllUI()
+                    }
+                }
+            )
+            addView(
+                View(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        strokePx
+                    )
+                    setBackgroundColor(Color.parseColor("#242034"))
+                }
+            )
+            addView(
+                createSettingsRow(
+                    "💾 共通保存先ストレージ（音楽・壁紙 共通）",
+                    "$storageModeLabel・${storageSummary.activeRootDir.absolutePath}"
+                ) {
+                    PersistentStorageResolver.showSettingsDialog(this@MainActivity) {
+                        refreshAllUI()
+                    }
+                }
+            )
+            addView(
+                View(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        strokePx
+                    )
+                    setBackgroundColor(Color.parseColor("#242034"))
+                }
+            )
+            addView(
+                createSettingsRow(
+                    "📦 Google Drive クラウド Vault（一括保存・復元）",
+                    "全画像・タグ・チャット・日記・音楽スナップショットの一括保存と復元"
+                ) {
+                    showDriveBackupMenuDialog()
+                }
+            )
+        }
+    }
+
     private fun setupSettingsLayout() {
         val rowsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
+            addView(createCloudAndStorageSettingsFrame())
             addView(createSettingsRow("タップ操作のカスタム設定") { startActivity(Intent(this@MainActivity, TapSettingsActivity::class.java)) })
             addView(createThreeJsSettingsFrame())
             addView(createSettingsRow("PC生成エージェントの接続設定", "URL / APIキー / 接続テスト") { showServerUrlDialog() })

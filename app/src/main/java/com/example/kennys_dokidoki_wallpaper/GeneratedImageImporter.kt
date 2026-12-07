@@ -5,18 +5,16 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 /** Downloads an agent-hosted image before registering it in the local wallpaper library. */
 object GeneratedImageImporter {
     suspend fun download(context: Context, remoteUri: Uri, date: String): Uri? = withContext(Dispatchers.IO) {
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val rootUri = prefs.getString("gen_save_folder_uri", null)?.let(Uri::parse) ?: return@withContext null
-        val root = DocumentFile.fromTreeUri(context, rootUri)?.takeIf { it.exists() && it.isDirectory }
-            ?: return@withContext null
+        val rootUri = prefs.getString("gen_save_folder_uri", null)?.let(Uri::parse)
+        val root = rootUri?.let { DocumentFile.fromTreeUri(context, it)?.takeIf { doc -> doc.exists() && doc.isDirectory } }
         val safeDate = date.takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) } ?: "downloaded"
-        val dateFolder = root.findFile(safeDate)?.takeIf { it.isDirectory } ?: root.createDirectory(safeDate)
-            ?: return@withContext null
         val rawName = remoteUri.lastPathSegment?.substringAfterLast('/')
             ?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) }
             ?: "${ImageTimestampPolicy.formatPrefix(System.currentTimeMillis())}_GEN.png"
@@ -24,6 +22,14 @@ object GeneratedImageImporter {
             ?: ImageTimestampPolicy.extractTimestampMs(safeDate)
             ?: System.currentTimeMillis()
         val originalName = ImageTimestampPolicy.ensureTimestampPrefix(rawName, createdMs)
+
+        // 手動 SAF フォルダが未設定なら、アプリ共通の Storage Location (MyDigitalRecord/visual/images) へ保存する
+        if (root == null) {
+            return@withContext saveToPersistentVisualDir(remoteUri, context, safeDate, originalName, rawName)
+        }
+
+        val dateFolder = root.findFile(safeDate)?.takeIf { it.isDirectory } ?: root.createDirectory(safeDate)
+            ?: return@withContext null
 
         // Re-importing the same PC image reuses the device file rather than creating "(1)" copies.
         dateFolder.findFile(originalName)?.takeIf { it.isFile }?.let { return@withContext it.uri }
@@ -47,5 +53,30 @@ object GeneratedImageImporter {
             file.delete()
             null
         }
+    }
+
+    private suspend fun saveToPersistentVisualDir(
+        remoteUri: Uri,
+        context: Context,
+        safeDate: String,
+        originalName: String,
+        rawName: String
+    ): Uri? {
+        val dateDir = File(PersistentStorageResolver.visualImagesDir(context), safeDate).apply { mkdirs() }
+        val existing = File(dateDir, originalName)
+        if (existing.isFile && existing.length() > 0L) {
+            return Uri.fromFile(existing)
+        }
+        if (rawName != originalName) {
+            val legacy = File(dateDir, rawName)
+            if (legacy.isFile && legacy.length() > 0L) {
+                return Uri.fromFile(legacy)
+            }
+        }
+        return runCatching {
+            val cached = OriginalImageMemoryCache.getFile(remoteUri)
+            cached.copyTo(existing, overwrite = true)
+            Uri.fromFile(existing)
+        }.getOrNull()
     }
 }
