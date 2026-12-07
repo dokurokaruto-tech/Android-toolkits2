@@ -174,10 +174,19 @@ internal object MusicDriveDiffSync {
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
     private var activeSyncJob: Job? = null
+    private data class QueuedMusicBatch(
+        val items: List<UnifiedSyncItem>,
+        val targetFolderId: String?,
+        val activeTagDiff: MusicTagSyncDiff?
+    )
+    private val pendingQueue = ArrayDeque<QueuedMusicBatch>()
+    private val queuedKeySet = LinkedHashSet<String>()
     private val _sessionState = MutableStateFlow(MusicSyncSessionState())
     val sessionState: StateFlow<MusicSyncSessionState> = _sessionState.asStateFlow()
 
     fun isSyncRunning(): Boolean = _sessionState.value.running
+
+    fun queuedKeys(): Set<String> = synchronized(sessionLock) { HashSet(queuedKeySet) }
 
     fun consumeCompletedSummary(): String? {
         val current = _sessionState.value.completedSummary ?: return null
@@ -186,8 +195,8 @@ internal object MusicDriveDiffSync {
     }
 
     /**
-     * ダイアログのライフサイクルから独立したバックグラウンド同期セッションを開始する。
-     * 画面を閉じても同期は継続し、再オープン時に現在の進捗へそのまま再接続できる。
+     * バックグラウンド同期を開始、または実行中のセッションへ追加キュー投入する。
+     * 画面を閉じても継続し、同期中でも新しい曲を追加投入できる。
      */
     fun startBackgroundSync(
         context: Context,
@@ -196,18 +205,31 @@ internal object MusicDriveDiffSync {
         activeTagDiff: MusicTagSyncDiff?
     ): Boolean {
         val app = context.applicationContext
+        val snapshotItems = items.filter { it.action != SyncAction.SKIP }.map { it.copy() }
+        if (snapshotItems.isEmpty() && activeTagDiff == null) {
+            return false
+        }
         synchronized(sessionLock) {
-            if (_sessionState.value.running) {
+            val freshItems = snapshotItems.filter { it.syncKey() !in queuedKeySet }
+            if (freshItems.isEmpty() && activeTagDiff == null) {
                 return false
             }
-            val snapshotItems = items.map { it.copy() }
-            val activeSnapshot = snapshotItems.filter { it.action != SyncAction.SKIP }
+            freshItems.forEach { queuedKeySet.add(it.syncKey()) }
+            val batch = QueuedMusicBatch(freshItems, targetFolderId, activeTagDiff)
+            val mergedActive = _sessionState.value.activeItems + freshItems
+            if (_sessionState.value.running) {
+                pendingQueue.addLast(batch)
+                _sessionState.value = _sessionState.value.copy(activeItems = mergedActive)
+                return true
+            }
+            pendingQueue.clear()
+            pendingQueue.addLast(batch)
             _sessionState.value = MusicSyncSessionState(
                 running = true,
                 progressMessage = "同期を実行しています...",
                 completedSummary = null,
                 telemetry = SyncProgressSnapshot(running = true, phaseTitle = "同期を準備中..."),
-                activeItems = activeSnapshot
+                activeItems = mergedActive
             )
             activeSyncJob = backgroundScope.launch {
                 val tracker = SyncTransferTracker { snap ->
@@ -217,51 +239,78 @@ internal object MusicDriveDiffSync {
                         telemetry = snap
                     )
                 }
+                var tagUpdated = 0
+                var dlNew = 0
+                var updLocal = 0
+                var owDrive = 0
+                var renDrive = 0
+                var upDrive = 0
+                var trDrive = 0
+                var failCnt = 0
                 try {
-                    var tagUpdated = 0
-                    if (activeTagDiff != null) {
-                        tracker.startPhase("タグ・Favorite List を反映中...", 1)
-                        tagUpdated = MusicTagCloudSync.applyTagDiff(app, activeTagDiff)
-                        tracker.taskFinished("タグ・Favorite List")
-                    }
-                    val hasAudio = snapshotItems.any { it.action != SyncAction.SKIP }
-                    val res = if (hasAudio) {
-                        executeSyncPlan(
-                            context = app,
-                            items = snapshotItems,
-                            targetFolderId = targetFolderId,
-                            tracker = tracker
-                        ) { msg ->
-                            tracker.updateDetail(msg)
+                    while (true) {
+                        val nextBatch = synchronized(sessionLock) {
+                            if (pendingQueue.isEmpty()) null else pendingQueue.removeFirst()
+                        } ?: break
+                        if (nextBatch.activeTagDiff != null) {
+                            tracker.startPhase("タグ・Favorite List を反映中...", 1)
+                            tagUpdated += MusicTagCloudSync.applyTagDiff(app, nextBatch.activeTagDiff)
+                            tracker.taskFinished("タグ・Favorite List")
                         }
-                    } else {
-                        SyncPlanResult()
+                        if (nextBatch.items.isNotEmpty()) {
+                            val res = executeSyncPlan(
+                                context = app,
+                                items = nextBatch.items,
+                                targetFolderId = nextBatch.targetFolderId,
+                                tracker = tracker
+                            ) { msg ->
+                                tracker.updateDetail(msg)
+                            }
+                            dlNew += res.downloadedNew
+                            updLocal += res.updatedLocal
+                            owDrive += res.overwrittenDrive
+                            renDrive += res.renamedDrive
+                            upDrive += res.uploadedDrive
+                            trDrive += res.trashedDrive
+                            failCnt += res.failed
+                        }
                     }
                     DriveBackupSync.scheduleAutoBackupIfEnabled(app)
                     val parts = buildList {
                         if (tagUpdated > 0) add("タグ/Favorite更新")
-                        if (res.downloadedNew > 0) add("新曲DL ${res.downloadedNew}")
-                        if (res.updatedLocal > 0) add("端末更新 ${res.updatedLocal}")
-                        if (res.overwrittenDrive > 0) add("Drive上書き ${res.overwrittenDrive}")
-                        if (res.renamedDrive > 0) add("リネーム ${res.renamedDrive}")
-                        if (res.uploadedDrive > 0) add("送信 ${res.uploadedDrive}")
-                        if (res.trashedDrive > 0) add("削除 ${res.trashedDrive}")
-                        if (res.failed > 0) add("失敗 ${res.failed}")
+                        if (dlNew > 0) add("新曲DL $dlNew")
+                        if (updLocal > 0) add("端末更新 $updLocal")
+                        if (owDrive > 0) add("Drive上書き $owDrive")
+                        if (renDrive > 0) add("リネーム $renDrive")
+                        if (upDrive > 0) add("送信 $upDrive")
+                        if (trDrive > 0) add("削除 $trDrive")
+                        if (failCnt > 0) add("失敗 $failCnt")
                     }
                     val summary = if (parts.isEmpty()) "同期完了" else "同期完了: ${parts.joinToString(" · ")}"
+                    val finalSnap = tracker.currentSnapshot()
+                    synchronized(sessionLock) {
+                        queuedKeySet.clear()
+                    }
                     _sessionState.value = MusicSyncSessionState(
                         running = false,
                         progressMessage = "",
                         completedSummary = summary,
-                        telemetry = SyncProgressSnapshot(running = false, completedSummary = summary)
+                        telemetry = finalSnap.copy(running = false, completedSummary = summary),
+                        activeItems = emptyList()
                     )
                 } catch (e: Exception) {
                     val errSummary = "同期エラー: ${e.message ?: "不明なエラー"}"
+                    val finalSnap = tracker.currentSnapshot()
+                    synchronized(sessionLock) {
+                        queuedKeySet.clear()
+                        pendingQueue.clear()
+                    }
                     _sessionState.value = MusicSyncSessionState(
                         running = false,
                         progressMessage = "",
                         completedSummary = errSummary,
-                        telemetry = SyncProgressSnapshot(running = false, completedSummary = errSummary)
+                        telemetry = finalSnap.copy(running = false, completedSummary = errSummary),
+                        activeItems = emptyList()
                     )
                 } finally {
                     clearStage(app)

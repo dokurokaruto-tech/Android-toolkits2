@@ -307,12 +307,22 @@ internal object MusicDriveDiffDialog {
         val remoteThumbPaths = ConcurrentHashMap<String, String>()
 
         fun refreshExecuteButton() {
-            val activeAudio = audioItems.count { it.action != SyncAction.SKIP }
-            val activeTag = rows.any { it is SyncRow.TagDb && it.apply }
-            val totalActive = activeAudio + if (activeTag) 1 else 0
-            btnExecute.isEnabled = totalActive > 0
-            btnExecute.alpha = if (totalActive > 0) 1f else 0.4f
-            btnExecute.text = if (totalActive > 0) "同期を開始 ($totalActive 件)" else "同期する項目を選択"
+            val queued = MusicDriveDiffSync.queuedKeys()
+            val running = MusicDriveDiffSync.isSyncRunning()
+            val addableAudio = audioItems.count { it.action != SyncAction.SKIP && it.syncKey() !in queued }
+            val activeTag = if (running) 0 else rows.count { it is SyncRow.TagDb && it.apply }
+            val totalActive = addableAudio + activeTag
+            if (running) {
+                btnExecute.visibility = if (totalActive > 0) View.VISIBLE else View.GONE
+                btnExecute.isEnabled = totalActive > 0
+                btnExecute.alpha = 1f
+                btnExecute.text = "＋ キューへ追加 ($totalActive 件)"
+            } else {
+                btnExecute.visibility = View.VISIBLE
+                btnExecute.isEnabled = totalActive > 0
+                btnExecute.alpha = if (totalActive > 0) 1f else 0.4f
+                btnExecute.text = if (totalActive > 0) "同期を開始 ($totalActive 件)" else "同期する項目を選択"
+            }
         }
 
         val adapter = UnifiedSyncAdapter(
@@ -541,9 +551,25 @@ internal object MusicDriveDiffDialog {
         btnRescan.setOnClickListener { runFullScan() }
 
         btnExecute.setOnClickListener {
-            val activeAudio = audioItems.filter { it.action != SyncAction.SKIP }
-            val activeTagRow = rows.filterIsInstance<SyncRow.TagDb>().firstOrNull { it.apply }
+            val queued = MusicDriveDiffSync.queuedKeys()
+            val wasRunning = MusicDriveDiffSync.isSyncRunning()
+            val activeAudio = audioItems.filter { it.action != SyncAction.SKIP && it.syncKey() !in queued }
+            val activeTagRow = if (wasRunning) null else rows.filterIsInstance<SyncRow.TagDb>().firstOrNull { it.apply }
             if (activeAudio.isEmpty() && activeTagRow == null) return@setOnClickListener
+
+            if (wasRunning) {
+                val added = MusicDriveDiffSync.startBackgroundSync(
+                    context = context,
+                    items = activeAudio,
+                    targetFolderId = currentScan?.targetDriveFolderId,
+                    activeTagDiff = null
+                )
+                if (added) {
+                    Toast.makeText(context, "${activeAudio.size}曲を同期キューへ追加しました", Toast.LENGTH_SHORT).show()
+                    refreshExecuteButton()
+                }
+                return@setOnClickListener
+            }
 
             val dlNew = activeAudio.count { it.kind == SyncItemKind.DRIVE_ONLY && it.action == SyncAction.DRIVE_TO_PHONE }
             val pullMod = activeAudio.count { it.kind == SyncItemKind.MODIFIED && it.action == SyncAction.DRIVE_TO_PHONE }
@@ -577,27 +603,25 @@ internal object MusicDriveDiffDialog {
 
         fun renderActiveSyncUi(st: MusicSyncSessionState) {
             val tel = st.telemetry
+            val queued = MusicDriveDiffSync.queuedKeys()
             loadingBox.visibility = View.GONE
             presetScroll.visibility = View.GONE
             statsRow.visibility = View.GONE
             btnRescan.isEnabled = false
-            btnExecute.visibility = View.GONE
             bottomDock.visibility = View.VISIBLE
             bottomSpeedBar.showPopUpIfHidden()
             bottomSpeedBar.render(tel)
 
-            val sourceItems = if (audioItems.isNotEmpty()) {
-                audioItems.filter { it.action != SyncAction.SKIP }
-            } else {
-                st.activeItems
+            if (audioItems.isEmpty() && st.activeItems.isNotEmpty()) {
+                audioItems = st.activeItems
             }
             val remainingRows = ArrayList<SyncRow>()
-            for (item in sourceItems) {
+            for (item in audioItems) {
                 if (item.syncKey() !in tel.completedKeys) {
                     remainingRows.add(SyncRow.Audio(item))
                 }
             }
-            adapter.isSyncRunning = true
+            adapter.queuedKeys = queued
             adapter.itemProgress = tel.itemProgress
             adapter.failedKeys = tel.failedKeys
             adapter.submit(remainingRows)
@@ -611,10 +635,11 @@ internal object MusicDriveDiffDialog {
                 emptyBox.visibility = View.GONE
                 recycler.visibility = View.VISIBLE
             }
-            tvSubtitle.text = "同期を実行中（残り ${remainingRows.size} 件・戻っても継続します）"
+            tvSubtitle.text = "同期を実行中（残り ${remainingRows.size} 件・未投入アイテムはタップで追加可能）"
+            refreshExecuteButton()
         }
 
-        // バックグラウンド同期セッションの進捗を監視（完了曲は一覧から順次非表示、下部に速度バー表示）
+        // バックグラウンド同期セッションの進捗を監視（完了しても画面を閉じず次の Go サイン準備）
         var sawRunningInDialog = false
         scope.launch {
             MusicDriveDiffSync.sessionState.collect { st ->
@@ -623,15 +648,43 @@ internal object MusicDriveDiffDialog {
                     renderActiveSyncUi(st)
                 } else if (sawRunningInDialog) {
                     sawRunningInDialog = false
-                    adapter.isSyncRunning = false
+                    btnRescan.isEnabled = true
                     bottomSpeedBar.hideBar()
-                    btnExecute.visibility = View.VISIBLE
+                    adapter.queuedKeys = emptySet()
+                    adapter.itemProgress = emptyMap()
+                    adapter.failedKeys = st.telemetry.failedKeys
+
+                    val completedKeys = st.telemetry.completedKeys
+                    audioItems = audioItems.filter { it.syncKey() !in completedKeys }
+                    val nextRows = ArrayList<SyncRow>()
+                    for (item in audioItems) {
+                        nextRows.add(SyncRow.Audio(item))
+                    }
+                    rows = nextRows
+                    adapter.submit(rows)
+
                     val summary = MusicDriveDiffSync.consumeCompletedSummary()
                     if (!summary.isNullOrBlank()) {
                         Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
                     }
                     onSyncCompleted?.invoke()
-                    dialog.dismiss()
+
+                    if (rows.isEmpty()) {
+                        recycler.visibility = View.GONE
+                        presetScroll.visibility = View.GONE
+                        bottomDock.visibility = View.GONE
+                        emptyBox.visibility = View.VISIBLE
+                        tvEmptyTitle.text = "同期が完了しました"
+                        tvEmptyDesc.text = "残りの差分はありません"
+                        tvSubtitle.text = "すべて最新状態です"
+                    } else {
+                        emptyBox.visibility = View.GONE
+                        presetScroll.visibility = View.VISIBLE
+                        recycler.visibility = View.VISIBLE
+                        bottomDock.visibility = View.VISIBLE
+                        tvSubtitle.text = "同期完了 · 残り ${rows.size}件（次の Go サインを出せます）"
+                        refreshExecuteButton()
+                    }
                 }
             }
         }
@@ -669,7 +722,7 @@ internal object MusicDriveDiffDialog {
         }
 
         var layoutMode: SyncViewLayout = SyncViewLayout.LIST
-        var isSyncRunning: Boolean = false
+        var queuedKeys: Set<String> = emptySet()
         var itemProgress: Map<String, Int> = emptyMap()
         var failedKeys: Set<String> = emptySet()
         private var items: List<SyncRow> = emptyList()
@@ -1169,11 +1222,14 @@ internal object MusicDriveDiffDialog {
                         }
                     }
 
-                    val activePct = itemProgress[item.syncKey()]
-                    val isFailed = item.syncKey() in failedKeys
+                    val itemKey = item.syncKey()
+                    val isQueued = itemKey in queuedKeys
+                    val activePct = itemProgress[itemKey]
+                    val isFailed = itemKey in failedKeys
                     val (pillText, pillBg, pillFg) = when {
                         isFailed -> Triple("失敗", 0x26FF453A, COLOR_DANGER)
                         activePct != null -> Triple("同期中 ${activePct}%", 0x2630D158, COLOR_SUCCESS)
+                        isQueued -> Triple("待機中", 0x28FA2D48, accentColor)
                         item.action == SyncAction.DRIVE_TO_PHONE -> Triple(
                             if (item.kind == SyncItemKind.DRIVE_ONLY) "ダウンロード" else "クラウドを反映",
                             0x2630D158,
@@ -1202,7 +1258,7 @@ internal object MusicDriveDiffDialog {
                     }
                     h.itemView.alpha = if (item.action == SyncAction.SKIP) 0.55f else 1f
                     h.itemView.setOnClickListener {
-                        if (isSyncRunning) {
+                        if (isQueued) {
                             return@setOnClickListener
                         }
                         item.cycleAction()
@@ -1243,11 +1299,14 @@ internal object MusicDriveDiffDialog {
                     MusicArtworkBinder.bind(h.ivThumb, h.tvPlaceholder, track.thumbPath, track.artPath)
                 }
             }
-            val activePct = itemProgress[item.syncKey()]
-            val isFailed = item.syncKey() in failedKeys
+            val itemKey = item.syncKey()
+            val isQueued = itemKey in queuedKeys
+            val activePct = itemProgress[itemKey]
+            val isFailed = itemKey in failedKeys
             val (pillText, pillBg) = when {
                 isFailed -> "失敗" to (0xE6FF453A.toInt())
                 activePct != null -> "${activePct}%" to (0xE630D158.toInt())
+                isQueued -> "待機" to ((accentColor and 0x00FFFFFF) or 0xE6000000.toInt())
                 item.action == SyncAction.DRIVE_TO_PHONE -> (if (item.kind == SyncItemKind.DRIVE_ONLY) "↓ DL" else "↓ 反映") to (0xE630D158.toInt())
                 item.action == SyncAction.PHONE_TO_DRIVE -> "↑ 送信" to ((accentColor and 0x00FFFFFF) or 0xE6000000.toInt())
                 item.action == SyncAction.TRASH_DRIVE -> "削除" to (0xE6FF453A.toInt())
@@ -1268,7 +1327,7 @@ internal object MusicDriveDiffDialog {
             }
             h.card.alpha = if (item.action == SyncAction.SKIP) 0.45f else 1f
             h.card.setOnClickListener {
-                if (isSyncRunning) {
+                if (isQueued) {
                     return@setOnClickListener
                 }
                 item.cycleAction()

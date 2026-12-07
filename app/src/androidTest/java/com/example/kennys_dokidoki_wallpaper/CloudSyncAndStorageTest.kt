@@ -173,4 +173,19 @@ class CloudSyncAndStorageTest {
         assertEquals("2.0 MB", SyncTransferTracker.formatBytes(snap.bytesTransferred))
         assertTrue(latest.running)
     }
+
+    @Test
+    fun canonicalImageKeyMatchesRenamedVariantsAndDistinguishesBatchIndex() {
+        assertEquals(
+            VisualCloudDiffSync.canonicalImageMatchKey("20260322-172238-task--59.png"),
+            VisualCloudDiffSync.canonicalImageMatchKey("20260322_172238-task--59.png")
+        )
+        assertEquals(
+            VisualCloudDiffSync.canonicalImageMatchKey("GEN_20260526_150535_932.png"),
+            VisualCloudDiffSync.canonicalImageMatchKey("20260526_150535_GEN_932.png")
+        )
+        val batch2 = VisualCloudDiffSync.canonicalImageMatchKey("20261002_081313_294_GEN_964595c9_0002.png")
+        val batch4 = VisualCloudDiffSync.canonicalImageMatchKey("20261002_081313_294_GEN_964595c9_0004.png")
+        assertTrue("Distinct batch indices must not collide", batch2 != batch4)
+    }
 }

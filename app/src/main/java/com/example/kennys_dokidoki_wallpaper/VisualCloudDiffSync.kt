@@ -109,10 +109,14 @@ internal object VisualCloudDiffSync {
 
     private const val DOWNLOAD_PARALLELISM = 6
     private const val INCREMENTAL_IMAGE_COMMIT = 10
+    private val TIMESTAMP_REGEX = Regex("""(20\d{2})[-_年]?(\d{1,2})[-_月]?(\d{1,2})[-_日\sT]*(\d{2})[-_:]?(\d{2})[-_:]?(\d{2})""")
+    private val TRAILING_NUM_REGEX = Regex("""(?:task--|_|-)?(\d{1,4})$""")
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
     private var activeSyncJob: Job? = null
+    private val pendingQueue = ArrayDeque<List<VisualSyncItem>>()
+    private val queuedKeySet = LinkedHashSet<String>()
     @Volatile
     private var currentActiveItems: List<VisualSyncItem> = emptyList()
     private val _sessionState = MutableStateFlow(SyncProgressSnapshot())
@@ -122,24 +126,42 @@ internal object VisualCloudDiffSync {
 
     fun activeSessionItems(): List<VisualSyncItem> = currentActiveItems
 
+    fun queuedKeys(): Set<String> = synchronized(sessionLock) { HashSet(queuedKeySet) }
+
     fun consumeCompletedSummary(): String? {
         val summary = _sessionState.value.completedSummary ?: return null
         _sessionState.value = _sessionState.value.copy(completedSummary = null)
         return summary
     }
 
-    /** ダイアログを閉じても継続するバックグラウンドビジュアル同期セッションを開始する */
+    /**
+     * バックグラウンドビジュアル同期を開始、または実行中のセッションへ追加キュー投入する。
+     * 実行中でも新しいアイテムを途切れずに続けて処理できる。
+     */
     fun startBackgroundSync(
         context: Context,
         items: List<VisualSyncItem>
     ): Boolean {
         val app = context.applicationContext
+        val toAdd = items
+            .filter { it.action != VisualSyncAction.SKIP }
+            .map { it.copy() }
+        if (toAdd.isEmpty()) {
+            return false
+        }
         synchronized(sessionLock) {
-            if (_sessionState.value.running) {
+            val fresh = toAdd.filter { it.id !in queuedKeySet }
+            if (fresh.isEmpty()) {
                 return false
             }
-            val snapshotItems = items.map { it.copy() }
-            currentActiveItems = snapshotItems.filter { it.action != VisualSyncAction.SKIP }
+            fresh.forEach { queuedKeySet.add(it.id) }
+            currentActiveItems = currentActiveItems + fresh
+            if (_sessionState.value.running) {
+                pendingQueue.addLast(fresh)
+                return true
+            }
+            pendingQueue.clear()
+            pendingQueue.addLast(fresh)
             _sessionState.value = SyncProgressSnapshot(
                 running = true,
                 phaseTitle = "ビジュアル同期を準備中..."
@@ -148,28 +170,54 @@ internal object VisualCloudDiffSync {
                 val tracker = SyncTransferTracker { snap ->
                     _sessionState.value = snap
                 }
+                var totalDown = 0
+                var totalUp = 0
+                var totalFail = 0
+                var anyMetaRestored = false
+                var anyMetaUploaded = false
                 try {
-                    val res = executePlan(app, snapshotItems, tracker) { msg ->
-                        tracker.updateDetail(msg)
+                    while (true) {
+                        val batch = synchronized(sessionLock) {
+                            if (pendingQueue.isEmpty()) null else pendingQueue.removeFirst()
+                        } ?: break
+                        val res = executePlan(app, batch, tracker) { msg ->
+                            tracker.updateDetail(msg)
+                        }
+                        totalDown += res.downloadedImages
+                        totalUp += res.uploadedImages
+                        totalFail += res.failed
+                        anyMetaRestored = anyMetaRestored || res.metadataRestored
+                        anyMetaUploaded = anyMetaUploaded || res.metadataUploaded
                     }
                     val summary = buildString {
-                        append("同期完了: 取得 ${res.downloadedImages}枚 / 保存 ${res.uploadedImages}枚")
-                        if (res.metadataRestored) {
+                        append("同期完了: 取得 ${totalDown}枚 / 保存 ${totalUp}枚")
+                        if (anyMetaRestored) {
                             append(" / メタデータ復元")
                         }
-                        if (res.metadataUploaded) {
+                        if (anyMetaUploaded) {
                             append(" / メタデータ保存")
                         }
-                        if (res.failed > 0) {
-                            append(" (失敗 ${res.failed}件)")
+                        if (totalFail > 0) {
+                            append(" (失敗 ${totalFail}件)")
                         }
                     }
-                    _sessionState.value = SyncProgressSnapshot(
+                    val finalSnap = tracker.currentSnapshot()
+                    synchronized(sessionLock) {
+                        queuedKeySet.clear()
+                        currentActiveItems = emptyList()
+                    }
+                    _sessionState.value = finalSnap.copy(
                         running = false,
                         completedSummary = summary
                     )
                 } catch (e: Exception) {
-                    _sessionState.value = SyncProgressSnapshot(
+                    val finalSnap = tracker.currentSnapshot()
+                    synchronized(sessionLock) {
+                        queuedKeySet.clear()
+                        currentActiveItems = emptyList()
+                        pendingQueue.clear()
+                    }
+                    _sessionState.value = finalSnap.copy(
                         running = false,
                         completedSummary = "同期エラー: ${e.message ?: "不明なエラー"}"
                     )
@@ -177,6 +225,16 @@ internal object VisualCloudDiffSync {
             }
             return true
         }
+    }
+
+    /** 作成日時と末尾連番からファイル名表記ゆれ（ハイフン/アンダースコア・GEN位置違い等）を吸収した照合キーを生成する */
+    internal fun canonicalImageMatchKey(fileName: String): String? {
+        val base = fileName.substringBeforeLast('.').trim()
+        val m = TIMESTAMP_REGEX.find(base) ?: return null
+        val ts = "${m.groupValues[1]}${m.groupValues[2].padStart(2, '0')}${m.groupValues[3].padStart(2, '0')}_" +
+            "${m.groupValues[4]}${m.groupValues[5]}${m.groupValues[6]}"
+        val tail = TRAILING_NUM_REGEX.find(base)?.groupValues?.getOrNull(1)?.trimStart('0').orEmpty()
+        return if (tail.isNotEmpty()) "$ts|$tail" else ts
     }
 
     fun applyPreset(items: List<VisualSyncItem>, preset: VisualSyncPreset) {
@@ -281,13 +339,22 @@ internal object VisualCloudDiffSync {
             )
         }
 
-        // 2. 端末側イラストのチェック（クラウド同期済み vs 端末のみ）
+        // 2. 端末側イラストのチェック（完全名一致 + 正規化タイムスタンプ名 + 作成日時/連番キーで正確に突合）
         var syncedImageCount = 0
         val existingLocalFileNames = HashSet<String>()
+        val existingLocalCanonicalKeys = HashSet<String>()
+        val remoteByCanonicalKey = HashMap<String, String>()
+        for (remoteName in remoteImages.keys) {
+            canonicalImageMatchKey(remoteName)?.let { key ->
+                remoteByCanonicalKey.putIfAbsent(key, remoteName)
+            }
+        }
+
         val visualDir = PersistentStorageResolver.visualImagesDir(app)
         visualDir.listFiles()?.forEach { f ->
             if (f.isFile && f.length() > 0L) {
                 existingLocalFileNames.add(f.name)
+                canonicalImageMatchKey(f.name)?.let(existingLocalCanonicalKeys::add)
             }
         }
 
@@ -298,17 +365,28 @@ internal object VisualCloudDiffSync {
             val mappedCloudName = recObj?.optString("fileName").orEmpty()
             val mappedInRemote = mappedCloudName.isNotBlank() && remoteImages.containsKey(mappedCloudName)
             val displayName = extractDisplayName(app, entry.uri)
-            val directMatchName = if (remoteImages.containsKey(displayName)) displayName else ""
-
-            if (mappedInRemote) {
-                localCloudNames.add(mappedCloudName)
+            val cleanTsName = ImageTimestampPolicy.toCleanTimestampName(
+                displayName,
+                ImageTimestampPolicy.extractTimestampMs(displayName)
+            ).orEmpty()
+            val canonicalKey = canonicalImageMatchKey(displayName)
+            val matchedRemoteName = when {
+                mappedInRemote -> mappedCloudName
+                remoteImages.containsKey(displayName) -> displayName
+                cleanTsName.isNotBlank() && remoteImages.containsKey(cleanTsName) -> cleanTsName
+                canonicalKey != null && remoteByCanonicalKey.containsKey(canonicalKey) -> remoteByCanonicalKey[canonicalKey].orEmpty()
+                else -> ""
             }
-            if (directMatchName.isNotBlank()) {
-                localCloudNames.add(directMatchName)
+
+            if (matchedRemoteName.isNotBlank()) {
+                localCloudNames.add(matchedRemoteName)
             }
             existingLocalFileNames.add(displayName)
+            if (canonicalKey != null) {
+                existingLocalCanonicalKeys.add(canonicalKey)
+            }
 
-            if (readable && (mappedInRemote || directMatchName.isNotBlank())) {
+            if (readable && matchedRemoteName.isNotBlank()) {
                 syncedImageCount++
                 continue
             }
@@ -330,7 +408,11 @@ internal object VisualCloudDiffSync {
         // 3. クラウドのみイラスト（クラウドの images/media にあり、端末に実体がないもの）
         for ((cloudName, pair) in remoteImagesWithThumbs.entries.sortedBy { it.key }) {
             val (driveId, thumbUrl) = pair
-            if (cloudName in localCloudNames || cloudName in existingLocalFileNames) {
+            val cloudKey = canonicalImageMatchKey(cloudName)
+            if (cloudName in localCloudNames ||
+                cloudName in existingLocalFileNames ||
+                (cloudKey != null && cloudKey in existingLocalCanonicalKeys)
+            ) {
                 continue
             }
             items.add(

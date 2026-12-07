@@ -266,13 +266,26 @@ internal object VisualCloudSyncDialog {
         root.addView(dock)
 
         fun updateDock() {
-            val downCount = syncItems.count { it.action == VisualSyncAction.DRIVE_TO_PHONE }
-            val upCount = syncItems.count { it.action == VisualSyncAction.PHONE_TO_DRIVE }
+            val queued = VisualCloudDiffSync.queuedKeys()
+            val running = VisualCloudDiffSync.isSyncRunning()
+            val addable = syncItems.filter { it.action != VisualSyncAction.SKIP && it.id !in queued }
+            val downCount = addable.count { it.action == VisualSyncAction.DRIVE_TO_PHONE }
+            val upCount = addable.count { it.action == VisualSyncAction.PHONE_TO_DRIVE }
             val activeTotal = downCount + upCount
-            tvDockHint.text = "端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件"
-            btnExecute.isEnabled = activeTotal > 0
-            btnExecute.alpha = if (activeTotal > 0) 1f else 0.4f
-            btnExecute.text = if (activeTotal > 0) "${activeTotal}件の同期を実行" else "実行対象なし"
+
+            if (running) {
+                executeBox.visibility = if (activeTotal > 0) View.VISIBLE else View.GONE
+                tvDockHint.text = "同期中に追加可能: 取得 ${downCount}件 / 保存 ${upCount}件"
+                btnExecute.isEnabled = activeTotal > 0
+                btnExecute.alpha = 1f
+                btnExecute.text = "＋ キューへ追加 (${activeTotal}件)"
+            } else {
+                executeBox.visibility = View.VISIBLE
+                tvDockHint.text = "端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件"
+                btnExecute.isEnabled = activeTotal > 0
+                btnExecute.alpha = if (activeTotal > 0) 1f else 0.4f
+                btnExecute.text = if (activeTotal > 0) "${activeTotal}件の同期を実行" else "実行対象なし"
+            }
         }
         onActionUpdated = { updateDock() }
 
@@ -309,7 +322,7 @@ internal object VisualCloudSyncDialog {
             scanLoadingBox.visibility = View.GONE
             bottomSpeedBar.hideBar()
             executeBox.visibility = View.VISIBLE
-            adapter.isSyncRunning = false
+            adapter.queuedKeys = emptySet()
             adapter.itemProgress = emptyMap()
             adapter.failedKeys = emptySet()
             if (!scan.errorMessage.isNullOrBlank()) {
@@ -355,18 +368,18 @@ internal object VisualCloudSyncDialog {
         fun renderActiveSyncUi(st: SyncProgressSnapshot) {
             scanLoadingBox.visibility = View.GONE
             presetScroll.visibility = View.GONE
-            executeBox.visibility = View.GONE
             btnRescan.isEnabled = false
             bottomSpeedBar.showPopUpIfHidden()
             bottomSpeedBar.render(st)
 
-            val source = if (syncItems.isNotEmpty()) syncItems else VisualCloudDiffSync.activeSessionItems()
-            val remaining = source.filter {
-                it.action != VisualSyncAction.SKIP && it.id !in st.completedKeys
+            val queued = VisualCloudDiffSync.queuedKeys()
+            if (syncItems.isEmpty()) {
+                syncItems.addAll(VisualCloudDiffSync.activeSessionItems())
             }
+            val remaining = syncItems.filter { it.id !in st.completedKeys }
             displayedItems.clear()
             displayedItems.addAll(remaining)
-            adapter.isSyncRunning = true
+            adapter.queuedKeys = queued
             adapter.itemProgress = st.itemProgress
             adapter.failedKeys = st.failedKeys
             adapter.notifyDataSetChanged()
@@ -380,7 +393,8 @@ internal object VisualCloudSyncDialog {
                 tvEmpty.visibility = View.GONE
                 recycler.visibility = View.VISIBLE
             }
-            tvSubtitle.text = "同期を実行中（残り ${displayedItems.size} 件・戻っても継続します）"
+            tvSubtitle.text = "同期を実行中（残り ${displayedItems.size} 件・未投入アイテムはタップで追加可能）"
+            updateDock()
         }
 
         fun runScan() {
@@ -409,14 +423,20 @@ internal object VisualCloudSyncDialog {
             }
         }
         btnExecute.setOnClickListener {
-            val active = syncItems.filter { it.action != VisualSyncAction.SKIP }
-            if (active.isEmpty()) {
+            val queued = VisualCloudDiffSync.queuedKeys()
+            val toQueue = syncItems.filter { it.action != VisualSyncAction.SKIP && it.id !in queued }
+            if (toQueue.isEmpty()) {
                 return@setOnClickListener
             }
-            VisualCloudDiffSync.startBackgroundSync(context, syncItems)
+            val wasRunning = VisualCloudDiffSync.isSyncRunning()
+            val added = VisualCloudDiffSync.startBackgroundSync(context, toQueue)
+            if (added && wasRunning) {
+                Toast.makeText(context, "${toQueue.size}件を同期キューへ追加しました", Toast.LENGTH_SHORT).show()
+                renderActiveSyncUi(VisualCloudDiffSync.sessionState.value)
+            }
         }
 
-        // バックグラウンド同期の進捗・速度をリアルタイム監視（完了アイテムは一覧から順次非表示）
+        // バックグラウンド同期の進捗・速度をリアルタイム監視（完了しても画面を閉じず次の Go サイン準備）
         var sawRunningInDialog = false
         scope.launch {
             VisualCloudDiffSync.sessionState.collect { st ->
@@ -426,12 +446,35 @@ internal object VisualCloudSyncDialog {
                 } else if (sawRunningInDialog) {
                     sawRunningInDialog = false
                     btnRescan.isEnabled = true
+                    bottomSpeedBar.hideBar()
+                    adapter.queuedKeys = emptySet()
+                    adapter.itemProgress = emptyMap()
+                    adapter.failedKeys = st.failedKeys
+                    syncItems.removeAll { it.id in st.completedKeys }
+                    displayedItems.clear()
+                    displayedItems.addAll(syncItems)
+                    adapter.notifyDataSetChanged()
+
                     val summary = VisualCloudDiffSync.consumeCompletedSummary()
                     if (!summary.isNullOrBlank()) {
                         Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
                     }
                     onSyncCompleted()
-                    dialog.dismiss()
+
+                    if (displayedItems.isEmpty()) {
+                        recycler.visibility = View.GONE
+                        presetScroll.visibility = View.GONE
+                        tvEmpty.visibility = View.VISIBLE
+                        tvEmpty.setTextColor(COLOR_SUCCESS)
+                        tvEmpty.text = "✓ 同期が完了しました"
+                        tvSubtitle.text = "残りの差分はありません"
+                    } else {
+                        tvEmpty.visibility = View.GONE
+                        presetScroll.visibility = View.VISIBLE
+                        recycler.visibility = View.VISIBLE
+                        tvSubtitle.text = "同期完了 · 残り ${displayedItems.size}件（次の Go サインを出せます）"
+                    }
+                    updateDock()
                 }
             }
         }
@@ -482,7 +525,7 @@ internal object VisualCloudSyncDialog {
         }
 
         var accessToken: String? = null
-        var isSyncRunning: Boolean = false
+        var queuedKeys: Set<String> = emptySet()
         var itemProgress: Map<String, Int> = emptyMap()
         var failedKeys: Set<String> = emptySet()
 
@@ -705,11 +748,13 @@ internal object VisualCloudSyncDialog {
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             val item = items[position]
+            val isQueued = item.id in queuedKeys
             val activePct = itemProgress[item.id]
             val isFailed = item.id in failedKeys
             val (badgeLabel, shortBadge, badgeColor) = when {
                 isFailed -> Triple("失敗", "失敗", COLOR_DANGER)
                 activePct != null -> Triple("同期中 ${activePct}%", "${activePct}%", COLOR_SUCCESS)
+                isQueued -> Triple("待機中", "待機", COLOR_ACCENT)
                 item.action == VisualSyncAction.DRIVE_TO_PHONE -> Triple("↓ 端末へ取得", "↓ 取得", COLOR_CLOUD)
                 item.action == VisualSyncAction.PHONE_TO_DRIVE -> Triple("↑ クラウドへ保存", "↑ 保存", COLOR_UPLOAD)
                 else -> Triple("スキップ", "SKIP", COLOR_SECONDARY)
@@ -735,7 +780,7 @@ internal object VisualCloudSyncDialog {
                     bindThumbnail(holder.ivThumb, holder.tvThumbIcon, item)
                     holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.5f else 1f
                     holder.card.setOnClickListener {
-                        if (isSyncRunning) {
+                        if (isQueued) {
                             return@setOnClickListener
                         }
                         item.cycleAction()
@@ -767,7 +812,7 @@ internal object VisualCloudSyncDialog {
                     bindThumbnail(holder.ivThumb, holder.tvThumbIcon, item)
                     holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.45f else 1f
                     holder.card.setOnClickListener {
-                        if (isSyncRunning) {
+                        if (isQueued) {
                             return@setOnClickListener
                         }
                         item.cycleAction()
