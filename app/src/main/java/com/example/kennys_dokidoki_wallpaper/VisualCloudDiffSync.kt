@@ -535,9 +535,31 @@ internal object VisualCloudDiffSync {
         }
 
         onProgress("Google Drive に接続中...")
-        val directSession = runCatching {
+        val rawSession = runCatching {
             GoogleDriveClient.requestDirectUploadSession(url, token)
         }.getOrNull()
+
+        // 統合ルートフォルダ (My digital record) が設定済みなら配下の user data/images/media 等を優先解決
+        val directSession = if (rawSession != null) {
+            val configuredRoot = DriveRootResolver.getRootFolder(app)
+            if (configuredRoot != null) {
+                val layout = DriveRootResolver.resolveLayout(
+                    rawSession.accessToken,
+                    configuredRoot.first,
+                    configuredRoot.second
+                )
+                DriveRootResolver.saveResolvedLayout(app, layout)
+                val mergedFolders = LinkedHashMap(rawSession.folderIds)
+                layout.imagesMediaFolderId?.let { mergedFolders[VaultMediaCategory.IMAGES] = it }
+                layout.thumbsMediaFolderId?.let { mergedFolders[VaultMediaCategory.THUMBNAILS] = it }
+                layout.diaryMediaFolderId?.let { mergedFolders[VaultMediaCategory.DIARY] = it }
+                rawSession.copy(folderIds = mergedFolders)
+            } else {
+                rawSession
+            }
+        } else {
+            null
+        }
 
         onProgress("クラウドのイラスト・チャット・タグ一覧を検査中...")
         val (remoteImagesWithThumbs, remoteThumbs, cloudSnapshotJson) = coroutineScope {

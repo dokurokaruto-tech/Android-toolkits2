@@ -470,20 +470,6 @@ internal object MusicDriveDiffSync {
             )
         }
 
-        val snapshot = MusicLibraryStore.snapshot.value
-        val localTracks = snapshot.tracks.filter { File(it.localPath).isFile }
-        val folderIds = LinkedHashSet<String>()
-        snapshot.driveFolders.forEach { folderIds.add(it.folderId) }
-        localTracks.mapNotNullTo(folderIds) { it.driveFolderId }
-        if (folderIds.isEmpty()) {
-            return@withContext DiffScanResult(
-                checkedTrackCount = 0,
-                candidates = emptyList(),
-                errorMessage = "同期先の Google Drive フォルダが登録されていません。「Drive Sync Settings (GAS)」で同期フォルダ URL または ID を設定してください。"
-            )
-        }
-        val primaryFolderId = snapshot.driveFolders.firstOrNull()?.folderId ?: folderIds.first()
-
         onProgress("Google Drive 認証中...")
         val accessToken = runCatching {
             GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
@@ -494,6 +480,31 @@ internal object MusicDriveDiffSync {
                 errorMessage = "Drive 認証に失敗しました: ${exc.message}"
             )
         }
+
+        // 統合ルートフォルダ (My digital record) が設定済みなら配下の LunarTune music data を自動解決
+        val configuredRoot = DriveRootResolver.getRootFolder(app)
+        if (configuredRoot != null) {
+            val layout = DriveRootResolver.resolveLayout(accessToken, configuredRoot.first, configuredRoot.second)
+            if (!layout.musicFolderId.isNullOrBlank()) {
+                DriveRootResolver.saveResolvedLayout(app, layout)
+            }
+        }
+
+        val snapshot = MusicLibraryStore.snapshot.value
+        val localTracks = snapshot.tracks.filter { File(it.localPath).isFile }
+        val folderIds = LinkedHashSet<String>()
+        snapshot.driveFolders.forEach { folderIds.add(it.folderId) }
+        if (folderIds.isEmpty()) {
+            localTracks.mapNotNullTo(folderIds) { it.driveFolderId }
+        }
+        if (folderIds.isEmpty()) {
+            return@withContext DiffScanResult(
+                checkedTrackCount = 0,
+                candidates = emptyList(),
+                errorMessage = "同期先の Google Drive ルートフォルダ (My digital record) が未選択です。総合設定から選択してください。"
+            )
+        }
+        val primaryFolderId = snapshot.driveFolders.firstOrNull()?.folderId ?: folderIds.first()
 
         onProgress("Drive フォルダのチェックサム一覧を取得中...")
         val remoteById = HashMap<String, DriveFileMeta>()

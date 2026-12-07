@@ -1,152 +1,414 @@
 package com.example.kennys_dokidoki_wallpaper
 
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
-import android.widget.CheckBox
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
- * アプリ全体（音楽・壁紙/全画像・タグ・チャット・日記）の Google Drive 連携と
- * 共通保存先ストレージを一元設定する総合設定ダイアログ。
- * 同期対象フォルダは手入力せず、専用エクスプローラー (DriveFolderPickerDialog) から選択する。
+ * アプリ全体（音楽・イラスト・タグ・AIチャット・日記・設定）の Google Drive ルートフォルダ
+ * （例: My digital record）を一元設定する Apple Music 調の落ち着いた設定画面。
+ * ルートフォルダを 1 つ選ぶだけで配下の音声・画像・設定フォルダを自動解決する。
  */
 internal object AppCloudSyncSettingsDialog {
+
+    private const val COLOR_BG = 0xFF0B0B0D.toInt()
+    private const val COLOR_SURFACE = 0xFF18181B.toInt()
+    private const val COLOR_FIELD = 0xFF232327.toInt()
+    private const val COLOR_BORDER = 0xFF2C2C30.toInt()
+    private const val COLOR_TEXT_PRIMARY = 0xFFF5F5F7.toInt()
+    private const val COLOR_TEXT_SECONDARY = 0xFF8E8E93.toInt()
+    private const val COLOR_ACCENT = 0xFFFA2D48.toInt()
+    private const val COLOR_OK = 0xFF30D158.toInt()
+    private const val COLOR_WARN = 0xFFFF9F0A.toInt()
 
     fun show(context: Context, onSaved: () -> Unit = {}) {
         PersistentSyncConfigStore.restoreIfNeeded(context)
         MusicLibraryStore.ensureLoaded(context)
         val (currentUrl, currentToken) = MusicLibraryStore.loadDriveSyncConfig(context)
-        val initialFolder = MusicLibraryStore.snapshot.value.driveFolders.firstOrNull()
-        var selectedFolderId: String? = initialFolder?.folderId
-        var selectedFolderName: String? = initialFolder?.name
+        val initialRoot = DriveRootResolver.getRootFolder(context)
+        val initialMusicFolder = MusicLibraryStore.snapshot.value.driveFolders.firstOrNull()
 
+        var selectedRootId: String? = initialRoot?.first
+        var selectedRootName: String? = initialRoot?.second
+        var resolvedLayout: DriveRootLayout? = null
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val dp = context.resources.displayMetrics.density
-        val pad = (18 * dp).toInt()
-        val container = LinearLayout(context).apply {
+        val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dialog.window?.apply {
+            statusBarColor = COLOR_BG
+            navigationBarColor = COLOR_BG
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+
+        val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, (10 * dp).toInt(), pad, 0)
+            setBackgroundColor(COLOR_BG)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
 
-        val etUrl = EditText(context).apply {
-            hint = "GAS Web App URL (https://script.google.com/...)"
-            setSingleLine(true)
-            setText(currentUrl)
+        // ナビゲーションバー
+        val navBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (6 * dp).toInt())
         }
-        val etToken = EditText(context).apply {
-            hint = "Secret Token"
-            setSingleLine(true)
-            setText(currentToken)
+        val btnCancel = TextView(context).apply {
+            text = "キャンセル"
+            textSize = 15.5f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setPadding((4 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+            setOnClickListener { dialog.dismiss() }
+        }
+        val btnSave = TextView(context).apply {
+            text = "保存"
+            textSize = 15.5f
+            setTextColor(COLOR_ACCENT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding((12 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt())
+        }
+        navBar.addView(btnCancel)
+        navBar.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        navBar.addView(btnSave)
+        root.addView(navBar)
+
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (6 * dp).toInt(), (20 * dp).toInt(), (28 * dp).toInt())
         }
 
-        val tvFolderLabel = TextView(context).apply {
+        content.addView(TextView(context).apply {
+            text = "Google Drive 連携"
+            textSize = 26f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+        })
+        content.addView(TextView(context).apply {
+            text = "親フォルダ（My digital record）を選ぶだけで、音楽・イラスト・タグ・AIチャット・設定をすべて包括的に紐付けます。"
+            textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setPadding(0, (6 * dp).toInt(), 0, (18 * dp).toInt())
+        })
+
+        // セクション1: 接続情報 (GAS)
+        content.addView(sectionTitle(context, dp, "接続情報 (GAS)"))
+        val connCard = createCard(context, dp)
+        val etUrl = createInput(context, dp, "GAS Web App URL", currentUrl, isPassword = false)
+        val etToken = createInput(context, dp, "Secret Token", currentToken, isPassword = false)
+        connCard.addView(etUrl)
+        connCard.addView(divider(context, dp))
+        connCard.addView(etToken)
+        content.addView(connCard)
+
+        // セクション2: 統合ルートフォルダ (My digital record)
+        content.addView(sectionTitle(context, dp, "Drive ルートフォルダ"))
+        val folderCard = createCard(context, dp)
+        val tvFolderTitle = TextView(context).apply {
+            textSize = 15f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+        }
+        val tvFolderDetail = TextView(context).apply {
             textSize = 12.5f
-            setPadding(0, (12 * dp).toInt(), 0, (4 * dp).toInt())
+            setPadding(0, (4 * dp).toInt(), 0, (12 * dp).toInt())
         }
-        fun refreshFolderLabel() {
-            if (!selectedFolderId.isNullOrBlank()) {
-                val name = selectedFolderName.orEmpty().ifBlank { "Google Drive" }
-                tvFolderLabel.text = "● 音楽同期フォルダ: $name\n   ID: $selectedFolderId"
-                tvFolderLabel.setTextColor(Color.parseColor("#86EFAC"))
-            } else {
-                tvFolderLabel.text = "● 音楽同期フォルダ: 未選択（下のボタンから Drive エクスプローラーで選択）"
-                tvFolderLabel.setTextColor(Color.parseColor("#FCA5A5"))
+        val btnPickRoot = TextView(context).apply {
+            text = "Drive から親フォルダを選択"
+            textSize = 14.5f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            gravity = Gravity.CENTER
+            setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(COLOR_ACCENT)
             }
         }
-        refreshFolderLabel()
+        folderCard.addView(tvFolderTitle)
+        folderCard.addView(tvFolderDetail)
+        folderCard.addView(btnPickRoot)
+        content.addView(folderCard)
 
-        val btnPickFolder = MaterialButton(context).apply {
-            text = "📁 Google Drive フォルダを選択（エクスプローラー）"
-            setOnClickListener {
-                val urlNow = etUrl.text?.toString().orEmpty().trim()
-                val tokenNow = etToken.text?.toString().orEmpty().trim()
-                DriveFolderPickerDialog.show(
-                    context = context,
-                    gasUrl = urlNow,
-                    gasToken = tokenNow,
-                    title = "音楽同期フォルダを選択"
-                ) { folderId, folderName ->
-                    selectedFolderId = folderId
-                    selectedFolderName = folderName
-                    refreshFolderLabel()
-                    Toast.makeText(context, "フォルダを選択: $folderName", Toast.LENGTH_SHORT).show()
+        fun renderFolderStatus() {
+            val layout = resolvedLayout
+            if (layout != null) {
+                tvFolderTitle.text = layout.rootFolderName
+                val musicOk = !layout.musicFolderId.isNullOrBlank()
+                val visualOk = !layout.userDataFolderId.isNullOrBlank()
+                val parts = ArrayList<String>(2)
+                parts.add(if (musicOk) "音楽: ${layout.musicFolderName}" else "音楽フォルダ未検出")
+                parts.add(if (visualOk) "イラスト・設定: user data" else "user data 未検出")
+                tvFolderDetail.text = parts.joinToString("  /  ")
+                tvFolderDetail.setTextColor(if (musicOk && visualOk) COLOR_OK else COLOR_WARN)
+                return
+            }
+            if (!selectedRootId.isNullOrBlank()) {
+                tvFolderTitle.text = selectedRootName.orEmpty().ifBlank { "My digital record" }
+                val musicName = initialMusicFolder?.name ?: "自動検出"
+                tvFolderDetail.text = "音楽: $musicName  /  イラスト・設定: user data"
+                tvFolderDetail.setTextColor(COLOR_OK)
+                return
+            }
+            tvFolderTitle.text = "未選択"
+            tvFolderDetail.text = "「My digital record」フォルダを選択すると音声・画像・設定が一括で同期対象になります"
+            tvFolderDetail.setTextColor(COLOR_WARN)
+        }
+        renderFolderStatus()
+
+        btnPickRoot.setOnClickListener {
+            val urlNow = etUrl.text?.toString().orEmpty().trim()
+            val tokenNow = etToken.text?.toString().orEmpty().trim()
+            DriveFolderPickerDialog.show(
+                context = context,
+                gasUrl = urlNow,
+                gasToken = tokenNow,
+                title = "親フォルダを選択（例: My digital record）"
+            ) { folderId, folderName ->
+                selectedRootId = folderId
+                selectedRootName = folderName
+                resolvedLayout = null
+                tvFolderTitle.text = folderName
+                tvFolderDetail.text = "配下の音楽・イラストフォルダを確認中..."
+                tvFolderDetail.setTextColor(COLOR_TEXT_SECONDARY)
+
+                scope.launch {
+                    val session = runCatching {
+                        GoogleDriveClient.requestDirectUploadSession(urlNow, tokenNow)
+                    }.getOrNull()
+                    if (session != null) {
+                        resolvedLayout = DriveRootResolver.resolveLayout(
+                            accessToken = session.accessToken,
+                            rootFolderId = folderId,
+                            rootFolderName = folderName
+                        )
+                    }
+                    renderFolderStatus()
                 }
             }
         }
 
-        val cbAutoBackup = CheckBox(context).apply {
-            text = "自動クラウドバックアップを有効にする（音楽・壁紙・タグ・チャット・日記）"
+        // セクション3: 同期オプション
+        content.addView(sectionTitle(context, dp, "同期オプション"))
+        val optCard = createCard(context, dp)
+        val swAutoBackup = Switch(context).apply {
             isChecked = DriveBackupSync.isAutoBackupEnabled(context)
-            setPadding(0, (8 * dp).toInt(), 0, (4 * dp).toInt())
         }
-
-        val cbPersistConfig = CheckBox(context).apply {
-            text = "Drive接続情報（URL・トークン・フォルダ・保存先）を共有ストレージにも保存する（再インストール後も自動復元）"
+        val swPersistConfig = Switch(context).apply {
             isChecked = PersistentSyncConfigStore.isPersistEnabled(context)
-            setPadding(0, (4 * dp).toInt(), 0, (8 * dp).toInt())
         }
+        optCard.addView(
+            createSwitchRow(
+                context,
+                dp,
+                "自動クラウドバックアップ",
+                "変更時に音楽・イラスト・タグ・AIチャット・日記を自動保存",
+                swAutoBackup
+            )
+        )
+        optCard.addView(divider(context, dp))
+        optCard.addView(
+            createSwitchRow(
+                context,
+                dp,
+                "接続情報を共有ストレージへ保持",
+                "再インストール後も URL・トークン・フォルダ設定を自動復元",
+                swPersistConfig
+            )
+        )
+        content.addView(optCard)
 
-        val btnStorage = MaterialButton(context).apply {
-            fun updateStorageLabel() {
-                text = "💾 保存先・移住 (${PersistentStorageResolver.buildShortSummary(context)})"
+        // セクション4: 保存先ストレージ
+        content.addView(sectionTitle(context, dp, "端末の保存先・移住"))
+        val storageCard = createCard(context, dp)
+        val tvStorageSummary = TextView(context).apply {
+            text = PersistentStorageResolver.buildShortSummary(context)
+            textSize = 13.5f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setPadding(0, 0, 0, (10 * dp).toInt())
+        }
+        val btnStorage = TextView(context).apply {
+            text = "音楽 / イラストの保存先・移住を設定"
+            textSize = 14f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            gravity = Gravity.CENTER
+            setPadding((14 * dp).toInt(), (11 * dp).toInt(), (14 * dp).toInt(), (11 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 11f * dp
+                setColor(COLOR_FIELD)
+                setStroke((1 * dp).toInt().coerceAtLeast(1), COLOR_BORDER)
             }
-            updateStorageLabel()
             setOnClickListener {
                 PersistentStorageResolver.showSettingsDialog(context) {
-                    updateStorageLabel()
+                    tvStorageSummary.text = PersistentStorageResolver.buildShortSummary(context)
                     onSaved()
                 }
             }
         }
+        storageCard.addView(tvStorageSummary)
+        storageCard.addView(btnStorage)
+        content.addView(storageCard)
 
-        container.addView(etUrl)
-        container.addView(etToken)
-        container.addView(tvFolderLabel)
-        container.addView(btnPickFolder)
-        container.addView(cbAutoBackup)
-        container.addView(cbPersistConfig)
-        container.addView(btnStorage)
+        btnSave.setOnClickListener {
+            val url = etUrl.text?.toString().orEmpty().trim()
+            val token = etToken.text?.toString().orEmpty().trim()
+            MusicLibraryStore.saveDriveSyncConfig(context, url, token)
 
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Google Drive & ストレージ総合設定")
-            .setMessage("アプリ全体（音楽・壁紙・チャット・日記）の Google Drive 連携と共通保存先を設定します。")
-            .setView(container)
-            .setPositiveButton("保存") { _, _ ->
-                val url = etUrl.text?.toString().orEmpty().trim()
-                val token = etToken.text?.toString().orEmpty().trim()
-                MusicLibraryStore.saveDriveSyncConfig(context, url, token)
-
-                val fid = selectedFolderId
-                if (!fid.isNullOrBlank()) {
-                    MusicLibraryStore.saveDriveFolder(
-                        context = context,
-                        folderId = fid,
-                        url = MusicDrivePolicy.folderShareUrl(fid),
-                        name = selectedFolderName.orEmpty().ifBlank { "Google Drive" }
-                    )
-                }
-
-                val autoMode = if (cbAutoBackup.isChecked) {
-                    DriveAutoBackupMode.ENABLED
-                } else {
-                    DriveAutoBackupMode.DISABLED
-                }
-                DriveBackupSync.setAutoBackupMode(context, autoMode)
-                PersistentSyncConfigStore.setPersistEnabled(context, cbPersistConfig.isChecked)
-
-                if (url.isNotEmpty() && token.isNotEmpty() && cbAutoBackup.isChecked) {
-                    DriveBackupSync.enableAndSyncAfterConfig(context)
-                    Toast.makeText(context, "総合クラウド設定を保存しました", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(context, "設定を保存しました", Toast.LENGTH_SHORT).show()
-                }
-                onSaved()
+            val layout = resolvedLayout
+            val rootId = selectedRootId
+            if (layout != null) {
+                DriveRootResolver.saveResolvedLayout(context, layout)
+            } else if (!rootId.isNullOrBlank()) {
+                DriveRootResolver.saveRootFolder(
+                    context = context,
+                    rootFolderId = rootId,
+                    rootFolderName = selectedRootName.orEmpty().ifBlank { "My digital record" }
+                )
             }
-            .setNegativeButton("キャンセル", null)
-            .show()
+
+            val autoMode = if (swAutoBackup.isChecked) {
+                DriveAutoBackupMode.ENABLED
+            } else {
+                DriveAutoBackupMode.DISABLED
+            }
+            DriveBackupSync.setAutoBackupMode(context, autoMode)
+            PersistentSyncConfigStore.setPersistEnabled(context, swPersistConfig.isChecked)
+
+            if (url.isNotEmpty() && token.isNotEmpty() && swAutoBackup.isChecked) {
+                DriveBackupSync.enableAndSyncAfterConfig(context)
+            }
+            Toast.makeText(context, "クラウド設定を保存しました", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+            onSaved()
+        }
+
+        val scroll = ScrollView(context).apply {
+            isFillViewport = true
+            addView(content)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        root.addView(scroll)
+
+        dialog.setContentView(root)
+        dialog.setOnDismissListener { scope.cancel() }
+        dialog.show()
+    }
+
+    private fun sectionTitle(context: Context, dp: Float, label: String): TextView {
+        return TextView(context).apply {
+            text = label
+            textSize = 12f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding((4 * dp).toInt(), (14 * dp).toInt(), 0, (6 * dp).toInt())
+        }
+    }
+
+    private fun createCard(context: Context, dp: Float): LinearLayout {
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((16 * dp).toInt(), (14 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * dp
+                setColor(COLOR_SURFACE)
+                setStroke((1 * dp).toInt().coerceAtLeast(1), COLOR_BORDER)
+            }
+        }
+    }
+
+    private fun createInput(
+        context: Context,
+        dp: Float,
+        hintText: String,
+        initialValue: String,
+        isPassword: Boolean
+    ): EditText {
+        return EditText(context).apply {
+            hint = hintText
+            setHintTextColor(COLOR_TEXT_SECONDARY)
+            setTextColor(COLOR_TEXT_PRIMARY)
+            textSize = 14f
+            setSingleLine(true)
+            setText(initialValue)
+            background = null
+            setPadding(0, (6 * dp).toInt(), 0, (6 * dp).toInt())
+            if (isPassword) {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+        }
+    }
+
+    private fun divider(context: Context, dp: Float): View {
+        return View(context).apply {
+            setBackgroundColor(COLOR_BORDER)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (1 * dp).toInt().coerceAtLeast(1)
+            ).apply {
+                topMargin = (8 * dp).toInt()
+                bottomMargin = (8 * dp).toInt()
+            }
+        }
+    }
+
+    private fun createSwitchRow(
+        context: Context,
+        dp: Float,
+        title: String,
+        subtitle: String,
+        sw: Switch
+    ): LinearLayout {
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (12 * dp).toInt()
+                }
+            }
+            textCol.addView(TextView(context).apply {
+                text = title
+                textSize = 14.5f
+                setTextColor(COLOR_TEXT_PRIMARY)
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            })
+            textCol.addView(TextView(context).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(COLOR_TEXT_SECONDARY)
+                setPadding(0, (2 * dp).toInt(), 0, 0)
+            })
+            addView(textCol)
+            addView(sw)
+        }
     }
 }

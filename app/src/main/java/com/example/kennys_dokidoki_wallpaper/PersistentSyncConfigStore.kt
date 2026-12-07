@@ -7,6 +7,8 @@ import java.io.File
 internal data class PersistedSyncConfig(
     val gasUrl: String,
     val gasToken: String,
+    val rootFolderId: String = "",
+    val rootFolderName: String = "",
     val musicFolderId: String,
     val musicFolderName: String,
     val storageMode: StorageLocationMode,
@@ -53,12 +55,15 @@ internal object PersistentSyncConfigStore {
             return
         }
         val (url, token) = MusicLibraryStore.loadDriveSyncConfigRaw(app)
+        val rootFolder = DriveRootResolver.getRootFolder(app)
         val folder = MusicLibraryStore.snapshot.value.driveFolders.firstOrNull()
         val musicMode = PersistentStorageResolver.getMode(app, StorageDataCategory.MUSIC)
         val visualMode = PersistentStorageResolver.getMode(app, StorageDataCategory.VISUAL)
         val cfg = PersistedSyncConfig(
             gasUrl = url,
             gasToken = token,
+            rootFolderId = rootFolder?.first.orEmpty(),
+            rootFolderName = rootFolder?.second.orEmpty(),
             musicFolderId = folder?.folderId.orEmpty(),
             musicFolderName = folder?.name.orEmpty(),
             storageMode = musicMode,
@@ -97,12 +102,20 @@ internal object PersistentSyncConfigStore {
         if (cfg.gasUrl.isNotBlank() || cfg.gasToken.isNotBlank()) {
             MusicLibraryStore.saveDriveSyncConfig(app, cfg.gasUrl, cfg.gasToken, persistToExternal = false)
         }
+        if (cfg.rootFolderId.isNotBlank()) {
+            DriveRootResolver.saveRootFolder(
+                context = app,
+                rootFolderId = cfg.rootFolderId,
+                rootFolderName = cfg.rootFolderName.ifBlank { "My digital record" },
+                persistToExternal = false
+            )
+        }
         if (cfg.musicFolderId.isNotBlank()) {
-            MusicLibraryStore.saveDriveFolder(
+            MusicLibraryStore.replaceDriveFolder(
                 context = app,
                 folderId = cfg.musicFolderId,
                 url = MusicDrivePolicy.folderShareUrl(cfg.musicFolderId),
-                name = cfg.musicFolderName.ifBlank { "Google Drive" }
+                name = cfg.musicFolderName.ifBlank { "LunarTune music data" }
             )
         }
         DriveBackupSync.setAutoBackupMode(
@@ -130,6 +143,8 @@ internal object PersistentSyncConfigStore {
         return JSONObject().apply {
             put("gasUrl", cfg.gasUrl)
             put("gasToken", cfg.gasToken)
+            put("rootFolderId", cfg.rootFolderId)
+            put("rootFolderName", cfg.rootFolderName)
             put("musicFolderId", cfg.musicFolderId)
             put("musicFolderName", cfg.musicFolderName)
             put("storageMode", cfg.storageMode.wireName)
@@ -150,6 +165,8 @@ internal object PersistentSyncConfigStore {
         return PersistedSyncConfig(
             gasUrl = obj.optString("gasUrl", "").trim(),
             gasToken = obj.optString("gasToken", "").trim(),
+            rootFolderId = obj.optString("rootFolderId", "").trim(),
+            rootFolderName = obj.optString("rootFolderName", "").trim(),
             musicFolderId = obj.optString("musicFolderId", "").trim(),
             musicFolderName = obj.optString("musicFolderName", "").trim(),
             storageMode = baseMode,

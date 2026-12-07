@@ -338,4 +338,32 @@ class CloudSyncAndStorageTest {
         val diffNone = VisualCloudDiffSync.computeImageMetaDiff(identicalLocal, cloudMeta)
         assertEquals(null, diffNone)
     }
+
+    @Test
+    fun driveRootResolverMatchesSubfoldersAndPersistsConfig() {
+        val topSubfolders = listOf(
+            "id_music" to "LunarTune music data",
+            "id_user_data" to "user data",
+            "id_other" to "misc"
+        )
+        assertEquals("id_music", DriveRootResolver.matchMusicSubfolder(topSubfolders)?.first)
+        assertEquals("id_user_data", DriveRootResolver.matchUserDataSubfolder(topSubfolders)?.first)
+
+        val cfg = PersistedSyncConfig(
+            gasUrl = "https://example.com",
+            gasToken = "tok",
+            rootFolderId = "root_123",
+            rootFolderName = "My digital record",
+            musicFolderId = "id_music",
+            musicFolderName = "LunarTune music data",
+            storageMode = StorageLocationMode.SD_CARD,
+            musicStorageMode = StorageLocationMode.SD_CARD,
+            visualStorageMode = StorageLocationMode.INTERNAL,
+            autoBackupEnabled = true
+        )
+        val parsed = PersistentSyncConfigStore.parse(PersistentSyncConfigStore.serialize(cfg))
+        assertNotNull(parsed)
+        assertEquals("root_123", parsed?.rootFolderId)
+        assertEquals("My digital record", parsed?.rootFolderName)
+    }
 }

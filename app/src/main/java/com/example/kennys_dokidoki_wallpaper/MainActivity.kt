@@ -117,7 +117,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     private var visualCloudState: VisualCloudBtnState = VisualCloudBtnState.IDLE
     private var cachedVisualScan: VisualDiffScanResult? = null
     private lateinit var btnSortDirection: ImageButton
-    private lateinit var btnPrioritySort: ImageButton
     private lateinit var tvFilterCount: TextView
     private lateinit var btnGenerateConcatenatedTop: MaterialButton
     private lateinit var btnViewGenerated: Button
@@ -881,7 +880,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
-        val watchKeys = listOf("all_images", "image_sets", DataManager.KEY_REVISION, "tag_prompts", "active_image_index", "active_album_name", "show_tags_on_thumbnail", "sort_by_priority_first", "sort_ascending")
+        val watchKeys = listOf("all_images", "image_sets", DataManager.KEY_REVISION, "tag_prompts", "active_image_index", "active_album_name", "show_tags_on_thumbnail", "sort_ascending")
         if (key in watchKeys) {
             runOnUiThread {
                 DataManager.loadData(this)
@@ -988,7 +987,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             }
         }
         btnSortDirection = findViewById(R.id.btn_sort_direction)
-        btnPrioritySort = findViewById(R.id.btn_priority_sort)
         tvFilterCount = findViewById(R.id.tv_filter_count)
         btnGenerateConcatenatedTop = findViewById(R.id.btn_generate_concatenated_top)
         btnViewGenerated = findViewById(R.id.btn_view_generated)
@@ -1033,12 +1031,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             settingsPrefs.edit().putBoolean("sort_ascending", isSortAscending).apply()
             updateSortDirectionIcon()
             applyQuickFilter()
-        }
-
-        btnPrioritySort.setOnClickListener {
-            DataManager.sortImagesByTagPriority(this)
-            applyQuickFilter()
-            Toast.makeText(this, "優先度順に並べ替えました。", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.btn_quick_sort).setOnClickListener {
@@ -2965,7 +2957,8 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                 syncBuilderRestorePipButton()
                 refreshBaseModels(silent = true)
             }
-            R.id.nav_settings -> { 
+            R.id.nav_settings -> {
+                SettingsHubBuilder.refreshRootView(settingsLayout)
                 settingsLayout.visibility = View.VISIBLE
             }
         }
@@ -3470,109 +3463,219 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     private fun setupSettingsLayout() {
-        val rowsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
-            addView(createCloudAndStorageSettingsFrame())
-            addView(createSettingsRow("タップ操作のカスタム設定") { startActivity(Intent(this@MainActivity, TapSettingsActivity::class.java)) })
-            addView(createThreeJsSettingsFrame())
-            addView(createSettingsRow("PC生成エージェントの接続設定", "URL / APIキー / 接続テスト") { showServerUrlDialog() })
-            addView(createSettingsRow("PC接続の失敗ログ", "原因コードと確認手順を表示・コピー") {
-                AgentConnectionUi.showLog(this@MainActivity)
-            })
-            
-            val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-            
-            val currentFolderUri = prefs.getString("gen_save_folder_uri", null)
-            val folderName = if (currentFolderUri != null) {
-                DocumentFile.fromTreeUri(this@MainActivity, Uri.parse(currentFolderUri))?.name ?: "設定済み"
-            } else {
-                "未設定 (タップして選択)"
-            }
-            addView(createSettingsRow("閲覧から『全画像に入れる』で取り込む画像の保存先", folderName) {
-                pickSaveFolderLauncher.launch(null)
-            })
-
-            addView(createSettingsRow("🗂 サムネイルの保存先と容量", "端末に残す圧縮サムネイルの保存先（本体／SD）と上限") {
-                showThumbnailStorageDialog()
-            })
-
-            addView(createSettingsRow("AIのAPI Keyを設定") { showApiKeyDialog() })
-            addView(createSettingsRow("AIへの指示（システムプロンプト）の編集") { showAiPromptDialog() })
-            addView(createSettingsRow("⚙️ ローカルLLMモデルの管理") { startActivity(Intent(this@MainActivity, LocalModelActivity::class.java)) })
-            
-            addView(createSettingsRow("🔋 バッテリー最適化の除外設定", "バックグラウンド錬成を安定させるために『制限なし』にしてね") { 
-                requestIgnoreBatteryOptimizations() 
-            })
-
-            addView(createSettingsRow("属性整合性モニターの設定", "指定したカテゴリー of タグ欠落を警告します") { showIntegrityMonitorSettings() })
-
-            // Migrate Button
-            addView(createSettingsRow("💾 外部データのインポート (migrate)", "db.jsonから全データを移行します。") { 
-                AlertDialog.Builder(this@MainActivity, R.style.Theme_Kennys_dokidoki_wallpaper)
-                    .setTitle("データのインポート")
-                    .setMessage("db.jsonからデータを移行します。現在の全てのプロンプトカード、プリセットは上書きされます。よろしいですか？")
-                    .setPositiveButton("実行") { _, _ -> pickDbJsonLauncher.launch("*/*") }
-                    .setNegativeButton("キャンセル", null).show()
-            })
-
-            // バックアップ関連 of 項目
-            addView(createSettingsRow("🔗 画像の再紐づけ（サムネイル修復）", "Download や SDカードのフォルダを選択して、参照切れ画像を一括で再紐づけ＋迷子タグ復旧します。") {
-                showImageRelinkDialog()
-            })
-
-            addView(createSettingsRow("📅 スマホ内画像を作成日時先頭の名前に整理", "登録済み画像の作成日時を記録し、ファイル名を YYYYMMDD_HHmmss_... 形式へ統一します。") {
-                runTimestampRename()
-            })
-
-            addView(createSettingsRow("🖥️ PC から画像タグ・迷子タグを一括復元", "SD稼働PCの生成履歴と端末内画像を照合し、失われた画像タグと迷子タグを自動復元します。") {
-                runPcTagRestore()
-            })
-
-            addView(createSettingsRow("☁️ Google Drive バックアップ（保存・復元・自動同期）", "GAS 経由で全データを Google Drive へ保存・復元し、再インストール時の消失を防ぎます。") {
-                showDriveBackupMenuDialog()
-            })
-
-            val autoBackups = BackupManager.getAutoBackupList(this@MainActivity)
-            addView(createSettingsRow("🔄 自動バックアップから復元 (タイムトラベル)", "自動保存された履歴 (${autoBackups.size}件) から過去のデータを復元します。") {
-                showAutoRestoreDialog()
-            })
-
-            // 消失したタグの復旧ボタン
-            addView(createSettingsRow("✨ 迷子のタグを救出する (タグ自動復旧)", "画像やプロンプトカードに残っている、マスター一覧から消えてしまったタグを復旧して登録し直すわよ！") {
-                val count = TagManager.resurrectHiddenTags(this@MainActivity)
-                if (count > 0) {
-                    Toast.makeText(this@MainActivity, "おめでとう、ケニー！ ${count}個のタグを無事に救出したわよ！✨", Toast.LENGTH_LONG).show()
-                    refreshAllUI()
-                } else {
-                    Toast.makeText(this@MainActivity, "迷子のタグは見つからなかったわ。みんな元気に登録されてるみたい！", Toast.LENGTH_SHORT).show()
-                }
-            })
-        }
-
-        val scrollWrapper = android.widget.ScrollView(this).apply {
-            isFillViewport = true
-            addView(
-                rowsContainer,
-                android.widget.FrameLayout.LayoutParams(
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
-        }
-
-        settingsLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                scrollWrapper,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
+        settingsLayout = SettingsHubBuilder.buildRootView(this) { buildSettingsCategories() }
         findViewById<android.widget.FrameLayout>(R.id.nav_host_content).addView(settingsLayout)
         settingsLayout.visibility = View.GONE
+    }
+
+    /** 総合設定の全項目を 6 カテゴリ（2列の大きなアイコンカード）へ統合・整理して構築する */
+    private fun buildSettingsCategories(): List<SettingsCategorySpec> {
+        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(this)
+        val rootFolder = DriveRootResolver.getRootFolder(this)
+        val cloudSubtitle = when {
+            url.isBlank() || token.isBlank() -> "未接続"
+            rootFolder != null -> "${rootFolder.second} 連携済み"
+            else -> "親フォルダ未選択"
+        }
+        val storageSubtitle = PersistentStorageResolver.buildShortSummary(this)
+        val autoBackupCount = BackupManager.getAutoBackupList(this).size
+
+        return listOf(
+            SettingsCategorySpec(
+                title = "クラウド連携",
+                subtitle = cloudSubtitle,
+                iconRes = R.drawable.ic_settings_cloud,
+                accentColor = SettingsHubBuilder.ACCENT_CLOUD,
+                rows = {
+                    val (u, t) = MusicLibraryStore.loadDriveSyncConfig(this)
+                    val rf = DriveRootResolver.getRootFolder(this)
+                    val summary = if (u.isNotBlank() && t.isNotBlank()) {
+                        "親フォルダ: ${rf?.second ?: "未選択"}"
+                    } else {
+                        "GAS URL・トークン・My digital record フォルダを設定"
+                    }
+                    listOf(
+                        SettingsRowSpec("Google Drive 総合設定", summary) {
+                            AppCloudSyncSettingsDialog.show(this) {
+                                refreshAllUI()
+                                SettingsHubBuilder.refreshRootView(settingsLayout)
+                            }
+                        },
+                        SettingsRowSpec(
+                            "クラウド Vault 一括保存・復元",
+                            "全画像・タグ・AIチャット・日記・音楽スナップショットの保存と復元"
+                        ) {
+                            showDriveBackupMenuDialog()
+                        }
+                    )
+                }
+            ),
+            SettingsCategorySpec(
+                title = "ストレージ・保存先",
+                subtitle = storageSubtitle,
+                iconRes = R.drawable.ic_settings_storage,
+                accentColor = SettingsHubBuilder.ACCENT_STORAGE,
+                rows = {
+                    val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+                    val currentFolderUri = prefs.getString("gen_save_folder_uri", null)
+                    val importFolderName = if (currentFolderUri != null) {
+                        DocumentFile.fromTreeUri(this, Uri.parse(currentFolderUri))?.name ?: "設定済み"
+                    } else {
+                        "未設定（タップして選択）"
+                    }
+                    listOf(
+                        SettingsRowSpec(
+                            "音楽 / イラストの保存先と移住",
+                            PersistentStorageResolver.buildShortSummary(this)
+                        ) {
+                            PersistentStorageResolver.showSettingsDialog(this) {
+                                refreshAllUI()
+                                SettingsHubBuilder.refreshRootView(settingsLayout)
+                            }
+                        },
+                        SettingsRowSpec("取り込み画像の保存先フォルダ", importFolderName) {
+                            pickSaveFolderLauncher.launch(null)
+                        },
+                        SettingsRowSpec(
+                            "サムネイルの保存先と容量上限",
+                            "端末に残す圧縮サムネイルの保存先（本体 / SD）と上限"
+                        ) {
+                            showThumbnailStorageDialog()
+                        }
+                    )
+                }
+            ),
+            SettingsCategorySpec(
+                title = "AI・モデル",
+                subtitle = "APIキー・プロンプト・ローカルLLM",
+                iconRes = R.drawable.ic_settings_ai,
+                accentColor = SettingsHubBuilder.ACCENT_AI,
+                rows = {
+                    listOf(
+                        SettingsRowSpec("AI API Key の設定", "Gemini / OpenRouter などの API キー管理") {
+                            showApiKeyDialog()
+                        },
+                        SettingsRowSpec("システムプロンプトの編集", "AI への基本指示をカスタマイズ") {
+                            showAiPromptDialog()
+                        },
+                        SettingsRowSpec("ローカル LLM モデルの管理", "端末内モデルのダウンロード・切替") {
+                            startActivity(Intent(this, LocalModelActivity::class.java))
+                        }
+                    )
+                }
+            ),
+            SettingsCategorySpec(
+                title = "操作・3D表示",
+                subtitle = "タップ操作・three.js・省電力",
+                iconRes = R.drawable.ic_settings_controls,
+                accentColor = SettingsHubBuilder.ACCENT_CONTROLS,
+                rows = {
+                    listOf(
+                        SettingsRowSpec("タップ操作のカスタム設定", "壁紙タップ時のアクションを割り当て") {
+                            startActivity(Intent(this, TapSettingsActivity::class.java))
+                        },
+                        SettingsRowSpec(
+                            "three.js の管理",
+                            "作品のサムネイル一覧・名前と JSON の編集・ファイル追加・Web 探索"
+                        ) {
+                            startActivity(Intent(this, ThreeJsManagerActivity::class.java))
+                        },
+                        SettingsRowSpec(
+                            "three.js の省電力・動作設定",
+                            ThreeJsPowerStore.buildSummaryText(this)
+                        ) {
+                            startActivity(Intent(this, ThreeJsPowerSettingsActivity::class.java))
+                        },
+                        SettingsRowSpec(
+                            "バッテリー最適化の除外設定",
+                            "バックグラウンド処理の安定動作のため「制限なし」を推奨"
+                        ) {
+                            requestIgnoreBatteryOptimizations()
+                        }
+                    )
+                }
+            ),
+            SettingsCategorySpec(
+                title = "PC生成連携",
+                subtitle = "サーバー接続・タグ復元・ログ",
+                iconRes = R.drawable.ic_settings_pc,
+                accentColor = SettingsHubBuilder.ACCENT_PC,
+                rows = {
+                    listOf(
+                        SettingsRowSpec("PC 生成エージェントの接続設定", "URL / API キー / 接続テスト") {
+                            showServerUrlDialog()
+                        },
+                        SettingsRowSpec(
+                            "PC から画像タグ・迷子タグを一括復元",
+                            "PC の生成履歴と端末内画像を照合してタグを自動復元"
+                        ) {
+                            runPcTagRestore()
+                        },
+                        SettingsRowSpec("PC 接続の失敗ログ", "原因コードと確認手順を表示・コピー") {
+                            AgentConnectionUi.showLog(this)
+                        }
+                    )
+                }
+            ),
+            SettingsCategorySpec(
+                title = "データ整備・復元",
+                subtitle = "自動保存 ${autoBackupCount}件・再紐づけ・救出",
+                iconRes = R.drawable.ic_settings_data,
+                accentColor = SettingsHubBuilder.ACCENT_DATA,
+                rows = {
+                    val backups = BackupManager.getAutoBackupList(this)
+                    listOf(
+                        SettingsRowSpec(
+                            "自動バックアップから復元",
+                            "自動保存された履歴 (${backups.size}件) から過去のデータを復元"
+                        ) {
+                            showAutoRestoreDialog()
+                        },
+                        SettingsRowSpec(
+                            "画像の再紐づけ（サムネイル修復）",
+                            "Download や SD カードから参照切れ画像を一括修復"
+                        ) {
+                            showImageRelinkDialog()
+                        },
+                        SettingsRowSpec(
+                            "作成日時先頭のファイル名へ整理",
+                            "端末内画像を YYYYMMDD_HHmmss_... 形式へ統一"
+                        ) {
+                            runTimestampRename()
+                        },
+                        SettingsRowSpec(
+                            "迷子のタグを救出する",
+                            "画像やプロンプトカードに残っている未登録タグを復旧"
+                        ) {
+                            val count = TagManager.resurrectHiddenTags(this)
+                            if (count > 0) {
+                                Toast.makeText(this, "${count}個のタグを復旧しました", Toast.LENGTH_LONG).show()
+                                refreshAllUI()
+                            } else {
+                                Toast.makeText(this, "未登録の迷子タグは見つかりませんでした", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        SettingsRowSpec(
+                            "属性整合性モニターの設定",
+                            "指定したカテゴリーのタグ欠落を警告"
+                        ) {
+                            showIntegrityMonitorSettings()
+                        },
+                        SettingsRowSpec(
+                            "外部データのインポート (db.json)",
+                            "db.json からプロンプトカード・プリセットを移行"
+                        ) {
+                            AlertDialog.Builder(this, R.style.Theme_Kennys_dokidoki_wallpaper)
+                                .setTitle("データのインポート")
+                                .setMessage("db.json からデータを移行します。現在のプロンプトカード、プリセットは上書きされます。よろしいですか？")
+                                .setPositiveButton("実行") { _, _ -> pickDbJsonLauncher.launch("*/*") }
+                                .setNegativeButton("キャンセル", null)
+                                .show()
+                        }
+                    )
+                }
+            )
+        )
     }
 
     private fun showImageRelinkDialog() {

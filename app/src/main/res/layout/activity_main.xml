@@ -98,17 +98,6 @@
             android:background="#1C1B1F"
             android:visibility="visible">
 
-            <ImageButton
-                android:id="@+id/btn_priority_sort"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_persona_item"
-                android:src="@android:drawable/stat_notify_sync"
-                app:tint="#D0BCFF"
-                android:contentDescription="優先度順に並べ替え"
-                tools:ignore="HardcodedText" />
-
             <TextView
                 android:id="@+id/tv_filter_count"
                 android:layout_width="0dp"

@@ -453,30 +453,6 @@ object DataManager {
         lastSetsFingerprint = curSetsFp
     }
 
-    @Synchronized
-    fun sortImagesByTagPriority(context: Context) {
-        val allTagsOrdered = TagManager.categories.flatMap { it.tags }
-        val priorityMap = allTagsOrdered.withIndex().associate { it.value to it.index }
-        allImages.forEach { sortEntryTags(context, it) }
-
-        val settingsPrefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val sortByPriorityFirst = settingsPrefs.getBoolean("sort_by_priority_first", true)
-
-        if (sortByPriorityFirst) {
-            allImages.sortWith(compareBy<ImageEntry> { entry ->
-                    entry.tags.mapNotNull { priorityMap[it] }.minOrNull() ?: Int.MAX_VALUE
-                }.thenByDescending { it.tags.size }
-            )
-        } else {
-            allImages.sortWith(compareByDescending<ImageEntry> { it.tags.size }
-                .thenBy { entry ->
-                    entry.tags.mapNotNull { priorityMap[it] }.minOrNull() ?: Int.MAX_VALUE
-                }
-            )
-        }
-        saveData(context)
-    }
-
     fun getFilteredImages(setName: String): List<ImageEntry> {
         val set = imageSetList.find { it.name == setName } ?: return emptyList()
         return set.filterImages(allImages)

@@ -154,6 +154,19 @@ object MusicLibraryStore {
         PersistentSyncConfigStore.saveCurrentConfig(context)
     }
 
+    /** 統合ルートフォルダから解決した単一の音楽フォルダで既存の登録を置き換える */
+    fun replaceDriveFolder(context: Context, folderId: String, url: String, name: String) {
+        update(context) { current ->
+            val updated = DriveFolderSource(
+                folderId = folderId,
+                url = url.ifBlank { MusicDrivePolicy.folderShareUrl(folderId) },
+                name = name.ifBlank { "LunarTune music data" },
+                lastSyncedAtMs = System.currentTimeMillis()
+            )
+            current.copy(driveFolders = listOf(updated))
+        }
+    }
+
     fun removeDriveFolder(context: Context, folderId: String) {
         update(context) { current ->
             current.copy(driveFolders = current.driveFolders.filterNot { it.folderId == folderId })
