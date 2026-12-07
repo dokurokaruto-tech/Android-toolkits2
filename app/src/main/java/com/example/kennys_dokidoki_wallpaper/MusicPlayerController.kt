@@ -388,20 +388,36 @@ object MusicPlayerController {
             return
         }
         val previousIndex = _state.value.queueIndex
+        var targetIndex = index
+        var track = queue[targetIndex]
+        var file = File(track.localPath)
+        if (!file.isFile) {
+            var foundIndex = -1
+            for (offset in 1 until queue.size) {
+                val candIdx = (index + offset) % queue.size
+                if (File(queue[candIdx].localPath).isFile) {
+                    foundIndex = candIdx
+                    break
+                }
+            }
+            if (foundIndex < 0) {
+                stopTicker()
+                releasePlayer()
+                _state.value = _state.value.copy(isPlaying = false)
+                return
+            }
+            targetIndex = foundIndex
+            track = queue[targetIndex]
+            file = File(track.localPath)
+        }
         if (historyMode == HistoryMode.RECORD &&
             previousIndex in queue.indices &&
-            previousIndex != index
+            previousIndex != targetIndex
         ) {
             playHistory.addLast(previousIndex)
             if (playHistory.size > MAX_HISTORY_SIZE) {
                 playHistory.removeFirst()
             }
-        }
-        val track = queue[index]
-        val file = File(track.localPath)
-        if (!file.isFile) {
-            advance(fromCompletion = false)
-            return
         }
 
         stopTicker()
@@ -433,7 +449,7 @@ object MusicPlayerController {
             val duration = mp.duration.toLong().coerceAtLeast(track.durationMs)
             _state.value = _state.value.copy(
                 currentTrack = track,
-                queueIndex = index,
+                queueIndex = targetIndex,
                 isPlaying = true,
                 positionMs = 0L,
                 durationMs = duration

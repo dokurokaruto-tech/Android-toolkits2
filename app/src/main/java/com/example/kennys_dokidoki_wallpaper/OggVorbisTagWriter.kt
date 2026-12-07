@@ -166,11 +166,8 @@ object OggVorbisTagWriter {
             out.flush()
         }
 
-        if (oggFile.exists() && !oggFile.delete()) {
-            tmpFile.copyTo(oggFile, overwrite = true)
-            tmpFile.delete()
-            return
-        }
+        // POSIX (Android) の renameTo は既存ファイルを原子的に置換するため、先に delete() しない。
+        // 先に delete() すると再生切替時に !file.isFile となる競合窓が生じる。
         if (!tmpFile.renameTo(oggFile)) {
             tmpFile.copyTo(oggFile, overwrite = true)
             tmpFile.delete()

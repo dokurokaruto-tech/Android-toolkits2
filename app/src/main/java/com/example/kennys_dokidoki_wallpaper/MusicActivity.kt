@@ -114,6 +114,7 @@ class MusicActivity : AppCompatActivity() {
     private var cloudSyncState: CloudSyncBtnState = CloudSyncBtnState.IDLE
     private var cachedDriveScan: DiffScanResult? = null
     private var cachedTagDiff: MusicTagSyncDiff? = null
+    private var cachedScanLibrarySig: Int? = null
     private lateinit var detailTrackAdapter: MusicTrackAdapter
     private lateinit var detailTagAdapter: MusicTagListAdapter
     private lateinit var homeDriveAdapter: MusicSavedDriveAdapter
@@ -435,6 +436,7 @@ class MusicActivity : AppCompatActivity() {
         lifecycleScope.launch {
             MusicLibraryStore.snapshot.collect { snap ->
                 MusicPlayerController.syncLibrary(snap.tracks)
+                invalidateStaleCloudScanIfNeeded(snap)
                 renderLibrary(snap)
                 renderHome(snap)
                 renderSearch(snap)
@@ -673,8 +675,40 @@ class MusicActivity : AppCompatActivity() {
         }
     }
 
+    private fun librarySyncSignature(snap: MusicLibrarySnapshot): Int {
+        var h = snap.favoriteListTags.hashCode()
+        h = 31 * h + snap.tagCustomCovers.hashCode()
+        h = 31 * h + snap.tracks.size
+        for (t in snap.tracks) {
+            h = 31 * h + t.id.hashCode()
+            h = 31 * h + t.title.hashCode()
+            h = 31 * h + t.artist.hashCode()
+            h = 31 * h + t.album.hashCode()
+            h = 31 * h + (t.artPath?.hashCode() ?: 0)
+            h = 31 * h + (t.thumbPath?.hashCode() ?: 0)
+            h = 31 * h + t.tags.hashCode()
+            h = 31 * h + t.loopEnabled.hashCode()
+            h = 31 * h + t.loopStartMs.hashCode()
+            h = 31 * h + t.loopEndMs.hashCode()
+            h = 31 * h + (t.driveFileId?.hashCode() ?: 0)
+        }
+        return h
+    }
+
+    private fun invalidateStaleCloudScanIfNeeded(snap: MusicLibrarySnapshot) {
+        val prevSig = cachedScanLibrarySig ?: return
+        val curSig = librarySyncSignature(snap)
+        if (curSig != prevSig && cloudSyncState != CloudSyncBtnState.SCANNING) {
+            cachedDriveScan = null
+            cachedTagDiff = null
+            cachedScanLibrarySig = null
+            renderCloudSyncButton(CloudSyncBtnState.IDLE)
+        }
+    }
+
     private fun startInPlaceCloudCheck() {
         renderCloudSyncButton(CloudSyncBtnState.SCANNING)
+        val scanStartSig = librarySyncSignature(MusicLibraryStore.snapshot.value)
         lifecycleScope.launch {
             val (scan, tagPair) = coroutineScope {
                 val driveDeferred = async(Dispatchers.IO) {
@@ -688,13 +722,24 @@ class MusicActivity : AppCompatActivity() {
             if (!scan.errorMessage.isNullOrBlank()) {
                 cachedDriveScan = null
                 cachedTagDiff = null
+                cachedScanLibrarySig = null
                 renderCloudSyncButton(CloudSyncBtnState.IDLE)
                 Toast.makeText(this@MusicActivity, scan.errorMessage, Toast.LENGTH_LONG).show()
                 return@launch
             }
             val tagDiff = tagPair.first
+            val latestSig = librarySyncSignature(MusicLibraryStore.snapshot.value)
+            if (latestSig != scanStartSig) {
+                // スキャン中にジャケットや曲情報が編集された場合はキャッシュせず再スキャン可能に戻す
+                cachedDriveScan = null
+                cachedTagDiff = null
+                cachedScanLibrarySig = null
+                renderCloudSyncButton(CloudSyncBtnState.IDLE)
+                return@launch
+            }
             cachedDriveScan = scan
             cachedTagDiff = tagDiff
+            cachedScanLibrarySig = latestSig
             val totalChanges = scan.candidates.size +
                 scan.driveOnlyFiles.size +
                 scan.phoneOnlyTracks.size +
@@ -753,6 +798,7 @@ class MusicActivity : AppCompatActivity() {
             onSyncCompleted = {
                 cachedDriveScan = null
                 cachedTagDiff = null
+                cachedScanLibrarySig = librarySyncSignature(MusicLibraryStore.snapshot.value)
                 renderCloudSyncButton(CloudSyncBtnState.UP_TO_DATE)
             }
         )

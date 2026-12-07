@@ -315,13 +315,9 @@ internal class MusicWallpaperRenderer {
         }
         cachedFluidPalette = fluidPalette
 
-        val targetBmp = if (existingBmp != null && !existingBmp.isRecycled && existingBmp.width == cw && existingBmp.height == ch) {
-            existingBmp.eraseColor(0)
-            existingBmp
-        } else {
-            existingBmp?.recycle()
-            runCatching { Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888) }.getOrNull()
-        }
+        // ハードウェア Canvas (RenderThread) が前フレームの Bitmap を非同期参照中の可能性があるため、
+        // 既存 Bitmap の in-place 書き換えや手動 recycle() は行わず新しい Bitmap を確保して GC に委ねる。
+        val targetBmp = runCatching { Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888) }.getOrNull()
 
         if (isFluid && fluidPalette != null) {
             fluidBgRenderer.draw(canvas, w, h, fluidPalette)
@@ -800,7 +796,7 @@ internal class MusicWallpaperRenderer {
         if (path == cachedArtPath && cachedArtBitmap?.isRecycled == false) {
             return cachedArtBitmap
         }
-        cachedArtBitmap?.recycle()
+        // RenderThread が前フレームのジャケット Bitmap を参照している可能性があるため手動 recycle() しない
         cachedArtBitmap = null
         cachedArtPath = path
         if (path.isNullOrBlank()) {

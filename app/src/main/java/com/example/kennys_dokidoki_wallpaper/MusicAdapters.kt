@@ -1,6 +1,9 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -25,9 +28,12 @@ internal object MusicArtworkBinder {
         path: String?,
         fallbackPath: String? = null
     ) {
+        if (!isContextValidForGlide(imageView.context)) {
+            return
+        }
         val file = resolveExistingFile(path) ?: resolveExistingFile(fallbackPath)
         if (file == null) {
-            Glide.with(imageView).clear(imageView)
+            runCatching { Glide.with(imageView).clear(imageView) }
             imageView.setImageDrawable(null)
             imageView.visibility = View.GONE
             placeholder?.visibility = View.VISIBLE
@@ -35,7 +41,18 @@ internal object MusicArtworkBinder {
         }
         placeholder?.visibility = View.GONE
         imageView.visibility = View.VISIBLE
-        Glide.with(imageView).load(file).centerCrop().into(imageView)
+        runCatching { Glide.with(imageView).load(file).centerCrop().into(imageView) }
+    }
+
+    private fun isContextValidForGlide(context: Context?): Boolean {
+        var ctx = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) {
+                return !ctx.isDestroyed && !ctx.isFinishing
+            }
+            ctx = ctx.baseContext
+        }
+        return ctx != null
     }
 
     private fun resolveExistingFile(path: String?): File? {

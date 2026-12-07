@@ -18,6 +18,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,12 +69,14 @@ class MusicLockOverlayService : AccessibilityService() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_ON -> syncOverlayVisibility()
-                Intent.ACTION_SCREEN_OFF -> removeOverlay()
-                Intent.ACTION_USER_PRESENT -> {
-                    removeOverlay()
-                    MusicWallpaperLayoutStore.notifyDeviceUnlocked()
+            runCatching {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_ON -> syncOverlayVisibility()
+                    Intent.ACTION_SCREEN_OFF -> removeOverlay()
+                    Intent.ACTION_USER_PRESENT -> {
+                        removeOverlay()
+                        MusicWallpaperLayoutStore.notifyDeviceUnlocked()
+                    }
                 }
             }
         }
@@ -81,32 +84,39 @@ class MusicLockOverlayService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        windowManager = getSystemService(WindowManager::class.java)
-        MusicLibraryStore.ensureLoaded(applicationContext)
-        MusicWallpaperLayoutStore.ensureLoaded(applicationContext)
-        MusicTapSoundPlayer.preload(applicationContext)
+        runCatching {
+            windowManager = getSystemService(WindowManager::class.java)
+            MusicLibraryStore.ensureLoaded(applicationContext)
+            MusicWallpaperLayoutStore.ensureLoaded(applicationContext)
+            MusicTapSoundPlayer.preload(applicationContext)
 
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
-        registerReceiver(screenReceiver, filter)
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
 
-        layoutJob?.cancel()
-        layoutJob = serviceScope.launch {
-            MusicWallpaperLayoutStore.activeLockLayout.collect {
-                if (overlayView != null) {
-                    updateOverlayPosition()
+            layoutJob?.cancel()
+            layoutJob = serviceScope.launch {
+                MusicWallpaperLayoutStore.activeLockLayout.collect {
+                    if (overlayView != null) {
+                        updateOverlayPosition()
+                    }
                 }
             }
+            syncOverlayVisibility()
         }
-        syncOverlayVisibility()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            syncOverlayVisibility()
+            runCatching { syncOverlayVisibility() }
         }
     }
 
@@ -154,7 +164,7 @@ class MusicLockOverlayService : AccessibilityService() {
         val wm = windowManager ?: return
         val view = View(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
-            setOnTouchListener { _, event -> handleStripTouch(event) }
+            setOnTouchListener { _, event -> runCatching { handleStripTouch(event) }.getOrDefault(false) }
         }
         val params = buildOverlayParams()
         runCatching {
