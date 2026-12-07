@@ -105,7 +105,8 @@ internal object PersistentStorageResolver {
     fun getMode(context: Context): StorageLocationMode = getMode(context, StorageDataCategory.MUSIC)
 
     fun getMode(context: Context, category: StorageDataCategory): StorageLocationMode {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val key = when (category) {
             StorageDataCategory.MUSIC -> KEY_MUSIC_MODE
             StorageDataCategory.VISUAL -> KEY_VISUAL_MODE
@@ -113,6 +114,12 @@ internal object PersistentStorageResolver {
         val specific = prefs.getString(key, null)
         if (!specific.isNullOrBlank()) {
             return StorageLocationMode.fromWire(specific)
+        }
+        if (PersistentSyncConfigStore.restoreStorageModesIfMissing(app)) {
+            val restored = prefs.getString(key, null)
+            if (!restored.isNullOrBlank()) {
+                return StorageLocationMode.fromWire(restored)
+            }
         }
         return StorageLocationMode.fromWire(prefs.getString(KEY_MODE, StorageLocationMode.AUTO.wireName))
     }

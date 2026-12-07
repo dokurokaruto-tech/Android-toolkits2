@@ -71,9 +71,34 @@ internal object PersistentSyncConfigStore {
             visualStorageMode = visualMode,
             autoBackupEnabled = DriveBackupSync.isAutoBackupEnabled(app)
         )
-        val target = configFileUnder(PersistentStorageResolver.resolveBaseDir(app))
-        target.parentFile?.mkdirs()
-        AtomicFiles.writeUtf8(target, serialize(cfg))
+        val json = serialize(cfg)
+        val targets = listOfNotNull(
+            configFileUnder(PersistentStorageResolver.internalBaseDir()),
+            PersistentStorageResolver.sdCardBaseDir(app)?.let { configFileUnder(it) }
+        )
+        for (target in targets) {
+            runCatching {
+                target.parentFile?.mkdirs()
+                AtomicFiles.writeUtf8(target, json)
+            }
+        }
+    }
+
+    /**
+     * 再インストール直後などで音楽・イラストの保存先設定が未設定の場合、
+     * 本体 / SD の `MyDigitalRecord/config/sync_config.json` から自動復元する。
+     */
+    fun restoreStorageModesIfMissing(context: Context): Boolean {
+        val app = context.applicationContext
+        if (!PersistentStorageResolver.hasAllFilesAccess()) {
+            return false
+        }
+        val file = findNewestConfigFile(app) ?: return false
+        val raw = AtomicFiles.readUtf8(file) ?: return false
+        val cfg = parse(raw) ?: return false
+        PersistentStorageResolver.setMode(app, StorageDataCategory.MUSIC, cfg.musicStorageMode, persistToExternal = false)
+        PersistentStorageResolver.setMode(app, StorageDataCategory.VISUAL, cfg.visualStorageMode, persistToExternal = false)
+        return true
     }
 
     /**

@@ -538,4 +538,32 @@ class CloudSyncAndStorageTest {
         assertTrue(DriveBackupSync.isAutoOverwriteUnsafe(poorerLocal, richerCloud))
         assertEquals(false, DriveBackupSync.isAutoOverwriteUnsafe(richerCloud, poorerLocal))
     }
+
+    @Test
+    fun storageModesRestoreFromPersistedConfigWhenPrefsMissing() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        if (!PersistentStorageResolver.hasAllFilesAccess()) {
+            return
+        }
+        val origMusic = PersistentStorageResolver.getMode(context, StorageDataCategory.MUSIC)
+        val origVisual = PersistentStorageResolver.getMode(context, StorageDataCategory.VISUAL)
+        try {
+            PersistentStorageResolver.setMode(context, StorageDataCategory.MUSIC, StorageLocationMode.SD_CARD, persistToExternal = true)
+            PersistentStorageResolver.setMode(context, StorageDataCategory.VISUAL, StorageLocationMode.INTERNAL, persistToExternal = true)
+
+            // Simulate fresh reinstall where music_storage_mode / visual_storage_mode prefs were wiped
+            context.getSharedPreferences("persistent_storage_prefs", android.content.Context.MODE_PRIVATE)
+                .edit()
+                .remove("music_storage_mode")
+                .remove("visual_storage_mode")
+                .remove("storage_location_mode")
+                .apply()
+
+            assertEquals(StorageLocationMode.SD_CARD, PersistentStorageResolver.getMode(context, StorageDataCategory.MUSIC))
+            assertEquals(StorageLocationMode.INTERNAL, PersistentStorageResolver.getMode(context, StorageDataCategory.VISUAL))
+        } finally {
+            PersistentStorageResolver.setMode(context, StorageDataCategory.MUSIC, origMusic, persistToExternal = true)
+            PersistentStorageResolver.setMode(context, StorageDataCategory.VISUAL, origVisual, persistToExternal = true)
+        }
+    }
 }
