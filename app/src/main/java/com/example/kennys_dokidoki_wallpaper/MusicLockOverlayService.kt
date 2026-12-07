@@ -128,9 +128,12 @@ class MusicLockOverlayService : AccessibilityService() {
     }
 
     private fun updateSystemOverlayFlag(event: AccessibilityEvent) {
-        val pkg = event.packageName?.toString().orEmpty().lowercase()
         val cls = event.className?.toString().orEmpty().lowercase()
-        if (cls.isEmpty() && pkg.isEmpty()) {
+        if (cls.isEmpty()) {
+            return
+        }
+        // 音量パネル・トースト・一時ダイアログ等はホーム操作を妨げないため判定対象から除外する
+        if (cls.contains("volume") || cls.contains("toast") || cls.contains("popup")) {
             return
         }
         val isRecentsOrShade = cls.contains("recents") ||
@@ -138,9 +141,7 @@ class MusicLockOverlayService : AccessibilityService() {
             cls.contains("taskstack") ||
             cls.contains("recentapps") ||
             cls.contains("notificationshade") ||
-            cls.contains("statusbar") ||
-            cls.contains("quicksettings") ||
-            (pkg == "com.android.systemui" && !cls.contains("keyguard"))
+            cls.contains("quicksettings")
         MusicWallpaperLayoutStore.setSystemOverlayActive(isRecentsOrShade)
     }
 
