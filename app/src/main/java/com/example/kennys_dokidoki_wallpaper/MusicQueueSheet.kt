@@ -90,7 +90,7 @@ internal object MusicQueueSheet {
             setPadding(0, (2 * dp).toInt(), 0, 0)
             setOnClickListener {
                 val layout = activeSfxLayout(context)
-                MusicTapSoundPlayer.play(context, layout.sfxMode, layout.sfxVolume)
+                MusicTapSoundPlayer.play(context, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                 MusicPlayerController.cyclePlayMode()
             }
         }
@@ -209,12 +209,12 @@ internal object MusicQueueSheet {
 
         // 右端の大きめなリスト切替ボタン（タップでプレビュー表示のみ更新。再生開始まで実キューは変えない）
         listButton.setOnClickListener {
-            playListSound(context)
+            playFavoriteListButtonSound(context)
             showFavoriteListPicker(
                 context = context,
                 displayedLabel = previewLabel ?: MusicPlayerController.state.value.queueLabel
             ) { chosenLabel, tracks ->
-                playListSound(context)
+                playTrackItemSound(context)
                 previewLabel = chosenLabel
                 previewTracks = tracks.toMutableList()
                 renderCurrentView(MusicPlayerController.state.value)
@@ -225,7 +225,7 @@ internal object MusicQueueSheet {
         adapter = QueueAdapter(
             accentColor = accent,
             onItemClick = { pos ->
-                playListSound(context)
+                playTrackItemSound(context)
                 val pTracks = previewTracks
                 val pLabel = previewLabel
                 if (pTracks != null && pLabel != null && pos in pTracks.indices) {
@@ -469,9 +469,14 @@ internal object MusicQueueSheet {
         }
     }
 
-    private fun playListSound(context: Context) {
+    private fun playTrackItemSound(context: Context) {
         val layout = activeSfxLayout(context)
-        MusicTapSoundPlayer.play(context, layout.sfxQueueItem, layout.sfxVolume)
+        MusicTapSoundPlayer.play(context, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
+    }
+
+    private fun playFavoriteListButtonSound(context: Context) {
+        val layout = activeSfxLayout(context)
+        MusicTapSoundPlayer.play(context, layout.effectiveSfx(MusicTapSound.NOTES), layout.sfxVolume)
     }
 
     private fun buildGrabber(context: Context, dp: Float): View = View(context).apply {

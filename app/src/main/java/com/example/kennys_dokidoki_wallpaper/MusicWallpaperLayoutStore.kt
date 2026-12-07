@@ -47,14 +47,17 @@ data class MusicWallpaperLayout(
     val showVisualizer: Boolean = true,
     val visualizerHeight: Float = 1.0f,
     val backgroundStyle: MusicBackgroundStyle = MusicBackgroundStyle.SOLID,
-    val sfxPlayPause: MusicTapSound = MusicTapSound.NONE,
-    val sfxPrevNext: MusicTapSound = MusicTapSound.NONE,
-    val sfxMode: MusicTapSound = MusicTapSound.NONE,
-    val sfxQueue: MusicTapSound = MusicTapSound.NONE,
-    val sfxQueueItem: MusicTapSound = MusicTapSound.NONE,
-    val sfxPalette: MusicTapSound = MusicTapSound.NONE,
+    val sfxEnabled: Boolean = true,
+    val sfxPlayPause: MusicTapSound = MusicTapSound.KEYPRESS,
+    val sfxPrevNext: MusicTapSound = MusicTapSound.KEYPRESS,
+    val sfxMode: MusicTapSound = MusicTapSound.KEYPRESS,
+    val sfxQueue: MusicTapSound = MusicTapSound.NOTES,
+    val sfxQueueItem: MusicTapSound = MusicTapSound.KEYPRESS,
+    val sfxPalette: MusicTapSound = MusicTapSound.KEYPRESS,
     val sfxVolume: Float = 0.85f
 ) {
+    fun effectiveSfx(sound: MusicTapSound): MusicTapSound =
+        if (sfxEnabled) sound else MusicTapSound.NONE
     companion object {
         val DEFAULT_VALUES = MusicWallpaperLayout(id = "defaults", name = "Default")
 
@@ -119,6 +122,15 @@ internal object MusicWallpaperLayoutStore {
 
     private val _unlockEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val unlockEvents: SharedFlow<Unit> = _unlockEvents.asSharedFlow()
+
+    @Volatile
+    private var systemOverlayActive: Boolean = false
+
+    fun setSystemOverlayActive(active: Boolean) {
+        systemOverlayActive = active
+    }
+
+    fun isSystemOverlayActive(): Boolean = systemOverlayActive
 
     fun notifyDeviceUnlocked() {
         _unlockEvents.tryEmit(Unit)
@@ -338,12 +350,7 @@ internal object MusicWallpaperLayoutStore {
                     .put("showVisualizer", p.showVisualizer)
                     .put("visualizerHeight", p.visualizerHeight.toDouble())
                     .put("backgroundStyle", p.backgroundStyle.key)
-                    .put("sfxPlayPause", p.sfxPlayPause.key)
-                    .put("sfxPrevNext", p.sfxPrevNext.key)
-                    .put("sfxMode", p.sfxMode.key)
-                    .put("sfxQueue", p.sfxQueue.key)
-                    .put("sfxQueueItem", p.sfxQueueItem.key)
-                    .put("sfxPalette", p.sfxPalette.key)
+                    .put("sfxEnabled", p.sfxEnabled)
                     .put("sfxVolume", p.sfxVolume.toDouble())
             )
         }
@@ -386,12 +393,7 @@ internal object MusicWallpaperLayoutStore {
                     showVisualizer = o.optBoolean("showVisualizer", true),
                     visualizerHeight = o.optDouble("visualizerHeight", 1.0).toFloat().coerceIn(0.4f, 2.2f),
                     backgroundStyle = MusicBackgroundStyle.fromKey(o.optString("backgroundStyle")),
-                    sfxPlayPause = MusicTapSound.fromKey(o.optString("sfxPlayPause")),
-                    sfxPrevNext = MusicTapSound.fromKey(o.optString("sfxPrevNext")),
-                    sfxMode = MusicTapSound.fromKey(o.optString("sfxMode")),
-                    sfxQueue = MusicTapSound.fromKey(o.optString("sfxQueue")),
-                    sfxQueueItem = MusicTapSound.fromKey(o.optString("sfxQueueItem")),
-                    sfxPalette = MusicTapSound.fromKey(o.optString("sfxPalette")),
+                    sfxEnabled = o.optBoolean("sfxEnabled", true),
                     sfxVolume = o.optDouble("sfxVolume", 0.85).toFloat().coerceIn(0f, 1f)
                 )
             )

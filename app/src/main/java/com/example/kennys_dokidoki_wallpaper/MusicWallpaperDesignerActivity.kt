@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.animation.PathInterpolator
@@ -62,27 +63,38 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
     private lateinit var btnBgColor: MaterialButton
     private lateinit var switchVisualizer: SwitchMaterial
     private lateinit var btnRequestAudioPerm: MaterialButton
-    private lateinit var seekVizHeight: SeekBar
-    private lateinit var seekArtScale: SeekBar
-    private lateinit var seekArtX: SeekBar
-    private lateinit var seekArtY: SeekBar
-    private lateinit var seekCorner: SeekBar
-    private lateinit var seekShadowAlpha: SeekBar
-    private lateinit var seekShadowX: SeekBar
-    private lateinit var seekShadowY: SeekBar
-    private lateinit var seekControlsX: SeekBar
-    private lateinit var seekControlsY: SeekBar
-    private lateinit var seekControlsMarginX: SeekBar
+    private class SliderControl(
+        val seekBar: SeekBar,
+        val valueView: TextView,
+        private val formatValue: (Int) -> String
+    ) {
+        fun setProgress(progress: Int) {
+            val clamped = progress.coerceIn(0, seekBar.max)
+            seekBar.progress = clamped
+            valueView.text = formatValue(clamped)
+        }
+
+        fun refreshLabel() {
+            valueView.text = formatValue(seekBar.progress)
+        }
+    }
+
+    private lateinit var seekVizHeight: SliderControl
+    private lateinit var seekArtScale: SliderControl
+    private lateinit var seekArtX: SliderControl
+    private lateinit var seekArtY: SliderControl
+    private lateinit var seekCorner: SliderControl
+    private lateinit var seekShadowAlpha: SliderControl
+    private lateinit var seekShadowX: SliderControl
+    private lateinit var seekShadowY: SliderControl
+    private lateinit var seekControlsX: SliderControl
+    private lateinit var seekControlsY: SliderControl
+    private lateinit var seekControlsMarginX: SliderControl
     private lateinit var switchPaletteIcon: SwitchMaterial
-    private lateinit var seekPaletteX: SeekBar
-    private lateinit var seekPaletteY: SeekBar
-    private lateinit var spinSfxPlayPause: Spinner
-    private lateinit var spinSfxPrevNext: Spinner
-    private lateinit var spinSfxMode: Spinner
-    private lateinit var spinSfxQueue: Spinner
-    private lateinit var spinSfxQueueItem: Spinner
-    private lateinit var spinSfxPalette: Spinner
-    private lateinit var seekSfxVolume: SeekBar
+    private lateinit var seekPaletteX: SliderControl
+    private lateinit var seekPaletteY: SliderControl
+    private lateinit var switchSfxEnabled: SwitchMaterial
+    private lateinit var seekSfxVolume: SliderControl
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -306,7 +318,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekVizHeight = addLabeledSlider(
             parent = panel,
             label = "Visualizer Height",
-            max = 180,
+            minDisplay = 40,
+            maxDisplay = 220,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(visualizerHeight = 0.4f + p / 100f)) },
             onReset = {
@@ -320,7 +334,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekArtScale = addLabeledSlider(
             parent = panel,
             label = "Size",
-            max = 56,
+            minDisplay = 40,
+            maxDisplay = 96,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(artScale = 0.40f + p / 100f)) },
             onReset = {
@@ -331,7 +347,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekArtX = addLabeledSlider(
             parent = panel,
             label = "Position X",
-            max = 70,
+            minDisplay = 15,
+            maxDisplay = 85,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(artCenterX = 0.15f + p / 100f)) },
             onReset = {
@@ -342,7 +360,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekArtY = addLabeledSlider(
             parent = panel,
             label = "Position Y",
-            max = 57,
+            minDisplay = 18,
+            maxDisplay = 75,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(artCenterY = 0.18f + p / 100f)) },
             onReset = {
@@ -353,7 +373,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekCorner = addLabeledSlider(
             parent = panel,
             label = "Corner Radius",
-            max = 32,
+            minDisplay = 0,
+            maxDisplay = 32,
+            unit = "dp",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(cornerRadiusDp = p.toFloat())) },
             onReset = {
@@ -364,7 +386,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekShadowAlpha = addLabeledSlider(
             parent = panel,
             label = "Shadow Opacity",
-            max = 85,
+            minDisplay = 0,
+            maxDisplay = 85,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(artShadowAlpha = p / 100f)) },
             onReset = {
@@ -375,7 +399,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekShadowX = addLabeledSlider(
             parent = panel,
             label = "Shadow Offset X",
-            max = 80,
+            minDisplay = -40,
+            maxDisplay = 40,
+            unit = "",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(artShadowOffsetX = (p - 40) / 1000f)) },
             onReset = {
@@ -386,7 +412,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekShadowY = addLabeledSlider(
             parent = panel,
             label = "Shadow Offset Y",
-            max = 80,
+            minDisplay = -40,
+            maxDisplay = 40,
+            unit = "",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(artShadowOffsetY = (p - 40) / 1000f)) },
             onReset = {
@@ -400,7 +428,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekControlsX = addLabeledSlider(
             parent = panel,
             label = "Position X",
-            max = 60,
+            minDisplay = 20,
+            maxDisplay = 80,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(controlsCenterX = 0.20f + p / 100f)) },
             onReset = {
@@ -411,7 +441,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekControlsY = addLabeledSlider(
             parent = panel,
             label = "Position Y",
-            max = 75,
+            minDisplay = 20,
+            maxDisplay = 95,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(controlsY = 0.20f + p / 100f)) },
             onReset = {
@@ -422,7 +454,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekControlsMarginX = addLabeledSlider(
             parent = panel,
             label = "Horizontal Margin",
-            max = 26,
+            minDisplay = 4,
+            maxDisplay = 30,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(controlsMarginX = 0.04f + p / 100f)) },
             onReset = {
@@ -450,7 +484,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekPaletteX = addLabeledSlider(
             parent = bgColorIconSection,
             label = "Icon Position X",
-            max = 80,
+            minDisplay = 10,
+            maxDisplay = 90,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(paletteX = 0.10f + p / 100f)) },
             onReset = {
@@ -461,7 +497,9 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         seekPaletteY = addLabeledSlider(
             parent = bgColorIconSection,
             label = "Icon Position Y",
-            max = 89,
+            minDisplay = 5,
+            maxDisplay = 94,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(paletteY = 0.05f + p / 100f)) },
             onReset = {
@@ -471,76 +509,28 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         )
         panel.addView(bgColorIconSection)
 
-        // ボタンタップ効果音設定（プリセットごとに保存・音量は全ボタン共通）
+        // ボタンタップ効果音設定（音種は正式割り当て固定、ON/OFF と音量のみ調整可能）
         panel.addView(sectionLabel("Button Tap Sounds", dp))
+        switchSfxEnabled = addLabeledSwitch(
+            parent = panel,
+            label = "Tap Sounds",
+            dp = dp,
+            onToggle = { checked -> updateDraft(draft.copy(sfxEnabled = checked)) },
+            onReset = {
+                updateDraft(draft.copy(sfxEnabled = defaults.sfxEnabled))
+                syncControlsFromDraft()
+            }
+        )
         seekSfxVolume = addLabeledSlider(
             parent = panel,
             label = "Tap Sound Volume",
-            max = 100,
+            minDisplay = 0,
+            maxDisplay = 100,
+            unit = "%",
             dp = dp,
             onChange = { p -> updateDraft(draft.copy(sfxVolume = p / 100f)) },
             onReset = {
                 updateDraft(draft.copy(sfxVolume = defaults.sfxVolume))
-                syncControlsFromDraft()
-            }
-        )
-        spinSfxPlayPause = addSoundSelector(
-            parent = panel,
-            label = "Play / Pause",
-            dp = dp,
-            onSelect = { s -> updateDraft(draft.copy(sfxPlayPause = s)) },
-            onReset = {
-                updateDraft(draft.copy(sfxPlayPause = defaults.sfxPlayPause))
-                syncControlsFromDraft()
-            }
-        )
-        spinSfxPrevNext = addSoundSelector(
-            parent = panel,
-            label = "Previous / Next",
-            dp = dp,
-            onSelect = { s -> updateDraft(draft.copy(sfxPrevNext = s)) },
-            onReset = {
-                updateDraft(draft.copy(sfxPrevNext = defaults.sfxPrevNext))
-                syncControlsFromDraft()
-            }
-        )
-        spinSfxMode = addSoundSelector(
-            parent = panel,
-            label = "Playback Mode",
-            dp = dp,
-            onSelect = { s -> updateDraft(draft.copy(sfxMode = s)) },
-            onReset = {
-                updateDraft(draft.copy(sfxMode = defaults.sfxMode))
-                syncControlsFromDraft()
-            }
-        )
-        spinSfxQueue = addSoundSelector(
-            parent = panel,
-            label = "Playing Next (Queue)",
-            dp = dp,
-            onSelect = { s -> updateDraft(draft.copy(sfxQueue = s)) },
-            onReset = {
-                updateDraft(draft.copy(sfxQueue = defaults.sfxQueue))
-                syncControlsFromDraft()
-            }
-        )
-        spinSfxQueueItem = addSoundSelector(
-            parent = panel,
-            label = "Playlist / List Buttons",
-            dp = dp,
-            onSelect = { s -> updateDraft(draft.copy(sfxQueueItem = s)) },
-            onReset = {
-                updateDraft(draft.copy(sfxQueueItem = defaults.sfxQueueItem))
-                syncControlsFromDraft()
-            }
-        )
-        spinSfxPalette = addSoundSelector(
-            parent = panel,
-            label = "Background Color Icon",
-            dp = dp,
-            onSelect = { s -> updateDraft(draft.copy(sfxPalette = s)) },
-            onReset = {
-                updateDraft(draft.copy(sfxPalette = defaults.sfxPalette))
                 syncControlsFromDraft()
             }
         )
@@ -671,27 +661,22 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         bindingUi = true
         spinBgStyle.setSelection(MusicBackgroundStyle.entries.indexOf(draft.backgroundStyle).coerceAtLeast(0))
         switchVisualizer.isChecked = draft.showVisualizer
-        seekVizHeight.progress = ((draft.visualizerHeight - 0.4f) * 100f).toInt().coerceIn(0, 180)
-        seekArtScale.progress = ((draft.artScale - 0.40f) * 100f).toInt().coerceIn(0, 56)
-        seekArtX.progress = ((draft.artCenterX - 0.15f) * 100f).toInt().coerceIn(0, 70)
-        seekArtY.progress = ((draft.artCenterY - 0.18f) * 100f).toInt().coerceIn(0, 57)
-        seekCorner.progress = draft.cornerRadiusDp.toInt().coerceIn(0, 32)
-        seekShadowAlpha.progress = (draft.artShadowAlpha * 100f).toInt().coerceIn(0, 85)
-        seekShadowX.progress = ((draft.artShadowOffsetX * 1000f) + 40f).toInt().coerceIn(0, 80)
-        seekShadowY.progress = ((draft.artShadowOffsetY * 1000f) + 40f).toInt().coerceIn(0, 80)
-        seekControlsX.progress = ((draft.controlsCenterX - 0.20f) * 100f).toInt().coerceIn(0, 60)
-        seekControlsY.progress = ((draft.controlsY - 0.20f) * 100f).toInt().coerceIn(0, 75)
-        seekControlsMarginX.progress = ((draft.controlsMarginX - 0.04f) * 100f).toInt().coerceIn(0, 26)
+        seekVizHeight.setProgress(((draft.visualizerHeight - 0.4f) * 100f).toInt())
+        seekArtScale.setProgress(((draft.artScale - 0.40f) * 100f).toInt())
+        seekArtX.setProgress(((draft.artCenterX - 0.15f) * 100f).toInt())
+        seekArtY.setProgress(((draft.artCenterY - 0.18f) * 100f).toInt())
+        seekCorner.setProgress(draft.cornerRadiusDp.toInt())
+        seekShadowAlpha.setProgress((draft.artShadowAlpha * 100f).toInt())
+        seekShadowX.setProgress(((draft.artShadowOffsetX * 1000f) + 40f).toInt())
+        seekShadowY.setProgress(((draft.artShadowOffsetY * 1000f) + 40f).toInt())
+        seekControlsX.setProgress(((draft.controlsCenterX - 0.20f) * 100f).toInt())
+        seekControlsY.setProgress(((draft.controlsY - 0.20f) * 100f).toInt())
+        seekControlsMarginX.setProgress(((draft.controlsMarginX - 0.04f) * 100f).toInt())
         switchPaletteIcon.isChecked = draft.showPaletteIcon
-        seekPaletteX.progress = ((draft.paletteX - 0.10f) * 100f).toInt().coerceIn(0, 80)
-        seekPaletteY.progress = ((draft.paletteY - 0.05f) * 100f).toInt().coerceIn(0, 89)
-        seekSfxVolume.progress = (draft.sfxVolume * 100f).toInt().coerceIn(0, 100)
-        spinSfxPlayPause.setSelection(MusicTapSound.entries.indexOf(draft.sfxPlayPause).coerceAtLeast(0))
-        spinSfxPrevNext.setSelection(MusicTapSound.entries.indexOf(draft.sfxPrevNext).coerceAtLeast(0))
-        spinSfxMode.setSelection(MusicTapSound.entries.indexOf(draft.sfxMode).coerceAtLeast(0))
-        spinSfxQueue.setSelection(MusicTapSound.entries.indexOf(draft.sfxQueue).coerceAtLeast(0))
-        spinSfxQueueItem.setSelection(MusicTapSound.entries.indexOf(draft.sfxQueueItem).coerceAtLeast(0))
-        spinSfxPalette.setSelection(MusicTapSound.entries.indexOf(draft.sfxPalette).coerceAtLeast(0))
+        seekPaletteX.setProgress(((draft.paletteX - 0.10f) * 100f).toInt())
+        seekPaletteY.setProgress(((draft.paletteY - 0.05f) * 100f).toInt())
+        switchSfxEnabled.isChecked = draft.sfxEnabled
+        seekSfxVolume.setProgress((draft.sfxVolume * 100f).toInt())
         bindingUi = false
         updateBgStyleUi()
     }
@@ -870,62 +855,22 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
         return spinner
     }
 
-    private fun addSoundSelector(
-        parent: LinearLayout,
-        label: String,
-        dp: Float,
-        onSelect: (MusicTapSound) -> Unit,
-        onReset: () -> Unit
-    ): Spinner {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (6 * dp).toInt(), 0, (4 * dp).toInt())
-        }
-        row.addView(TextView(this).apply {
-            text = label
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#CAC4D0"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val options = MusicTapSound.entries
-        val spinner = Spinner(this).apply {
-            layoutParams = LinearLayout.LayoutParams((124 * dp).toInt(), (38 * dp).toInt())
-            setBackgroundColor(Color.parseColor("#25212B"))
-            adapter = ArrayAdapter(
-                this@MusicWallpaperDesignerActivity,
-                android.R.layout.simple_spinner_item,
-                options.map { it.label }
-            ).apply {
-                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-            }
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    if (bindingUi) {
-                        return
-                    }
-                    val chosen = options.getOrNull(pos) ?: return
-                    MusicTapSoundPlayer.play(this@MusicWallpaperDesignerActivity, chosen, draft.sfxVolume)
-                    onSelect(chosen)
-                }
-
-                override fun onNothingSelected(p: AdapterView<*>?) = Unit
-            }
-        }
-        row.addView(spinner)
-        row.addView(resetChipButton(dp, onReset))
-        parent.addView(row)
-        return spinner
-    }
-
     private fun addLabeledSlider(
         parent: LinearLayout,
         label: String,
-        max: Int,
+        minDisplay: Int,
+        maxDisplay: Int,
+        unit: String,
         dp: Float,
         onChange: (Int) -> Unit,
         onReset: () -> Unit
-    ): SeekBar {
+    ): SliderControl {
+        val range = (maxDisplay - minDisplay).coerceAtLeast(1)
+        val formatValue: (Int) -> String = { progress ->
+            val v = minDisplay + progress
+            if (unit.isEmpty()) v.toString() else "$v$unit"
+        }
+
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -937,13 +882,49 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#CAC4D0"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+
+        lateinit var control: SliderControl
+        val tvValue = TextView(this).apply {
+            text = formatValue(0)
+            textSize = 12f
+            setTextColor(Color.parseColor("#D0BCFF"))
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(0xFF262330.toInt())
+                setStroke((1 * dp).toInt(), 0x33D0BCFF)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                (28 * dp).toInt()
+            ).apply {
+                marginStart = (8 * dp).toInt()
+            }
+            setOnClickListener {
+                showNumericInputDialog(
+                    title = label,
+                    currentDisplay = minDisplay + control.seekBar.progress,
+                    minDisplay = minDisplay,
+                    maxDisplay = maxDisplay,
+                    unit = unit
+                ) { entered ->
+                    val newProgress = (entered - minDisplay).coerceIn(0, range)
+                    control.setProgress(newProgress)
+                    onChange(newProgress)
+                }
+            }
+        }
+        headerRow.addView(tvValue)
         headerRow.addView(resetChipButton(dp, onReset))
         parent.addView(headerRow)
 
         val sb = SeekBar(this).apply {
-            this.max = max
+            max = range
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    tvValue.text = formatValue(progress)
                     if (fromUser && !bindingUi) {
                         onChange(progress)
                     }
@@ -954,7 +935,46 @@ class MusicWallpaperDesignerActivity : AppCompatActivity() {
             })
         }
         parent.addView(sb)
-        return sb
+        control = SliderControl(sb, tvValue, formatValue)
+        return control
+    }
+
+    private fun showNumericInputDialog(
+        title: String,
+        currentDisplay: Int,
+        minDisplay: Int,
+        maxDisplay: Int,
+        unit: String,
+        onConfirm: (Int) -> Unit
+    ) {
+        val unitLabel = if (unit.isEmpty()) "" else " $unit"
+        val allowNegative = minDisplay < 0
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or
+                (if (allowNegative) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
+            setText(currentDisplay.toString())
+            setSelection(text.length)
+            hint = "$minDisplay ~ $maxDisplay$unitLabel"
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val container = FrameLayout(this).apply {
+            setPadding(pad, (8 * resources.displayMetrics.density).toInt(), pad, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("Range: $minDisplay ~ $maxDisplay$unitLabel")
+            .setView(container)
+            .setPositiveButton("OK") { _, _ ->
+                val parsed = input.text?.toString()?.trim()?.toIntOrNull()
+                if (parsed == null) {
+                    Toast.makeText(this, "Enter a valid number", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                onConfirm(parsed.coerceIn(minDisplay, maxDisplay))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private inner class LivePreviewView(context: Context) : View(context) {

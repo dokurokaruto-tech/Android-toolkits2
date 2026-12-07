@@ -375,12 +375,12 @@ class MusicActivity : AppCompatActivity() {
         miniPlayer.setOnClickListener { openNowPlaying() }
         btnMiniPlayPause.setOnClickListener {
             val l = MusicWallpaperLayoutStore.activeLayout.value
-            MusicTapSoundPlayer.play(this, l.sfxPlayPause, l.sfxVolume)
+            MusicTapSoundPlayer.play(this, l.effectiveSfx(MusicTapSound.KEYPRESS), l.sfxVolume)
             MusicPlayerController.togglePlayPause(this)
         }
         findViewById<View>(R.id.btn_mini_next).setOnClickListener {
             val l = MusicWallpaperLayoutStore.activeLayout.value
-            MusicTapSoundPlayer.play(this, l.sfxPrevNext, l.sfxVolume)
+            MusicTapSoundPlayer.play(this, l.effectiveSfx(MusicTapSound.KEYPRESS), l.sfxVolume)
             MusicPlayerController.next(this)
         }
 

@@ -72,8 +72,12 @@ class MusicLockOverlayService : AccessibilityService() {
             runCatching {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_ON -> syncOverlayVisibility()
-                    Intent.ACTION_SCREEN_OFF -> removeOverlay()
+                    Intent.ACTION_SCREEN_OFF -> {
+                        MusicWallpaperLayoutStore.setSystemOverlayActive(false)
+                        removeOverlay()
+                    }
                     Intent.ACTION_USER_PRESENT -> {
+                        MusicWallpaperLayoutStore.setSystemOverlayActive(false)
                         removeOverlay()
                         MusicWallpaperLayoutStore.notifyDeviceUnlocked()
                     }
@@ -116,8 +120,28 @@ class MusicLockOverlayService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            runCatching { syncOverlayVisibility() }
+            runCatching {
+                updateSystemOverlayFlag(event)
+                syncOverlayVisibility()
+            }
         }
+    }
+
+    private fun updateSystemOverlayFlag(event: AccessibilityEvent) {
+        val pkg = event.packageName?.toString().orEmpty().lowercase()
+        val cls = event.className?.toString().orEmpty().lowercase()
+        if (cls.isEmpty() && pkg.isEmpty()) {
+            return
+        }
+        val isRecentsOrShade = cls.contains("recents") ||
+            cls.contains("overview") ||
+            cls.contains("taskstack") ||
+            cls.contains("recentapps") ||
+            cls.contains("notificationshade") ||
+            cls.contains("statusbar") ||
+            cls.contains("quicksettings") ||
+            (pkg == "com.android.systemui" && !cls.contains("keyguard"))
+        MusicWallpaperLayoutStore.setSystemOverlayActive(isRecentsOrShade)
     }
 
     override fun onInterrupt() {
@@ -262,7 +286,7 @@ class MusicLockOverlayService : AccessibilityService() {
         val lockLayout = MusicWallpaperLayoutStore.activeLockLayout.value
         when (hit) {
             MusicWallpaperHit.PlayPause -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPlayPause, lockLayout.sfxVolume)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
                 if (MusicPlayerController.state.value.currentTrack == null) {
                     val tracks = MusicLibraryStore.snapshot.value.tracks
                     if (tracks.isNotEmpty()) {
@@ -273,19 +297,19 @@ class MusicLockOverlayService : AccessibilityService() {
                 }
             }
             MusicWallpaperHit.Previous -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPrevNext, lockLayout.sfxVolume)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
                 MusicPlayerController.previous(applicationContext)
             }
             MusicWallpaperHit.Next -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxPrevNext, lockLayout.sfxVolume)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
                 MusicPlayerController.next(applicationContext)
             }
             MusicWallpaperHit.CyclePlayMode -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxMode, lockLayout.sfxVolume)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
                 MusicPlayerController.cyclePlayMode()
             }
             MusicWallpaperHit.OpenQueue -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.sfxQueue, lockLayout.sfxVolume)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.NOTES), lockLayout.sfxVolume)
                 runCatching {
                     startActivity(MusicQueueSheetActivity.createIntent(applicationContext))
                 }
