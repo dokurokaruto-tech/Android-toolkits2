@@ -140,6 +140,7 @@ internal object VisualCloudDiffSync {
     private const val INCREMENTAL_IMAGE_COMMIT = 10
     private val TIMESTAMP_REGEX = Regex("""(20\d{2})[-_年]?(\d{1,2})[-_月]?(\d{1,2})[-_日\sT]*(\d{2})[-_:]?(\d{2})[-_:]?(\d{2})""")
     private val TRAILING_NUM_REGEX = Regex("""(?:task--|_|-)?(\d{1,4})$""")
+    private val VAULT_HASH_PREFIX_REGEX = Regex("""^[0-9a-fA-F]{16}_(.+)$""")
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
@@ -366,15 +367,24 @@ internal object VisualCloudDiffSync {
         if (fileName.isBlank()) {
             return null
         }
-        index.byExactName[fileName]?.let { return it }
+        lookupMetaDirect(index, fileName)?.let { return it }
+        val stripped = VAULT_HASH_PREFIX_REGEX.matchEntire(fileName)?.groupValues?.getOrNull(1)
+        if (!stripped.isNullOrBlank()) {
+            lookupMetaDirect(index, stripped)?.let { return it }
+        }
+        return null
+    }
+
+    private fun lookupMetaDirect(index: CloudImageIndex, candidate: String): CloudImageMeta? {
+        index.byExactName[candidate]?.let { return it }
         val clean = ImageTimestampPolicy.toCleanTimestampName(
-            fileName,
-            ImageTimestampPolicy.extractTimestampMs(fileName)
+            candidate,
+            ImageTimestampPolicy.extractTimestampMs(candidate)
         ).orEmpty()
         if (clean.isNotBlank()) {
             index.byCleanName[clean]?.let { return it }
         }
-        val canonical = canonicalImageMatchKey(fileName)
+        val canonical = canonicalImageMatchKey(candidate)
         if (canonical != null) {
             return index.byCanonicalKey[canonical]
         }
@@ -610,10 +620,11 @@ internal object VisualCloudDiffSync {
             )
         }
 
-        // 2. 端末側イラストのチェック（完全名一致 + 正規化タイムスタンプ名 + 作成日時/連番キーで正確に突合）
+        // 2. 管理フォルダ (MyDigitalRecord/visual/images) 内の実体のみで同期済み判定を行う
+        //    Download 等の外部パスにある画像は管理対象外とし、クラウド側の実体取得をスキップさせない
         var syncedImageCount = 0
-        val existingLocalFileNames = HashSet<String>()
-        val existingLocalCanonicalKeys = HashSet<String>()
+        val managedFileNames = HashSet<String>()
+        val managedCanonicalKeys = HashSet<String>()
         val remoteByCanonicalKey = HashMap<String, String>()
         for (remoteName in remoteImages.keys) {
             canonicalImageMatchKey(remoteName)?.let { key ->
@@ -624,14 +635,15 @@ internal object VisualCloudDiffSync {
         val visualDir = PersistentStorageResolver.visualImagesDir(app)
         visualDir.listFiles()?.forEach { f ->
             if (f.isFile && f.length() > 0L) {
-                existingLocalFileNames.add(f.name)
-                canonicalImageMatchKey(f.name)?.let(existingLocalCanonicalKeys::add)
+                managedFileNames.add(f.name)
+                canonicalImageMatchKey(f.name)?.let(managedCanonicalKeys::add)
             }
         }
 
         for (entry in localImages) {
             val uriStr = entry.uri.toString()
-            val readable = canOpenUri(app, entry.uri)
+            val isManaged = ManagedVisualStorage.isManagedUri(app, entry.uri)
+            val readable = isManaged || canOpenUri(app, entry.uri)
             val recObj = manifestObj.optJSONObject(uriStr)
             val mappedCloudName = recObj?.optString("fileName").orEmpty()
             val mappedInRemote = mappedCloudName.isNotBlank() && remoteImages.containsKey(mappedCloudName)
@@ -649,15 +661,8 @@ internal object VisualCloudDiffSync {
                 else -> ""
             }
 
-            if (matchedRemoteName.isNotBlank()) {
+            if (isManaged && matchedRemoteName.isNotBlank()) {
                 localCloudNames.add(matchedRemoteName)
-            }
-            existingLocalFileNames.add(displayName)
-            if (canonicalKey != null) {
-                existingLocalCanonicalKeys.add(canonicalKey)
-            }
-
-            if (readable && matchedRemoteName.isNotBlank()) {
                 syncedImageCount++
                 val cloudMeta = findCloudMeta(cloudImageIndex, matchedRemoteName)
                     ?: findCloudMeta(cloudImageIndex, displayName)
@@ -682,7 +687,7 @@ internal object VisualCloudDiffSync {
                 continue
             }
 
-            if (readable) {
+            if (isManaged && readable && matchedRemoteName.isBlank()) {
                 items.add(
                     VisualSyncItem(
                         id = "phone_img_$uriStr",
@@ -696,13 +701,13 @@ internal object VisualCloudDiffSync {
             }
         }
 
-        // 3. クラウドのみイラスト（クラウドの images/media にあり、端末に実体がないもの）
+        // 3. クラウドのみイラスト（クラウドの images/media にあり、管理フォルダに実体がないもの）
         for ((cloudName, pair) in remoteImagesWithThumbs.entries.sortedBy { it.key }) {
             val (driveId, thumbUrl) = pair
             val cloudKey = canonicalImageMatchKey(cloudName)
             if (cloudName in localCloudNames ||
-                cloudName in existingLocalFileNames ||
-                (cloudKey != null && cloudKey in existingLocalCanonicalKeys)
+                cloudName in managedFileNames ||
+                (cloudKey != null && cloudKey in managedCanonicalKeys)
             ) {
                 continue
             }
@@ -710,7 +715,7 @@ internal object VisualCloudDiffSync {
             val cloudSub = if (cloudMeta != null && cloudMeta.tags.isNotEmpty()) {
                 "クラウドのみ · タグ${cloudMeta.tags.size}件"
             } else {
-                "クラウドのみ（端末へダウンロード可能）"
+                "クラウドのみ · タグ未登録"
             }
             items.add(
                 VisualSyncItem(
@@ -882,29 +887,51 @@ internal object VisualCloudDiffSync {
                 }
                 CloudDirtyTracker.runSuppressed(SyncDomain.VISUAL) {
                     val existingByUri = DataManager.allImages.associateBy { it.uri.toString() }.toMutableMap()
+                    val existingByName = HashMap<String, ImageEntry>(DataManager.allImages.size)
+                    val existingByKey = HashMap<String, ImageEntry>(DataManager.allImages.size)
+                    for (e in DataManager.allImages) {
+                        val name = extractDisplayName(app, e.uri)
+                        existingByName.putIfAbsent(name.lowercase(), e)
+                        canonicalImageMatchKey(name)?.let { existingByKey.putIfAbsent(it, e) }
+                    }
                     val restoredTags = LinkedHashSet<String>()
                     var changedAny = false
                     for ((file, cloudMeta) in batch) {
                         val fileUri = Uri.fromFile(file)
                         val key = fileUri.toString()
+                        val canonKey = canonicalImageMatchKey(file.name)
                         val existing = existingByUri[key]
+                            ?: existingByName[file.name.lowercase()]
+                            ?: canonKey?.let { existingByKey[it] }
                         if (existing == null) {
                             val entry = buildRestoredImageEntry(fileUri, cloudMeta)
                             DataManager.allImages.add(entry)
                             existingByUri[key] = entry
                             restoredTags.addAll(entry.tags)
                             changedAny = true
-                        } else if (cloudMeta != null && existing.tags.isEmpty() && cloudMeta.tags.isNotEmpty()) {
-                            existing.tags.addAll(cloudMeta.tags)
-                            if (existing.description.isNullOrBlank()) {
-                                existing.description = cloudMeta.description
+                        } else {
+                            // 外部パス（Download等）を指していた既存エントリがあれば管理フォルダへ差し替え、タグも統合する
+                            if (existing.uri.toString() != key) {
+                                existing.uri = fileUri
+                                existingByUri[key] = existing
+                                changedAny = true
                             }
-                            if (existing.linkedChatId.isNullOrBlank()) {
-                                existing.linkedChatId = cloudMeta.linkedChatId
+                            if (cloudMeta != null) {
+                                if (existing.tags.isEmpty() && cloudMeta.tags.isNotEmpty()) {
+                                    existing.tags.addAll(cloudMeta.tags)
+                                    restoredTags.addAll(cloudMeta.tags)
+                                    changedAny = true
+                                }
+                                if (existing.description.isNullOrBlank() && !cloudMeta.description.isNullOrBlank()) {
+                                    existing.description = cloudMeta.description
+                                    changedAny = true
+                                }
+                                if (existing.linkedChatId.isNullOrBlank() && !cloudMeta.linkedChatId.isNullOrBlank()) {
+                                    existing.linkedChatId = cloudMeta.linkedChatId
+                                    changedAny = true
+                                }
+                                existing.updatedAtMs = maxOf(existing.updatedAtMs, cloudMeta.updatedAtMs)
                             }
-                            existing.updatedAtMs = maxOf(existing.updatedAtMs, cloudMeta.updatedAtMs)
-                            restoredTags.addAll(cloudMeta.tags)
-                            changedAny = true
                         }
                     }
                     if (restoredTags.isNotEmpty()) {

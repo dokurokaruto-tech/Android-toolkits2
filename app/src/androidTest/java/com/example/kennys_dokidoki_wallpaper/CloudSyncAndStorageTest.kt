@@ -366,4 +366,59 @@ class CloudSyncAndStorageTest {
         assertEquals("root_123", parsed?.rootFolderId)
         assertEquals("My digital record", parsed?.rootFolderName)
     }
+
+    @Test
+    fun managedVisualStorageCopiesExternalFileIntoManagedDir() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val externalDir = File(context.cacheDir, "ext_import_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val src = File(externalDir, "20261208_050000_test_import.png").apply {
+            writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6))
+        }
+        var copiedFile: File? = null
+        try {
+            val srcUri = android.net.Uri.fromFile(src)
+            assertEquals(false, ManagedVisualStorage.isManagedUri(context, srcUri))
+
+            val copiedUri = ManagedVisualStorage.copyIntoManagedDir(context, srcUri)
+            assertNotNull("External image must copy into MyDigitalRecord/visual/images", copiedUri)
+            assertTrue("Copied URI must be recognized as managed", ManagedVisualStorage.isManagedUri(context, copiedUri!!))
+
+            copiedFile = File(copiedUri.path!!)
+            assertTrue(copiedFile.isFile)
+            assertEquals(6L, copiedFile.length())
+        } finally {
+            externalDir.deleteRecursively()
+            copiedFile?.delete()
+        }
+    }
+
+    @Test
+    fun findCloudMetaMatchesVaultHashPrefixedName() {
+        val snapshot = org.json.JSONObject(
+            """
+            {
+              "timestamp": 3000000,
+              "data_manager": {
+                "all_images": [
+                  {
+                    "uri": "file:///storage/emulated/0/Download/file_0000000030f87209a084105dea373bfc.png",
+                    "isActive": true,
+                    "tags": ["キャラB", "私服"]
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        val index = VisualCloudDiffSync.buildCloudImageIndex(snapshot)
+        val matched = VisualCloudDiffSync.findCloudMeta(
+            index,
+            "11fcfa8c7c823a0d_file_0000000030f87209a084105dea373bfc.png"
+        )
+        assertNotNull("Vault 16-hex prefix should match original filename in JSON", matched)
+        assertEquals(setOf("キャラB", "私服"), matched?.tags)
+    }
 }

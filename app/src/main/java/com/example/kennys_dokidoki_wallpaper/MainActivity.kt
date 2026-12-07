@@ -167,14 +167,34 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         if (result.resultCode == RESULT_OK) {
             val data = result.data
             val urisString = data?.getStringArrayListExtra("selected_uris")
-            urisString?.forEach { uriStr ->
-                val uri = Uri.parse(uriStr)
-                if (DataManager.allImages.none { it.uri.toString() == uri.toString() }) {
-                    DataManager.allImages.add(ImageEntry(uri))
+            if (urisString.isNullOrEmpty()) {
+                return@registerForActivityResult
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                var addedCount = 0
+                for (uriStr in urisString) {
+                    val srcUri = Uri.parse(uriStr)
+                    val managedUri = ManagedVisualStorage.copyIntoManagedDir(this@MainActivity, srcUri) ?: continue
+                    val managedStr = managedUri.toString()
+                    if (DataManager.allImages.none { it.uri.toString() == managedStr }) {
+                        DataManager.allImages.add(ImageEntry(managedUri))
+                        addedCount++
+                    }
+                }
+                if (addedCount > 0) {
+                    DataManager.saveData(this@MainActivity)
+                }
+                withContext(Dispatchers.Main) {
+                    allImagesAdapter.notifyDataSetChanged()
+                    if (addedCount > 0) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "${addedCount}枚を MyDigitalRecord へコピーして追加しました",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
-            DataManager.saveData(this)
-            allImagesAdapter.notifyDataSetChanged()
         }
     }
 

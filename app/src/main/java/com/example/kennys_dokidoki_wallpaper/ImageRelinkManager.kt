@@ -116,9 +116,16 @@ internal object ImageRelinkManager {
                 continue
             }
 
-            val newEntry = ImageEntry(uri = item.uri)
+            val managedUri = ManagedVisualStorage.copyIntoManagedDir(context, item.uri)
+                ?: continue
+            val managedStr = managedUri.toString()
+            if (managedStr in existingUriSet) {
+                skippedDuplicateCount++
+                continue
+            }
+            val newEntry = ImageEntry(uri = managedUri)
             DataManager.allImages.add(0, newEntry)
-            existingUriSet.add(uriStr)
+            existingUriSet.add(managedStr)
             existingByName.getOrPut(item.nameLower) { mutableListOf() }.add(newEntry)
             touchedEntries.add(newEntry)
             addedCount++
