@@ -15,6 +15,9 @@ internal data class SyncProgressSnapshot(
     val speedBytesPerSec: Double = 0.0,
     val activeTasks: List<String> = emptyList(),
     val elapsedMs: Long = 0L,
+    val itemProgress: Map<String, Int> = emptyMap(),
+    val completedKeys: Set<String> = emptySet(),
+    val failedKeys: Set<String> = emptySet(),
     val completedSummary: String? = null
 ) {
     val percent: Int
@@ -23,14 +26,14 @@ internal data class SyncProgressSnapshot(
 
 /**
  * 並列ダウンロード・アップロード中のリアルタイム転送速度（直近 2.5 秒の移動平均）・
- * 総転送量・アクティブタスク一覧をスレッドセーフに集計するテレメトリ計測器。
+ * 総転送量・アイテム単位の進捗 (0..100%) と完了状態をスレッドセーフに集計する。
  */
 internal class SyncTransferTracker(
     private val onSnapshot: (SyncProgressSnapshot) -> Unit
 ) {
     companion object {
         private const val SPEED_WINDOW_MS = 2_500L
-        private const val MIN_EMIT_INTERVAL_MS = 160L
+        private const val MIN_EMIT_INTERVAL_MS = 140L
         private const val MAX_VISIBLE_ACTIVE_TASKS = 3
         private const val BYTES_PER_KB = 1024.0
         private const val BYTES_PER_MB = 1024.0 * 1024.0
@@ -69,6 +72,9 @@ internal class SyncTransferTracker(
     private val startedAtMs = System.currentTimeMillis()
     private val window = ArrayDeque<Sample>()
     private val activeList = ArrayList<String>()
+    private val progressByKey = LinkedHashMap<String, Int>()
+    private val completedKeySet = LinkedHashSet<String>()
+    private val failedKeySet = LinkedHashSet<String>()
     private val totalBytes = AtomicLong(0L)
     private val completed = AtomicInteger(0)
     private var totalCount: Int = 0
@@ -94,18 +100,40 @@ internal class SyncTransferTracker(
         emitNow(force = false)
     }
 
-    fun taskStarted(label: String) {
+    fun taskStarted(label: String, itemKey: String? = null) {
         synchronized(lock) {
             if (label !in activeList) {
                 activeList.add(label)
             }
+            if (!itemKey.isNullOrBlank()) {
+                progressByKey[itemKey] = 0
+            }
+        }
+        emitNow(force = true)
+    }
+
+    fun updateItemProgress(itemKey: String, percent: Int) {
+        if (itemKey.isBlank()) {
+            return
+        }
+        synchronized(lock) {
+            progressByKey[itemKey] = percent.coerceIn(0, 100)
         }
         emitNow(force = false)
     }
 
-    fun taskFinished(label: String) {
+    fun taskFinished(label: String, itemKey: String? = null, success: Boolean = true) {
         synchronized(lock) {
             activeList.remove(label)
+            if (!itemKey.isNullOrBlank()) {
+                progressByKey.remove(itemKey)
+                if (success) {
+                    completedKeySet.add(itemKey)
+                    failedKeySet.remove(itemKey)
+                } else {
+                    failedKeySet.add(itemKey)
+                }
+            }
         }
         completed.incrementAndGet()
         emitNow(force = true)
@@ -128,18 +156,7 @@ internal class SyncTransferTracker(
         val now = System.currentTimeMillis()
         synchronized(lock) {
             trimWindowLocked(now)
-            val speed = computeSpeedLocked(now)
-            return SyncProgressSnapshot(
-                running = true,
-                phaseTitle = phaseTitle,
-                detailMessage = detailMessage,
-                completedCount = completed.get(),
-                totalCount = totalCount,
-                bytesTransferred = totalBytes.get(),
-                speedBytesPerSec = speed,
-                activeTasks = activeList.take(MAX_VISIBLE_ACTIVE_TASKS),
-                elapsedMs = (now - startedAtMs).coerceAtLeast(0L)
-            )
+            return buildSnapshotLocked(now)
         }
     }
 
@@ -151,20 +168,25 @@ internal class SyncTransferTracker(
             }
             lastEmitMs = now
             trimWindowLocked(now)
-            SyncProgressSnapshot(
-                running = true,
-                phaseTitle = phaseTitle,
-                detailMessage = detailMessage,
-                completedCount = completed.get(),
-                totalCount = totalCount,
-                bytesTransferred = totalBytes.get(),
-                speedBytesPerSec = computeSpeedLocked(now),
-                activeTasks = activeList.take(MAX_VISIBLE_ACTIVE_TASKS),
-                elapsedMs = (now - startedAtMs).coerceAtLeast(0L)
-            )
+            buildSnapshotLocked(now)
         }
         onSnapshot(snap)
     }
+
+    private fun buildSnapshotLocked(now: Long): SyncProgressSnapshot = SyncProgressSnapshot(
+        running = true,
+        phaseTitle = phaseTitle,
+        detailMessage = detailMessage,
+        completedCount = completed.get(),
+        totalCount = totalCount,
+        bytesTransferred = totalBytes.get(),
+        speedBytesPerSec = computeSpeedLocked(now),
+        activeTasks = activeList.take(MAX_VISIBLE_ACTIVE_TASKS),
+        elapsedMs = (now - startedAtMs).coerceAtLeast(0L),
+        itemProgress = HashMap(progressByKey),
+        completedKeys = HashSet(completedKeySet),
+        failedKeys = HashSet(failedKeySet)
+    )
 
     private fun trimWindowLocked(now: Long) {
         val cutoff = now - SPEED_WINDOW_MS

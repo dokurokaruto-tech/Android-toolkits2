@@ -75,6 +75,12 @@ internal data class UnifiedSyncItem(
         val idx = opts.indexOf(action)
         action = opts[(idx + 1) % opts.size]
     }
+
+    fun syncKey(): String = when (kind) {
+        SyncItemKind.DRIVE_ONLY -> "drv_${remoteMeta?.id.orEmpty()}"
+        SyncItemKind.MODIFIED -> "mod_${diffCandidate?.track?.id.orEmpty()}"
+        SyncItemKind.PHONE_ONLY -> "phn_${phoneTrack?.id.orEmpty()}"
+    }
 }
 
 internal data class SyncPlanResult(
@@ -91,7 +97,8 @@ internal data class MusicSyncSessionState(
     val running: Boolean = false,
     val progressMessage: String = "",
     val completedSummary: String? = null,
-    val telemetry: SyncProgressSnapshot = SyncProgressSnapshot()
+    val telemetry: SyncProgressSnapshot = SyncProgressSnapshot(),
+    val activeItems: List<UnifiedSyncItem> = emptyList()
 )
 
 internal enum class DriveExtraPolicy {
@@ -193,13 +200,15 @@ internal object MusicDriveDiffSync {
             if (_sessionState.value.running) {
                 return false
             }
+            val snapshotItems = items.map { it.copy() }
+            val activeSnapshot = snapshotItems.filter { it.action != SyncAction.SKIP }
             _sessionState.value = MusicSyncSessionState(
                 running = true,
                 progressMessage = "同期を実行しています...",
                 completedSummary = null,
-                telemetry = SyncProgressSnapshot(running = true, phaseTitle = "同期を準備中...")
+                telemetry = SyncProgressSnapshot(running = true, phaseTitle = "同期を準備中..."),
+                activeItems = activeSnapshot
             )
-            val snapshotItems = items.map { it.copy() }
             activeSyncJob = backgroundScope.launch {
                 val tracker = SyncTransferTracker { snap ->
                     _sessionState.value = _sessionState.value.copy(
@@ -1390,6 +1399,7 @@ internal object MusicDriveDiffSync {
                     newDownloads.map { item ->
                         async(Dispatchers.IO) {
                             val remote = item.remoteMeta!!
+                            val itemKey = item.syncKey()
                             val shortName = remote.name.substringBeforeLast('.').take(32)
                             val taskLabel = "↓ $shortName"
                             val trackId = "drv_${remote.id}"
@@ -1398,14 +1408,25 @@ internal object MusicDriveDiffSync {
 
                             // Stage 1: ネットワーク枠だけで高速ストリーム取得＋同時 MD5 計算し、完了即解放
                             val downloadedMd5 = netDlSem.withPermit {
-                                tracker?.taskStarted(taskLabel)
+                                tracker?.taskStarted(taskLabel, itemKey)
+                                var receivedBytes = 0L
+                                val expectedBytes = remote.sizeBytes.coerceAtLeast(1L)
                                 runCatching {
                                     val (file, md5) = GoogleDriveClient.downloadFileDirectWithMd5(
                                         accessToken = accessToken,
                                         fileId = remote.id,
                                         destFile = audioFile,
                                         computeMd5 = true,
-                                        onBytesRead = { delta -> tracker?.recordBytes(delta) }
+                                        onBytesRead = { delta ->
+                                            tracker?.recordBytes(delta)
+                                            receivedBytes += delta
+                                            val pct = if (remote.sizeBytes > 0L) {
+                                                ((receivedBytes * 92L) / expectedBytes).toInt().coerceIn(2, 92)
+                                            } else {
+                                                50
+                                            }
+                                            tracker?.updateItemProgress(itemKey, pct)
+                                        }
                                     )
                                     if (file.isFile && file.length() > 0L) md5 else null
                                 }.getOrNull()
@@ -1413,6 +1434,7 @@ internal object MusicDriveDiffSync {
 
                             // Stage 2: ネットワークを塞がずに別枠でメタデータ・ジャケット抽出
                             val track = if (downloadedMd5 != null) {
+                                tracker?.updateItemProgress(itemKey, 95)
                                 parseSem.withPermit {
                                     buildDownloadedTrack(
                                         app = app,
@@ -1439,7 +1461,7 @@ internal object MusicDriveDiffSync {
                             } else {
                                 failed.incrementAndGet()
                             }
-                            tracker?.taskFinished(taskLabel)
+                            tracker?.taskFinished(taskLabel, itemKey, success = track != null)
                             val n = done.incrementAndGet()
                             onProgress("Drive の新曲を並列ダウンロード中 ($n/$total)...")
                         }

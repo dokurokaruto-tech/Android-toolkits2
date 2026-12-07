@@ -113,10 +113,14 @@ internal object VisualCloudDiffSync {
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
     private var activeSyncJob: Job? = null
+    @Volatile
+    private var currentActiveItems: List<VisualSyncItem> = emptyList()
     private val _sessionState = MutableStateFlow(SyncProgressSnapshot())
     val sessionState: StateFlow<SyncProgressSnapshot> = _sessionState.asStateFlow()
 
     fun isSyncRunning(): Boolean = _sessionState.value.running
+
+    fun activeSessionItems(): List<VisualSyncItem> = currentActiveItems
 
     fun consumeCompletedSummary(): String? {
         val summary = _sessionState.value.completedSummary ?: return null
@@ -134,11 +138,12 @@ internal object VisualCloudDiffSync {
             if (_sessionState.value.running) {
                 return false
             }
+            val snapshotItems = items.map { it.copy() }
+            currentActiveItems = snapshotItems.filter { it.action != VisualSyncAction.SKIP }
             _sessionState.value = SyncProgressSnapshot(
                 running = true,
                 phaseTitle = "ビジュアル同期を準備中..."
             )
-            val snapshotItems = items.map { it.copy() }
             activeSyncJob = backgroundScope.launch {
                 val tracker = SyncTransferTracker { snap ->
                     _sessionState.value = snap
@@ -410,8 +415,12 @@ internal object VisualCloudDiffSync {
         }
 
         // 1. クラウドからのメタデータ・欠損イラスト復元
+        val metaItem = items.firstOrNull {
+            it.kind == VisualSyncKind.METADATA_BUNDLE && it.action == VisualSyncAction.DRIVE_TO_PHONE
+        }
         if (restoreMeta) {
             tracker?.startPhase("タグ・全画像・チャット記録を復元中", 1)
+            tracker?.taskStarted("メタデータ復元", metaItem?.id)
             onProgress("クラウドから全画像・タグ・チャット記録を復元中...")
             val report = DriveBackupSync.fullVaultRestore(app) { msg ->
                 tracker?.updateDetail(msg)
@@ -420,7 +429,7 @@ internal object VisualCloudDiffSync {
             metadataRestored = report.metadataRestored
             downloadedImages += report.downloadedImages
             failed += report.failedMediaCount
-            tracker?.taskFinished("メタデータ復元")
+            tracker?.taskFinished("メタデータ復元", metaItem?.id, success = report.metadataRestored)
         }
 
         // 2. クラウドのみイラストの 6並列ダイレクトダウンロードと全画像への増分取り込み
@@ -469,8 +478,9 @@ internal object VisualCloudDiffSync {
                                 val fileName = item.cloudFileName.orEmpty()
                                 val fileId = item.driveFileId.orEmpty()
                                 val taskLabel = "↓ ${fileName.take(32)}"
-                                tracker?.taskStarted(taskLabel)
+                                tracker?.taskStarted(taskLabel, item.id)
                                 val destFile = File(destDir, fileName)
+                                var received = 0L
                                 val ok = if (destFile.isFile && destFile.length() > 0L) {
                                     true
                                 } else {
@@ -481,7 +491,12 @@ internal object VisualCloudDiffSync {
                                         fileName = fileName,
                                         fileId = fileId,
                                         destFile = destFile,
-                                        onBytesRead = { delta -> tracker?.recordBytes(delta) }
+                                        onBytesRead = { delta ->
+                                            tracker?.recordBytes(delta)
+                                            received += delta
+                                            val approxPct = ((received / (256L * 1024L)) * 20L).toInt().coerceIn(15, 92)
+                                            tracker?.updateItemProgress(item.id, approxPct)
+                                        }
                                     )
                                 }
                                 if (ok) {
@@ -496,7 +511,7 @@ internal object VisualCloudDiffSync {
                                 } else {
                                     dlFail.incrementAndGet()
                                 }
-                                tracker?.taskFinished(taskLabel)
+                                tracker?.taskFinished(taskLabel, item.id, success = ok)
                                 val done = doneCount.incrementAndGet()
                                 onProgress("クラウド画像をダウンロード中 ($done / ${cloudOnlyToDownload.size})...")
                             }

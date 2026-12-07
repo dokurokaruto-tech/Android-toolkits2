@@ -154,15 +154,20 @@ class CloudSyncAndStorageTest {
         var latest = SyncProgressSnapshot()
         val tracker = SyncTransferTracker { latest = it }
         tracker.startPhase("Downloading", 4)
-        tracker.taskStarted("↓ song1.ogg")
+        tracker.taskStarted("↓ song1.ogg", itemKey = "drv_1")
         tracker.recordBytes(2L * 1024L * 1024L)
-        tracker.taskFinished("↓ song1.ogg")
+        tracker.updateItemProgress("drv_1", 60)
+        assertEquals(60, tracker.currentSnapshot().itemProgress["drv_1"])
+
+        tracker.taskFinished("↓ song1.ogg", itemKey = "drv_1", success = true)
 
         val snap = tracker.currentSnapshot()
         assertEquals(1, snap.completedCount)
         assertEquals(4, snap.totalCount)
         assertEquals(25, snap.percent)
         assertEquals(2L * 1024L * 1024L, snap.bytesTransferred)
+        assertTrue("Completed item should be in completedKeys", "drv_1" in snap.completedKeys)
+        assertTrue("Completed item should leave itemProgress", "drv_1" !in snap.itemProgress)
         assertTrue("Speed should be positive", snap.speedBytesPerSec > 0.0)
         assertTrue("Formatted speed should contain MB/s", SyncTransferTracker.formatSpeed(snap.speedBytesPerSec).contains("MB/s"))
         assertEquals("2.0 MB", SyncTransferTracker.formatBytes(snap.bytesTransferred))

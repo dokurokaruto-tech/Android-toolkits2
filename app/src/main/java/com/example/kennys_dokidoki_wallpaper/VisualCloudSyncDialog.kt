@@ -155,26 +155,36 @@ internal object VisualCloudSyncDialog {
         presetScroll.addView(presetRow)
         root.addView(presetScroll)
 
-        // 目に優しいリアルタイム進捗ダッシュボード（速度・転送量・処理中タスク表示）
-        val loadingBox = SyncProgressDashboardView(context, COLOR_ACCENT).apply {
+        // スキャン中のみ中央に表示するシンプルローディング
+        val scanLoadingBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
-            gravity = Gravity.CENTER
-            renderSimpleMessage("クラウドを検査中...", "My digital record / user data を確認しています")
         }
-        root.addView(loadingBox)
+        scanLoadingBox.addView(ProgressBar(context))
+        val tvScanLoadingMsg = TextView(context).apply {
+            text = "クラウドを検査中..."
+            textSize = 13.5f
+            setTextColor(COLOR_SECONDARY)
+            setPadding((24 * dp).toInt(), (12 * dp).toInt(), (24 * dp).toInt(), 0)
+            gravity = Gravity.CENTER
+        }
+        scanLoadingBox.addView(tvScanLoadingMsg)
+        root.addView(scanLoadingBox)
 
         // 差分リスト / グリッド
         val syncItems = ArrayList<VisualSyncItem>()
+        val displayedItems = ArrayList<VisualSyncItem>()
         var onActionUpdated: () -> Unit = {}
-        val adapter = SyncItemAdapter(syncItems, dp, currentLayout) { onActionUpdated() }
+        val adapter = SyncItemAdapter(displayedItems, dp, currentLayout) { onActionUpdated() }
         val gridLm = GridLayoutManager(context, currentLayout.spanCount).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                 override fun getSpanSize(position: Int): Int {
-                    val item = syncItems.getOrNull(position)
+                    val item = displayedItems.getOrNull(position)
                     if (item?.kind == VisualSyncKind.METADATA_BUNDLE) {
                         return spanCount
                     }
@@ -219,11 +229,14 @@ internal object VisualCloudSyncDialog {
         }
         root.addView(tvEmpty)
 
-        // 下部実行ドック
+        // 下部実行ドック（Goサインボタン & 同期中にひょこっと出る転送速度バー）
         val dock = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(COLOR_DOCK)
-            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (16 * dp).toInt())
+            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
+        }
+        val executeBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
         }
         val tvDockHint = TextView(context).apply {
             textSize = 12f
@@ -242,8 +255,14 @@ internal object VisualCloudSyncDialog {
                 setColor(COLOR_ACCENT)
             }
         }
-        dock.addView(tvDockHint)
-        dock.addView(btnExecute)
+        executeBox.addView(tvDockHint)
+        executeBox.addView(btnExecute)
+
+        val bottomSpeedBar = SyncProgressDashboardView(context, COLOR_ACCENT).apply {
+            visibility = View.GONE
+        }
+        dock.addView(executeBox)
+        dock.addView(bottomSpeedBar)
         root.addView(dock)
 
         fun updateDock() {
@@ -287,7 +306,12 @@ internal object VisualCloudSyncDialog {
         addPresetPill("すべてスキップ", VisualSyncPreset.CLEAR_ALL)
 
         fun bindScanResult(scan: VisualDiffScanResult) {
-            loadingBox.visibility = View.GONE
+            scanLoadingBox.visibility = View.GONE
+            bottomSpeedBar.hideBar()
+            executeBox.visibility = View.VISIBLE
+            adapter.isSyncRunning = false
+            adapter.itemProgress = emptyMap()
+            adapter.failedKeys = emptySet()
             if (!scan.errorMessage.isNullOrBlank()) {
                 recycler.visibility = View.GONE
                 presetScroll.visibility = View.GONE
@@ -297,6 +321,8 @@ internal object VisualCloudSyncDialog {
                 tvEmpty.text = scan.errorMessage
                 tvSubtitle.text = "接続設定を確認してください"
                 syncItems.clear()
+                displayedItems.clear()
+                adapter.notifyDataSetChanged()
                 updateDock()
                 return
             }
@@ -306,9 +332,11 @@ internal object VisualCloudSyncDialog {
             adapter.accessToken = scan.accessToken
             syncItems.clear()
             syncItems.addAll(scan.items)
+            displayedItems.clear()
+            displayedItems.addAll(syncItems)
             adapter.notifyDataSetChanged()
 
-            if (syncItems.isEmpty()) {
+            if (displayedItems.isEmpty()) {
                 recycler.visibility = View.GONE
                 presetScroll.visibility = View.GONE
                 tvEmpty.visibility = View.VISIBLE
@@ -319,23 +347,56 @@ internal object VisualCloudSyncDialog {
                 tvEmpty.visibility = View.GONE
                 presetScroll.visibility = View.VISIBLE
                 recycler.visibility = View.VISIBLE
-                tvSubtitle.text = "${syncItems.size}件の差分が見つかりました（タップして方向を切替）"
+                tvSubtitle.text = "${displayedItems.size}件の差分が見つかりました（タップして方向を切替）"
             }
             updateDock()
         }
 
+        fun renderActiveSyncUi(st: SyncProgressSnapshot) {
+            scanLoadingBox.visibility = View.GONE
+            presetScroll.visibility = View.GONE
+            executeBox.visibility = View.GONE
+            btnRescan.isEnabled = false
+            bottomSpeedBar.showPopUpIfHidden()
+            bottomSpeedBar.render(st)
+
+            val source = if (syncItems.isNotEmpty()) syncItems else VisualCloudDiffSync.activeSessionItems()
+            val remaining = source.filter {
+                it.action != VisualSyncAction.SKIP && it.id !in st.completedKeys
+            }
+            displayedItems.clear()
+            displayedItems.addAll(remaining)
+            adapter.isSyncRunning = true
+            adapter.itemProgress = st.itemProgress
+            adapter.failedKeys = st.failedKeys
+            adapter.notifyDataSetChanged()
+
+            if (displayedItems.isEmpty()) {
+                recycler.visibility = View.GONE
+                tvEmpty.visibility = View.VISIBLE
+                tvEmpty.setTextColor(COLOR_ACCENT)
+                tvEmpty.text = "最終処理中..."
+            } else {
+                tvEmpty.visibility = View.GONE
+                recycler.visibility = View.VISIBLE
+            }
+            tvSubtitle.text = "同期を実行中（残り ${displayedItems.size} 件・戻っても継続します）"
+        }
+
         fun runScan() {
-            loadingBox.visibility = View.VISIBLE
+            scanLoadingBox.visibility = View.VISIBLE
             recycler.visibility = View.GONE
             tvEmpty.visibility = View.GONE
             presetScroll.visibility = View.GONE
-            loadingBox.renderSimpleMessage("Google Drive と照合中...", "イラスト・タグ・チャット記録を検査しています")
+            bottomSpeedBar.hideBar()
+            executeBox.visibility = View.VISIBLE
+            tvScanLoadingMsg.text = "Google Drive と照合中..."
             btnExecute.isEnabled = false
             btnExecute.alpha = 0.4f
 
             scope.launch {
                 val scan = VisualCloudDiffSync.scanDiffs(context) { msg ->
-                    scope.launch { loadingBox.renderSimpleMessage("Google Drive と照合中...", msg) }
+                    scope.launch { tvScanLoadingMsg.text = msg }
                 }
                 bindScanResult(scan)
             }
@@ -355,21 +416,13 @@ internal object VisualCloudSyncDialog {
             VisualCloudDiffSync.startBackgroundSync(context, syncItems)
         }
 
-        // バックグラウンド同期の進捗・速度をリアルタイム監視（画面を閉じても継続）
+        // バックグラウンド同期の進捗・速度をリアルタイム監視（完了アイテムは一覧から順次非表示）
         var sawRunningInDialog = false
         scope.launch {
             VisualCloudDiffSync.sessionState.collect { st ->
                 if (st.running) {
                     sawRunningInDialog = true
-                    loadingBox.visibility = View.VISIBLE
-                    recycler.visibility = View.GONE
-                    presetScroll.visibility = View.GONE
-                    tvEmpty.visibility = View.GONE
-                    btnExecute.isEnabled = false
-                    btnExecute.alpha = 0.4f
-                    btnRescan.isEnabled = false
-                    tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
-                    loadingBox.render(st)
+                    renderActiveSyncUi(st)
                 } else if (sawRunningInDialog) {
                     sawRunningInDialog = false
                     btnRescan.isEnabled = true
@@ -388,15 +441,7 @@ internal object VisualCloudSyncDialog {
         dialog.show()
 
         if (VisualCloudDiffSync.isSyncRunning()) {
-            loadingBox.visibility = View.VISIBLE
-            recycler.visibility = View.GONE
-            presetScroll.visibility = View.GONE
-            tvEmpty.visibility = View.GONE
-            btnExecute.isEnabled = false
-            btnExecute.alpha = 0.4f
-            btnRescan.isEnabled = false
-            tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
-            loadingBox.render(VisualCloudDiffSync.sessionState.value)
+            renderActiveSyncUi(VisualCloudDiffSync.sessionState.value)
         } else if (preloadedScan != null) {
             bindScanResult(preloadedScan)
         } else {
@@ -437,6 +482,9 @@ internal object VisualCloudSyncDialog {
         }
 
         var accessToken: String? = null
+        var isSyncRunning: Boolean = false
+        var itemProgress: Map<String, Int> = emptyMap()
+        var failedKeys: Set<String> = emptySet()
 
         class ListHolder(
             val card: LinearLayout,
@@ -444,7 +492,8 @@ internal object VisualCloudSyncDialog {
             val tvThumbIcon: TextView,
             val tvTitle: TextView,
             val tvSub: TextView,
-            val tvBadge: TextView
+            val tvBadge: TextView,
+            val progressBar: ProgressBar
         ) : RecyclerView.ViewHolder(card)
 
         class GridHolder(
@@ -452,7 +501,8 @@ internal object VisualCloudSyncDialog {
             val ivThumb: ImageView,
             val tvThumbIcon: TextView,
             val tvTitle: TextView,
-            val tvBadge: TextView
+            val tvBadge: TextView,
+            val progressBar: ProgressBar
         ) : RecyclerView.ViewHolder(card)
 
         override fun getItemViewType(position: Int): Int {
@@ -538,8 +588,22 @@ internal object VisualCloudSyncDialog {
                 maxLines = 2
                 setPadding(0, (2 * dp).toInt(), 0, 0)
             }
+            val progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = 0
+                progressTintList = android.content.res.ColorStateList.valueOf(COLOR_ACCENT)
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x33FFFFFF)
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (4 * dp).toInt()
+                ).apply {
+                    topMargin = (5 * dp).toInt()
+                }
+            }
             textCol.addView(tvTitle)
             textCol.addView(tvSub)
+            textCol.addView(progressBar)
 
             val tvBadge = TextView(ctx).apply {
                 textSize = 11.5f
@@ -549,7 +613,7 @@ internal object VisualCloudSyncDialog {
             card.addView(thumbBox)
             card.addView(textCol)
             card.addView(tvBadge)
-            return ListHolder(card, ivThumb, tvThumbIcon, tvTitle, tvSub, tvBadge)
+            return ListHolder(card, ivThumb, tvThumbIcon, tvTitle, tvSub, tvBadge, progressBar)
         }
 
         private fun createGridHolder(ctx: Context, parent: ViewGroup): GridHolder {
@@ -610,11 +674,24 @@ internal object VisualCloudSyncDialog {
                     Gravity.BOTTOM
                 )
             }
+            val progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = 0
+                progressTintList = android.content.res.ColorStateList.valueOf(COLOR_ACCENT)
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x44FFFFFF)
+                visibility = View.GONE
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    (5 * dp).toInt(),
+                    Gravity.BOTTOM
+                )
+            }
             card.addView(tvThumbIcon)
             card.addView(ivThumb)
             card.addView(tvBadge)
             card.addView(tvTitle)
-            return GridHolder(card, ivThumb, tvThumbIcon, tvTitle, tvBadge)
+            card.addView(progressBar)
+            return GridHolder(card, ivThumb, tvThumbIcon, tvTitle, tvBadge, progressBar)
         }
 
         private fun computeGridCellHeight(parent: ViewGroup): Int {
@@ -628,10 +705,14 @@ internal object VisualCloudSyncDialog {
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             val item = items[position]
-            val (badgeLabel, shortBadge, badgeColor) = when (item.action) {
-                VisualSyncAction.DRIVE_TO_PHONE -> Triple("↓ 端末へ取得", "↓ 取得", COLOR_CLOUD)
-                VisualSyncAction.PHONE_TO_DRIVE -> Triple("↑ クラウドへ保存", "↑ 保存", COLOR_UPLOAD)
-                VisualSyncAction.SKIP -> Triple("スキップ", "SKIP", COLOR_SECONDARY)
+            val activePct = itemProgress[item.id]
+            val isFailed = item.id in failedKeys
+            val (badgeLabel, shortBadge, badgeColor) = when {
+                isFailed -> Triple("失敗", "失敗", COLOR_DANGER)
+                activePct != null -> Triple("同期中 ${activePct}%", "${activePct}%", COLOR_SUCCESS)
+                item.action == VisualSyncAction.DRIVE_TO_PHONE -> Triple("↓ 端末へ取得", "↓ 取得", COLOR_CLOUD)
+                item.action == VisualSyncAction.PHONE_TO_DRIVE -> Triple("↑ クラウドへ保存", "↑ 保存", COLOR_UPLOAD)
+                else -> Triple("スキップ", "SKIP", COLOR_SECONDARY)
             }
 
             when (holder) {
@@ -644,9 +725,19 @@ internal object VisualCloudSyncDialog {
                         cornerRadius = 12f * dp
                         setColor((badgeColor and 0x00FFFFFF) or 0x26000000)
                     }
+                    if (activePct != null) {
+                        holder.progressBar.visibility = View.VISIBLE
+                        holder.progressBar.isIndeterminate = activePct <= 0
+                        holder.progressBar.progress = activePct
+                    } else {
+                        holder.progressBar.visibility = View.GONE
+                    }
                     bindThumbnail(holder.ivThumb, holder.tvThumbIcon, item)
                     holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.5f else 1f
                     holder.card.setOnClickListener {
+                        if (isSyncRunning) {
+                            return@setOnClickListener
+                        }
                         item.cycleAction()
                         notifyItemChanged(position)
                         onChanged()
@@ -664,11 +755,21 @@ internal object VisualCloudSyncDialog {
                     holder.tvBadge.setTextColor(Color.WHITE)
                     holder.tvBadge.background = GradientDrawable().apply {
                         cornerRadius = 10f * dp
-                        setColor(if (item.action == VisualSyncAction.SKIP) 0xCC3A3A3C.toInt() else (badgeColor and 0x00FFFFFF) or 0xE6000000.toInt())
+                        setColor(if (item.action == VisualSyncAction.SKIP && activePct == null && !isFailed) 0xCC3A3A3C.toInt() else (badgeColor and 0x00FFFFFF) or 0xE6000000.toInt())
+                    }
+                    if (activePct != null) {
+                        holder.progressBar.visibility = View.VISIBLE
+                        holder.progressBar.isIndeterminate = activePct <= 0
+                        holder.progressBar.progress = activePct
+                    } else {
+                        holder.progressBar.visibility = View.GONE
                     }
                     bindThumbnail(holder.ivThumb, holder.tvThumbIcon, item)
                     holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.45f else 1f
                     holder.card.setOnClickListener {
+                        if (isSyncRunning) {
+                            return@setOnClickListener
+                        }
                         item.cycleAction()
                         notifyItemChanged(position)
                         onChanged()

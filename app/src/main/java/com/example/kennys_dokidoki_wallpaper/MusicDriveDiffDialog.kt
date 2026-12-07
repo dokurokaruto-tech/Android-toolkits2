@@ -187,15 +187,27 @@ internal object MusicDriveDiffDialog {
             )
         }
 
-        // 目に優しいリアルタイム進捗ダッシュボード（速度・転送量・処理中タスク表示）
-        val loadingBox = SyncProgressDashboardView(context, accent).apply {
+        // スキャン中のみ中央に表示するシンプルローディング
+        val loadingBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER
             )
-            renderSimpleMessage("Drive と照合中...", "楽曲・タグ・Favorite List を確認しています")
         }
+        val scanProgress = ProgressBar(context).apply {
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
+        }
+        val tvLoadingHint = TextView(context).apply {
+            text = "Drive と照合しています..."
+            textSize = 13.5f
+            setTextColor(COLOR_SECONDARY)
+            setPadding(0, (12 * dp).toInt(), 0, 0)
+        }
+        loadingBox.addView(scanProgress)
+        loadingBox.addView(tvLoadingHint)
         centerBox.addView(loadingBox)
 
         // 最新状態 / エラー表示（Apple Music 風ヒーローカード）
@@ -281,7 +293,11 @@ internal object MusicDriveDiffDialog {
                 setColor(accent)
             }
         }
+        val bottomSpeedBar = SyncProgressDashboardView(context, accent).apply {
+            visibility = View.GONE
+        }
         dockInner.addView(btnExecute)
+        dockInner.addView(bottomSpeedBar)
         bottomDock.addView(dockInner)
         root.addView(bottomDock)
 
@@ -510,7 +526,7 @@ internal object MusicDriveDiffDialog {
                 val (scan, tagPair) = coroutineScope {
                     val d1 = async(Dispatchers.IO) {
                         MusicDriveDiffSync.scanDiffs(context) { msg ->
-                            scope.launch { loadingBox.renderSimpleMessage("Drive と照合中...", msg) }
+                            scope.launch { tvLoadingHint.text = msg }
                         }
                     }
                     val d2 = async(Dispatchers.IO) {
@@ -559,24 +575,57 @@ internal object MusicDriveDiffDialog {
                 .show()
         }
 
-        // バックグラウンド同期セッションの進捗を監視し、画面を閉じても中断させない
+        fun renderActiveSyncUi(st: MusicSyncSessionState) {
+            val tel = st.telemetry
+            loadingBox.visibility = View.GONE
+            presetScroll.visibility = View.GONE
+            statsRow.visibility = View.GONE
+            btnRescan.isEnabled = false
+            btnExecute.visibility = View.GONE
+            bottomDock.visibility = View.VISIBLE
+            bottomSpeedBar.showPopUpIfHidden()
+            bottomSpeedBar.render(tel)
+
+            val sourceItems = if (audioItems.isNotEmpty()) {
+                audioItems.filter { it.action != SyncAction.SKIP }
+            } else {
+                st.activeItems
+            }
+            val remainingRows = ArrayList<SyncRow>()
+            for (item in sourceItems) {
+                if (item.syncKey() !in tel.completedKeys) {
+                    remainingRows.add(SyncRow.Audio(item))
+                }
+            }
+            adapter.isSyncRunning = true
+            adapter.itemProgress = tel.itemProgress
+            adapter.failedKeys = tel.failedKeys
+            adapter.submit(remainingRows)
+
+            if (remainingRows.isEmpty()) {
+                recycler.visibility = View.GONE
+                emptyBox.visibility = View.VISIBLE
+                tvEmptyTitle.text = "同期を仕上げています..."
+                tvEmptyDesc.text = tel.phaseTitle
+            } else {
+                emptyBox.visibility = View.GONE
+                recycler.visibility = View.VISIBLE
+            }
+            tvSubtitle.text = "同期を実行中（残り ${remainingRows.size} 件・戻っても継続します）"
+        }
+
+        // バックグラウンド同期セッションの進捗を監視（完了曲は一覧から順次非表示、下部に速度バー表示）
         var sawRunningInDialog = false
         scope.launch {
             MusicDriveDiffSync.sessionState.collect { st ->
                 if (st.running) {
                     sawRunningInDialog = true
-                    btnExecute.isEnabled = false
-                    btnRescan.isEnabled = false
-                    presetScroll.visibility = View.GONE
-                    recycler.visibility = View.GONE
-                    emptyBox.visibility = View.GONE
-                    bottomDock.visibility = View.GONE
-                    statsRow.visibility = View.GONE
-                    loadingBox.visibility = View.VISIBLE
-                    tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
-                    loadingBox.render(st.telemetry)
+                    renderActiveSyncUi(st)
                 } else if (sawRunningInDialog) {
                     sawRunningInDialog = false
+                    adapter.isSyncRunning = false
+                    bottomSpeedBar.hideBar()
+                    btnExecute.visibility = View.VISIBLE
                     val summary = MusicDriveDiffSync.consumeCompletedSummary()
                     if (!summary.isNullOrBlank()) {
                         Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
@@ -598,15 +647,7 @@ internal object MusicDriveDiffDialog {
 
         if (MusicDriveDiffSync.isSyncRunning()) {
             // 進行中の同期セッションがある場合は新規スキャンを始めずそのまま進捗へ再接続する
-            btnRescan.isEnabled = false
-            loadingBox.visibility = View.VISIBLE
-            emptyBox.visibility = View.GONE
-            recycler.visibility = View.GONE
-            presetScroll.visibility = View.GONE
-            bottomDock.visibility = View.GONE
-            statsRow.visibility = View.GONE
-            tvSubtitle.text = "同期を実行中（戻ってもバックグラウンドで継続します）"
-            loadingBox.render(MusicDriveDiffSync.sessionState.value.telemetry)
+            renderActiveSyncUi(MusicDriveDiffSync.sessionState.value)
         } else if (preloadedScan != null) {
             renderResult(preloadedScan, preloadedTagDiff)
         } else {
@@ -628,6 +669,9 @@ internal object MusicDriveDiffDialog {
         }
 
         var layoutMode: SyncViewLayout = SyncViewLayout.LIST
+        var isSyncRunning: Boolean = false
+        var itemProgress: Map<String, Int> = emptyMap()
+        var failedKeys: Set<String> = emptySet()
         private var items: List<SyncRow> = emptyList()
 
         fun isFullWidthRow(position: Int): Boolean = items.getOrNull(position) is SyncRow.TagDb
@@ -720,11 +764,24 @@ internal object MusicDriveDiffDialog {
                     Gravity.BOTTOM
                 )
             }
+            val progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = 0
+                progressTintList = android.content.res.ColorStateList.valueOf(accentColor)
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x44FFFFFF)
+                visibility = View.GONE
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    (5 * dp).toInt(),
+                    Gravity.BOTTOM
+                )
+            }
             card.addView(tvPlaceholder)
             card.addView(ivThumb)
             card.addView(tvPill)
             card.addView(tvTitle)
-            return AudioGridHolder(card, ivThumb, tvPlaceholder, tvTitle, tvPill)
+            card.addView(progressBar)
+            return AudioGridHolder(card, ivThumb, tvPlaceholder, tvTitle, tvPill, progressBar)
         }
 
         private fun createTagCardHolder(ctx: Context, dp: Float): TagHolder {
@@ -927,6 +984,20 @@ internal object MusicDriveDiffDialog {
             }
             card.addView(tvReasons)
 
+            val progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = 0
+                progressTintList = android.content.res.ColorStateList.valueOf(accentColor)
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x33FFFFFF)
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (4 * dp).toInt()
+                ).apply {
+                    topMargin = (8 * dp).toInt()
+                }
+            }
+            card.addView(progressBar)
             return AudioHolder(
                 card,
                 ivThumb,
@@ -938,7 +1009,8 @@ internal object MusicDriveDiffDialog {
                 compareRow,
                 beforeArt,
                 afterArt,
-                tvReasons
+                tvReasons,
+                progressBar
             )
         }
 
@@ -1097,19 +1169,23 @@ internal object MusicDriveDiffDialog {
                         }
                     }
 
-                    val (pillText, pillBg, pillFg) = when (item.action) {
-                        SyncAction.DRIVE_TO_PHONE -> Triple(
+                    val activePct = itemProgress[item.syncKey()]
+                    val isFailed = item.syncKey() in failedKeys
+                    val (pillText, pillBg, pillFg) = when {
+                        isFailed -> Triple("失敗", 0x26FF453A, COLOR_DANGER)
+                        activePct != null -> Triple("同期中 ${activePct}%", 0x2630D158, COLOR_SUCCESS)
+                        item.action == SyncAction.DRIVE_TO_PHONE -> Triple(
                             if (item.kind == SyncItemKind.DRIVE_ONLY) "ダウンロード" else "クラウドを反映",
                             0x2630D158,
                             COLOR_SUCCESS
                         )
-                        SyncAction.PHONE_TO_DRIVE -> Triple(
+                        item.action == SyncAction.PHONE_TO_DRIVE -> Triple(
                             if (item.kind == SyncItemKind.PHONE_ONLY) "Driveへ送信" else "この端末を反映",
                             0x28FA2D48,
                             accentColor
                         )
-                        SyncAction.TRASH_DRIVE -> Triple("Driveから削除", 0x26FF453A, COLOR_DANGER)
-                        SyncAction.SKIP -> Triple("スキップ", COLOR_ELEVATED, COLOR_SECONDARY)
+                        item.action == SyncAction.TRASH_DRIVE -> Triple("Driveから削除", 0x26FF453A, COLOR_DANGER)
+                        else -> Triple("スキップ", COLOR_ELEVATED, COLOR_SECONDARY)
                     }
                     h.tvActionPill.text = pillText
                     h.tvActionPill.setTextColor(pillFg)
@@ -1117,8 +1193,18 @@ internal object MusicDriveDiffDialog {
                         cornerRadius = 14f * dp
                         setColor(pillBg)
                     }
+                    if (activePct != null) {
+                        h.progressBar.visibility = View.VISIBLE
+                        h.progressBar.isIndeterminate = activePct <= 0
+                        h.progressBar.progress = activePct
+                    } else {
+                        h.progressBar.visibility = View.GONE
+                    }
                     h.itemView.alpha = if (item.action == SyncAction.SKIP) 0.55f else 1f
                     h.itemView.setOnClickListener {
+                        if (isSyncRunning) {
+                            return@setOnClickListener
+                        }
                         item.cycleAction()
                         val pos = h.bindingAdapterPosition
                         if (pos != RecyclerView.NO_POSITION) notifyItemChanged(pos)
@@ -1157,11 +1243,15 @@ internal object MusicDriveDiffDialog {
                     MusicArtworkBinder.bind(h.ivThumb, h.tvPlaceholder, track.thumbPath, track.artPath)
                 }
             }
-            val (pillText, pillBg) = when (item.action) {
-                SyncAction.DRIVE_TO_PHONE -> (if (item.kind == SyncItemKind.DRIVE_ONLY) "↓ DL" else "↓ 反映") to (0xE630D158.toInt())
-                SyncAction.PHONE_TO_DRIVE -> "↑ 送信" to ((accentColor and 0x00FFFFFF) or 0xE6000000.toInt())
-                SyncAction.TRASH_DRIVE -> "削除" to (0xE6FF453A.toInt())
-                SyncAction.SKIP -> "SKIP" to (0xCC3A3A3C.toInt())
+            val activePct = itemProgress[item.syncKey()]
+            val isFailed = item.syncKey() in failedKeys
+            val (pillText, pillBg) = when {
+                isFailed -> "失敗" to (0xE6FF453A.toInt())
+                activePct != null -> "${activePct}%" to (0xE630D158.toInt())
+                item.action == SyncAction.DRIVE_TO_PHONE -> (if (item.kind == SyncItemKind.DRIVE_ONLY) "↓ DL" else "↓ 反映") to (0xE630D158.toInt())
+                item.action == SyncAction.PHONE_TO_DRIVE -> "↑ 送信" to ((accentColor and 0x00FFFFFF) or 0xE6000000.toInt())
+                item.action == SyncAction.TRASH_DRIVE -> "削除" to (0xE6FF453A.toInt())
+                else -> "SKIP" to (0xCC3A3A3C.toInt())
             }
             h.tvPill.text = pillText
             h.tvPill.setTextColor(Color.WHITE)
@@ -1169,8 +1259,18 @@ internal object MusicDriveDiffDialog {
                 cornerRadius = 10f * dp
                 setColor(pillBg)
             }
+            if (activePct != null) {
+                h.progressBar.visibility = View.VISIBLE
+                h.progressBar.isIndeterminate = activePct <= 0
+                h.progressBar.progress = activePct
+            } else {
+                h.progressBar.visibility = View.GONE
+            }
             h.card.alpha = if (item.action == SyncAction.SKIP) 0.45f else 1f
             h.card.setOnClickListener {
+                if (isSyncRunning) {
+                    return@setOnClickListener
+                }
                 item.cycleAction()
                 val pos = h.bindingAdapterPosition
                 if (pos != RecyclerView.NO_POSITION) {
@@ -1201,7 +1301,8 @@ internal object MusicDriveDiffDialog {
             val ivThumb: ImageView,
             val tvPlaceholder: TextView,
             val tvTitle: TextView,
-            val tvPill: TextView
+            val tvPill: TextView,
+            val progressBar: ProgressBar
         ) : RecyclerView.ViewHolder(card)
 
         class AudioHolder(
@@ -1215,7 +1316,8 @@ internal object MusicDriveDiffDialog {
             val compareRow: LinearLayout,
             val beforeArt: ArtColumn,
             val afterArt: ArtColumn,
-            val tvReasons: TextView
+            val tvReasons: TextView,
+            val progressBar: ProgressBar
         ) : RecyclerView.ViewHolder(itemView)
     }
 }
