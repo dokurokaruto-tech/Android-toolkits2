@@ -444,13 +444,31 @@
             android:paddingEnd="18dp"
             android:visibility="gone">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:fontFamily="sans-serif-light"
-                android:text="@string/music_search_title"
-                android:textColor="@color/music_text_primary"
-                android:textSize="32sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-light"
+                    android:text="@string/music_search_title"
+                    android:textColor="@color/music_text_primary"
+                    android:textSize="32sp" />
+
+                <ImageButton
+                    android:id="@+id/btn_music_search_addons"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Search Addons"
+                    android:src="@drawable/ic_md3_more_vert"
+                    app:tint="@color/music_accent"
+                    tools:ignore="HardcodedText" />
+            </LinearLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -495,6 +513,15 @@
                     app:tint="@color/music_text_secondary"
                     tools:ignore="HardcodedText" />
             </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/layout_search_active_addons"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone" />
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/recycler_music_search"

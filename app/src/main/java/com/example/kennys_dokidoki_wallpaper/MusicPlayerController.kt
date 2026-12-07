@@ -393,14 +393,23 @@ object MusicPlayerController {
         persistCurrentState()
     }
 
-    /** ライブラリの更新（お気に入り切替・削除など）を再生中状態へ反映する */
+    /** ライブラリの更新（お気に入り切替・削除など）を再生中状態へ反映する（一時ストリーム曲は維持） */
     fun syncLibrary(tracks: List<MusicTrack>) {
         val byId = tracks.associateBy { it.id }
         val current = _state.value
-        val updatedQueue = current.queue.mapNotNull { byId[it.id] }
-        originalQueue = originalQueue.mapNotNull { byId[it.id] }
-        val updatedTrack = current.currentTrack?.let { byId[it.id] }
-        if (updatedTrack == null && current.currentTrack != null) {
+        val updatedQueue = current.queue.mapNotNull { t ->
+            if (t.isEphemeralStream) t else byId[t.id]
+        }
+        originalQueue = originalQueue.mapNotNull { t ->
+            if (t.isEphemeralStream) t else byId[t.id]
+        }
+        val curTrack = current.currentTrack
+        val updatedTrack = when {
+            curTrack == null -> null
+            curTrack.isEphemeralStream -> curTrack
+            else -> byId[curTrack.id]
+        }
+        if (updatedTrack == null && curTrack != null) {
             stop()
             return
         }
@@ -510,7 +519,9 @@ object MusicPlayerController {
             )
             persistCurrentState()
             appContext?.let {
-                MusicLibraryStore.markPlayed(it, track.id)
+                if (!track.isEphemeralStream) {
+                    MusicLibraryStore.markPlayed(it, track.id)
+                }
                 MusicAudioVisualizer.start(it, mp.audioSessionId)
             }
             startFadeIn(mp)
@@ -799,6 +810,11 @@ object MusicPlayerController {
     private fun persistCurrentState() {
         val ctx = appContext ?: return
         val current = _state.value
+        if (current.currentTrack?.isEphemeralStream == true ||
+            current.queue.any { it.isEphemeralStream }
+        ) {
+            return
+        }
         if (current.queue.isEmpty()) {
             MusicPlaybackStateStore.clear(ctx)
             return

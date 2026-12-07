@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- デバッグビルド時のみ ADB から MusicActivity を直接起動可能にする -->
+        <activity
+            android:name=".MusicActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+    </application>
+</manifest>

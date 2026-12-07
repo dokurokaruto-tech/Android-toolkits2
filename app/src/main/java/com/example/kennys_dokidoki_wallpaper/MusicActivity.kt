@@ -6,9 +6,12 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -29,8 +32,10 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -47,6 +52,10 @@ class MusicActivity : AppCompatActivity() {
         const val PLAYLIST_GRID_COLUMNS = 2
         const val MINI_PROGRESS_MAX = 1000
         const val HOME_RECENT_LIMIT = 20
+        const val EXTRA_DEBUG_TAB = "debug_tab"
+        const val EXTRA_DEBUG_QUERY = "debug_query"
+        const val TAB_HOME = "home"
+        const val TAB_SEARCH = "search"
     }
 
     private sealed class DetailScreen {
@@ -119,7 +128,14 @@ class MusicActivity : AppCompatActivity() {
     private lateinit var detailTagAdapter: MusicTagListAdapter
     private lateinit var homeDriveAdapter: MusicSavedDriveAdapter
     private lateinit var homeTrackAdapter: MusicTrackAdapter
-    private lateinit var searchTrackAdapter: MusicTrackAdapter
+    private lateinit var unifiedSearchAdapter: MusicUnifiedSearchAdapter
+    private lateinit var layoutSearchActiveAddons: LinearLayout
+    private var onlineSearchJob: Job? = null
+    private val onlineResultsByAddon = LinkedHashMap<MusicSearchAddon, List<OnlineTrackResult>>()
+    private val onlineLoadingAddons = HashSet<MusicSearchAddon>()
+    private var lastOnlineQuery: String = ""
+    private var resolvingStreamId: String? = null
+    private val downloadingOnlineIds = HashSet<String>()
 
     private val localAudioPicker = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -163,6 +179,7 @@ class MusicActivity : AppCompatActivity() {
         setContentView(R.layout.activity_music)
         MusicLibraryStore.ensureLoaded(this)
         MusicWallpaperLayoutStore.ensureLoaded(this)
+        MusicSearchAddonStore.ensureLoaded(this)
         MusicTapSoundPlayer.preload(this)
 
         setupInsets()
@@ -173,6 +190,23 @@ class MusicActivity : AppCompatActivity() {
         observeFlows()
 
         bottomNav.selectedItemId = R.id.music_nav_library
+        applyDebugLaunchIntent()
+    }
+
+    /** ADB デバッグ起動時に指定タブ・検索クエリへ直行する */
+    private fun applyDebugLaunchIntent() {
+        val tab = intent?.getStringExtra(EXTRA_DEBUG_TAB)?.lowercase()
+        when (tab) {
+            TAB_HOME -> bottomNav.selectedItemId = R.id.music_nav_home
+            TAB_SEARCH -> bottomNav.selectedItemId = R.id.music_nav_search
+        }
+
+        val query = intent?.getStringExtra(EXTRA_DEBUG_QUERY)?.trim()
+        if (!query.isNullOrEmpty()) {
+            bottomNav.selectedItemId = R.id.music_nav_search
+            etSearch.setText(query)
+            etSearch.setSelection(query.length)
+        }
     }
 
     private fun setupInsets() {
@@ -205,6 +239,7 @@ class MusicActivity : AppCompatActivity() {
         etSearch = findViewById(R.id.et_music_search)
         btnSearchClear = findViewById(R.id.btn_music_search_clear)
         tvSearchEmpty = findViewById(R.id.tv_music_search_empty)
+        layoutSearchActiveAddons = findViewById(R.id.layout_search_active_addons)
 
         btnDetailAction = findViewById(R.id.btn_detail_action)
         btnDetailKebab = findViewById(R.id.btn_detail_kebab)
@@ -344,13 +379,15 @@ class MusicActivity : AppCompatActivity() {
             adapter = homeTrackAdapter
         }
 
-        searchTrackAdapter = MusicTrackAdapter(
-            onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx, queueLabel = "Search") },
-            onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
+        unifiedSearchAdapter = MusicUnifiedSearchAdapter(
+            onLocalTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx, queueLabel = "Search") },
+            onLocalMoreClick = { track, anchor -> showTrackMenu(track, anchor) },
+            onOnlineTrackClick = { item -> playOnlineStream(item) },
+            onOnlineDownloadClick = { item -> downloadOnlineTrack(item) }
         )
         findViewById<RecyclerView>(R.id.recycler_music_search).apply {
             layoutManager = LinearLayoutManager(this@MusicActivity)
-            adapter = searchTrackAdapter
+            adapter = unifiedSearchAdapter
         }
     }
 
@@ -384,6 +421,13 @@ class MusicActivity : AppCompatActivity() {
             MusicPlayerController.next(this)
         }
 
+        findViewById<View>(R.id.btn_music_search_addons).setOnClickListener {
+            MusicSearchAddonsSheet.show(this) {
+                renderActiveAddonChips()
+                scheduleOnlineSearch(etSearch.text?.toString().orEmpty(), immediate = true)
+            }
+        }
+
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -391,9 +435,27 @@ class MusicActivity : AppCompatActivity() {
                 val query = s?.toString().orEmpty()
                 btnSearchClear.visibility = if (query.isEmpty()) View.GONE else View.VISIBLE
                 renderSearch(MusicLibraryStore.snapshot.value)
+                scheduleOnlineSearch(query, immediate = false)
             }
         })
-        btnSearchClear.setOnClickListener { etSearch.text.clear() }
+        etSearch.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                val imm = getSystemService(InputMethodManager::class.java)
+                imm?.hideSoftInputFromWindow(etSearch.windowToken, 0)
+                scheduleOnlineSearch(etSearch.text?.toString().orEmpty(), immediate = true)
+                true
+            } else {
+                false
+            }
+        }
+        btnSearchClear.setOnClickListener {
+            etSearch.text.clear()
+            onlineSearchJob?.cancel()
+            onlineResultsByAddon.clear()
+            onlineLoadingAddons.clear()
+            lastOnlineQuery = ""
+            renderSearch(MusicLibraryStore.snapshot.value)
+        }
 
         etDetailTagSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -449,7 +511,13 @@ class MusicActivity : AppCompatActivity() {
                 val trackId = st.currentTrack?.id
                 detailTrackAdapter.updatePlaying(trackId)
                 homeTrackAdapter.updatePlaying(trackId)
-                searchTrackAdapter.updatePlaying(trackId)
+                unifiedSearchAdapter.updatePlaying(trackId)
+            }
+        }
+        lifecycleScope.launch {
+            MusicSearchAddonStore.enabledAddons.collect {
+                renderActiveAddonChips()
+                renderSearch(MusicLibraryStore.snapshot.value)
             }
         }
     }
@@ -473,8 +541,146 @@ class MusicActivity : AppCompatActivity() {
         tvHomeTracksEmpty.visibility = if (recent.isEmpty()) View.VISIBLE else View.GONE
     }
 
+    private fun renderActiveAddonChips() {
+        val enabled = MusicSearchAddonStore.enabledAddons.value
+        layoutSearchActiveAddons.removeAllViews()
+        if (enabled.isEmpty()) {
+            layoutSearchActiveAddons.visibility = View.GONE
+            return
+        }
+        val dp = resources.displayMetrics.density
+        layoutSearchActiveAddons.visibility = View.VISIBLE
+        for (addon in MusicSearchAddon.entries) {
+            if (addon !in enabled) continue
+            val chip = TextView(this).apply {
+                text = "● ${addon.badgeLabel}"
+                textSize = 11.5f
+                setTextColor(Color.WHITE)
+                setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12 * dp
+                    setColor((addon.accentColorInt and 0x00FFFFFF) or 0x33000000)
+                    setStroke((1 * dp).toInt(), (addon.accentColorInt and 0x00FFFFFF) or 0x88000000.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = (6 * dp).toInt()
+                }
+                setOnClickListener {
+                    MusicSearchAddonsSheet.show(this@MusicActivity) {
+                        renderActiveAddonChips()
+                        scheduleOnlineSearch(etSearch.text?.toString().orEmpty(), immediate = true)
+                    }
+                }
+            }
+            layoutSearchActiveAddons.addView(chip)
+        }
+    }
+
+    private fun scheduleOnlineSearch(rawQuery: String, immediate: Boolean) {
+        val q = rawQuery.trim()
+        val enabled = MusicSearchAddonStore.enabledAddons.value
+        onlineSearchJob?.cancel()
+        if (q.isEmpty() || enabled.isEmpty()) {
+            onlineResultsByAddon.clear()
+            onlineLoadingAddons.clear()
+            lastOnlineQuery = ""
+            renderSearch(MusicLibraryStore.snapshot.value)
+            return
+        }
+        if (!immediate && q == lastOnlineQuery && onlineResultsByAddon.isNotEmpty()) {
+            return
+        }
+        onlineSearchJob = lifecycleScope.launch {
+            if (!immediate) {
+                delay(450L)
+            }
+            lastOnlineQuery = q
+            onlineResultsByAddon.clear()
+            onlineLoadingAddons.clear()
+            val targetAddons = MusicSearchAddon.entries.filter { it in enabled }
+            onlineLoadingAddons.addAll(targetAddons)
+            renderSearch(MusicLibraryStore.snapshot.value)
+
+            coroutineScope {
+                for (addon in targetAddons) {
+                    launch {
+                        val results = runCatching {
+                            MusicOnlineSearchService.search(this@MusicActivity, addon, q)
+                        }.getOrDefault(emptyList())
+                        if (lastOnlineQuery == q) {
+                            onlineLoadingAddons.remove(addon)
+                            onlineResultsByAddon[addon] = results
+                            renderSearch(MusicLibraryStore.snapshot.value)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun playOnlineStream(item: OnlineTrackResult) {
+        if (resolvingStreamId != null) {
+            return
+        }
+        resolvingStreamId = item.id
+        renderSearch(MusicLibraryStore.snapshot.value)
+        lifecycleScope.launch {
+            try {
+                val track = MusicOnlineSearchService.prepareEphemeralStreamTrack(this@MusicActivity, item)
+                resolvingStreamId = null
+                renderSearch(MusicLibraryStore.snapshot.value)
+                MusicPlayerController.playQueue(
+                    context = this@MusicActivity,
+                    tracks = listOf(track),
+                    startIndex = 0,
+                    queueLabel = item.addon.badgeLabel
+                )
+            } catch (e: Exception) {
+                resolvingStreamId = null
+                renderSearch(MusicLibraryStore.snapshot.value)
+                Toast.makeText(
+                    this@MusicActivity,
+                    "ストリーム再生に失敗しました: ${e.message ?: "不明なエラー"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun downloadOnlineTrack(item: OnlineTrackResult) {
+        if (item.id in downloadingOnlineIds) {
+            return
+        }
+        downloadingOnlineIds.add(item.id)
+        renderSearch(MusicLibraryStore.snapshot.value)
+        lifecycleScope.launch {
+            try {
+                val saved = MusicOnlineSearchService.downloadToLibrary(this@MusicActivity, item)
+                downloadingOnlineIds.remove(item.id)
+                renderSearch(MusicLibraryStore.snapshot.value)
+                Toast.makeText(
+                    this@MusicActivity,
+                    "端末へ保存しました: ${saved.title}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } catch (e: Exception) {
+                downloadingOnlineIds.remove(item.id)
+                renderSearch(MusicLibraryStore.snapshot.value)
+                Toast.makeText(
+                    this@MusicActivity,
+                    "ダウンロード失敗: ${e.message ?: "不明なエラー"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     private fun renderSearch(snap: MusicLibrarySnapshot) {
-        val query = etSearch.text?.toString().orEmpty().trim().lowercase()
+        val rawQuery = etSearch.text?.toString().orEmpty().trim()
+        val query = rawQuery.lowercase()
         val matched = if (query.isEmpty()) {
             snap.tracks
         } else {
@@ -485,8 +691,56 @@ class MusicActivity : AppCompatActivity() {
                     track.effectiveTags().any { it.lowercase().contains(query) }
             }
         }
-        searchTrackAdapter.submit(matched, MusicPlayerController.state.value.currentTrack?.id)
-        tvSearchEmpty.visibility = if (matched.isEmpty() && query.isNotEmpty()) View.VISIBLE else View.GONE
+
+        val enabledAddons = MusicSearchAddonStore.enabledAddons.value
+        val rows = ArrayList<SearchListRow>(matched.size + 24)
+
+        // 1. 端末内ライブラリを必ず最上部に表示
+        if (matched.isNotEmpty()) {
+            if (query.isNotEmpty() || enabledAddons.isNotEmpty()) {
+                rows.add(SearchListRow.SectionHeader("ライブラリ", "${matched.size} 曲"))
+            }
+            matched.forEachIndexed { index, track ->
+                rows.add(SearchListRow.LocalTrackRow(track, index))
+            }
+        }
+
+        // 2. ネット検索結果（有効化済みアドオン）は必ず端末内結果の下に表示
+        if (query.isNotEmpty() && enabledAddons.isNotEmpty()) {
+            for (addon in MusicSearchAddon.entries) {
+                if (addon !in enabledAddons) continue
+                val isLoading = addon in onlineLoadingAddons
+                val list = onlineResultsByAddon[addon].orEmpty()
+                rows.add(
+                    SearchListRow.SectionHeader(
+                        title = addon.displayName,
+                        subtitle = if (isLoading) "検索中..." else if (list.isNotEmpty()) "${list.size} 件" else "",
+                        badgeColor = addon.accentColorInt,
+                        loading = isLoading
+                    )
+                )
+                if (!isLoading) {
+                    if (list.isEmpty()) {
+                        rows.add(SearchListRow.StatusRow("${addon.displayName} で見つかりませんでした"))
+                    } else {
+                        for (item in list) {
+                            rows.add(SearchListRow.OnlineTrackRow(item))
+                        }
+                    }
+                }
+            }
+        }
+
+        val downloadedIds = snap.tracks.mapTo(HashSet()) { it.id }
+        unifiedSearchAdapter.submit(
+            newRows = rows,
+            currentLocalTracks = matched,
+            currentTrackId = MusicPlayerController.state.value.currentTrack?.id,
+            resolvingStreamId = resolvingStreamId,
+            activeDownloadingIds = downloadingOnlineIds.toSet(),
+            libraryDownloadedIds = downloadedIds
+        )
+        tvSearchEmpty.visibility = if (rows.isEmpty() && query.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun renderDetail(snap: MusicLibrarySnapshot) {

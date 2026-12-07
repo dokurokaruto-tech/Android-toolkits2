@@ -37,6 +37,8 @@ object OggVorbisTagWriter {
     private const val VORBIS_COMMENT_PACKET_TYPE = 0x03
     private const val VORBIS_SETUP_PACKET_TYPE = 0x05
     private const val VORBIS_SIGNATURE = "vorbis"
+    private const val OPUS_HEAD_MAGIC = "OpusHead"
+    private const val OPUS_TAGS_MAGIC = "OpusTags"
     private const val FLAC_FRONT_COVER_TYPE = 3
     private const val FLAC_COLOR_DEPTH = 24
     private const val MIME_JPEG = "image/jpeg"
@@ -71,11 +73,13 @@ object OggVorbisTagWriter {
             if (pages.size < 2) {
                 return OggCustomMeta()
             }
-            val (headerPackets, _) = extractHeaderPackets(pages)
+            val isOpus = isOpusHeadPage(pages[0])
+            val expectedHeaderCount = if (isOpus) 1 else 2
+            val (headerPackets, _) = extractHeaderPackets(pages, expectedHeaderCount)
             if (headerPackets.isEmpty()) {
                 return OggCustomMeta()
             }
-            val (_, comments) = parseVorbisComment(headerPackets[0])
+            val (_, comments) = parseCommentPacket(headerPackets[0], isOpus)
             var loopEnabled = false
             var loopStart = 0L
             var loopEnd = 0L
@@ -129,15 +133,17 @@ object OggVorbisTagWriter {
         }
 
         val idPage = pages[0]
-        val (headerPackets, audioPageStartIndex) = extractHeaderPackets(pages)
-        if (headerPackets.size < 2) {
-            throw IOException("Vorbis ヘッダーが見つかりません。")
+        val isOpus = isOpusHeadPage(idPage)
+        val expectedHeaderCount = if (isOpus) 1 else 2
+        val (headerPackets, audioPageStartIndex) = extractHeaderPackets(pages, expectedHeaderCount)
+        if (headerPackets.size < expectedHeaderCount) {
+            throw IOException(if (isOpus) "OpusTags ヘッダーが見つかりません。" else "Vorbis ヘッダーが見つかりません。")
         }
 
         val commentPacket = headerPackets[0]
-        val setupPacket = headerPackets[1]
         val newCommentPacket = rebuildCommentPacket(
             oldPacket = commentPacket,
+            isOpus = isOpus,
             title = title,
             artist = artist,
             album = album,
@@ -146,10 +152,15 @@ object OggVorbisTagWriter {
             customMeta = customMeta
         )
 
+        val rebuiltHeaders = if (isOpus) {
+            listOf(newCommentPacket)
+        } else {
+            listOf(newCommentPacket, headerPackets[1])
+        }
         val newHeaderPages = buildHeaderPages(
             serialNumber = idPage.serialNumber,
             startSequence = 1,
-            packets = listOf(newCommentPacket, setupPacket)
+            packets = rebuiltHeaders
         )
 
         val seqOffset = (1 + newHeaderPages.size) - audioPageStartIndex
@@ -216,13 +227,18 @@ object OggVorbisTagWriter {
         return pages
     }
 
-    // Page 1 以降から Comment (0x03) と Setup (0x05) パケットを組み立て、最初の音声ページ位置を返す。
-    private fun extractHeaderPackets(pages: List<OggPage>): Pair<List<ByteArray>, Int> {
+    private fun isOpusHeadPage(idPage: OggPage): Boolean {
+        return idPage.payload.size >= 8 &&
+            String(idPage.payload, 0, 8, Charsets.US_ASCII) == OPUS_HEAD_MAGIC
+    }
+
+    // Page 1 以降から Vorbis (Comment+Setup) または Opus (OpusTags) パケットを組み立て、最初の音声ページ位置を返す。
+    private fun extractHeaderPackets(pages: List<OggPage>, targetPacketCount: Int = 2): Pair<List<ByteArray>, Int> {
         val packets = mutableListOf<ByteArray>()
         var current = ByteArrayOutputStream()
         var pageIndex = 1
 
-        while (pageIndex < pages.size && packets.size < 2) {
+        while (pageIndex < pages.size && packets.size < targetPacketCount) {
             val page = pages[pageIndex]
             var pos = 0
             for (segByte in page.segments) {
@@ -241,6 +257,7 @@ object OggVorbisTagWriter {
 
     private fun rebuildCommentPacket(
         oldPacket: ByteArray,
+        isOpus: Boolean,
         title: String,
         artist: String,
         album: String,
@@ -248,7 +265,7 @@ object OggVorbisTagWriter {
         coverJpeg: ByteArray?,
         customMeta: OggCustomMeta?
     ): ByteArray {
-        val (vendor, existingComments) = parseVorbisComment(oldPacket)
+        val (vendor, existingComments) = parseCommentPacket(oldPacket, isOpus)
         val filtered = mutableListOf<Pair<String, String>>()
 
         for ((key, value) in existingComments) {
@@ -290,20 +307,29 @@ object OggVorbisTagWriter {
             filtered.add(KEY_TAGS to customMeta.tags.joinToString(","))
         }
 
-        return serializeVorbisComment(vendor, filtered)
+        return serializeCommentPacket(vendor, filtered, isOpus)
     }
 
-    private fun parseVorbisComment(packet: ByteArray): Pair<String, List<Pair<String, String>>> {
-        if (packet.size < 15 || packet[0].toInt() != VORBIS_COMMENT_PACKET_TYPE) {
-            throw IOException("Vorbis Comment パケットではありません。")
-        }
-        val sig = String(packet, 1, 6, Charsets.US_ASCII)
-        if (sig != VORBIS_SIGNATURE) {
-            throw IOException("Vorbis シグネチャが一致しません。")
+    private fun parseCommentPacket(packet: ByteArray, isOpus: Boolean): Pair<String, List<Pair<String, String>>> {
+        val headerSize: Int
+        if (isOpus) {
+            if (packet.size < 16 || String(packet, 0, 8, Charsets.US_ASCII) != OPUS_TAGS_MAGIC) {
+                throw IOException("OpusTags パケットではありません。")
+            }
+            headerSize = 8
+        } else {
+            if (packet.size < 15 || packet[0].toInt() != VORBIS_COMMENT_PACKET_TYPE) {
+                throw IOException("Vorbis Comment パケットではありません。")
+            }
+            val sig = String(packet, 1, 6, Charsets.US_ASCII)
+            if (sig != VORBIS_SIGNATURE) {
+                throw IOException("Vorbis シグネチャが一致しません。")
+            }
+            headerSize = 7
         }
 
         val buf = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
-        var pos = 7
+        var pos = headerSize
         val vendorLen = buf.getInt(pos)
         pos += 4
         val vendor = String(packet, pos, vendorLen, Charsets.UTF_8)
@@ -331,10 +357,18 @@ object OggVorbisTagWriter {
         return vendor to comments
     }
 
-    private fun serializeVorbisComment(vendor: String, comments: List<Pair<String, String>>): ByteArray {
+    private fun serializeCommentPacket(
+        vendor: String,
+        comments: List<Pair<String, String>>,
+        isOpus: Boolean
+    ): ByteArray {
         val out = ByteArrayOutputStream()
-        out.write(VORBIS_COMMENT_PACKET_TYPE)
-        out.write(VORBIS_SIGNATURE.toByteArray(Charsets.US_ASCII))
+        if (isOpus) {
+            out.write(OPUS_TAGS_MAGIC.toByteArray(Charsets.US_ASCII))
+        } else {
+            out.write(VORBIS_COMMENT_PACKET_TYPE)
+            out.write(VORBIS_SIGNATURE.toByteArray(Charsets.US_ASCII))
+        }
 
         val vendorBytes = vendor.toByteArray(Charsets.UTF_8)
         writeIntLE(out, vendorBytes.size)
@@ -346,8 +380,10 @@ object OggVorbisTagWriter {
             writeIntLE(out, entryBytes.size)
             out.write(entryBytes)
         }
-        // Framing bit (required by Vorbis spec)
-        out.write(0x01)
+        if (!isOpus) {
+            // Framing bit (required by Vorbis spec; omitted in OpusTags)
+            out.write(0x01)
+        }
         return out.toByteArray()
     }
 

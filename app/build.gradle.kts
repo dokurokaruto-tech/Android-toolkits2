@@ -49,11 +49,11 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions {
-        jvmTarget = "11"
+        jvmTarget = "17"
     }
 }
 
@@ -74,6 +74,7 @@ dependencies {
     implementation(libs.image.cropper)
     implementation(libs.llamatik)
     implementation("com.google.mediapipe:tasks-genai:0.10.14")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
 
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")
