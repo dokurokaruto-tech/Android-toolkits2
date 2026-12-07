@@ -1,11 +1,17 @@
 package com.example.kennys_dokidoki_wallpaper
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,8 +64,25 @@ object MusicPlayerController {
     private var currentVolume: Float = 1f
     private var appContext: Context? = null
     private var focusRequest: AudioFocusRequest? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var hasAudioFocus: Boolean = false
+    private var resumeOnFocusGain: Boolean = false
+    private var noisyReceiverRegistered: Boolean = false
+    private val noisyLock = Any()
     private val restoreLock = Any()
     private var hasRestored: Boolean = false
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                resumeOnFocusGain = false
+                val playing = _state.value.isPlaying || runCatching { player?.isPlaying == true }.getOrDefault(false)
+                if (playing) {
+                    pauseInternal(immediate = true, abandonFocus = true)
+                }
+            }
+        }
+    }
 
     /** 端末再起動・プロセス再生成後に、直前の再生曲・再生リストを停止状態で復元する */
     fun ensureRestored(context: Context, libraryTracks: List<MusicTrack>) {
@@ -81,11 +104,37 @@ object MusicPlayerController {
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pauseInternal()
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                resumeOnFocusGain = false
+                pauseInternal(immediate = true, abandonFocus = true)
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasAudioFocus = false
+                val wasPlaying = _state.value.isPlaying || runCatching { player?.isPlaying == true }.getOrDefault(false)
+                if (wasPlaying) {
+                    resumeOnFocusGain = true
+                }
+                // 一時中断（OK Google・通話等）ではフォーカスを放棄せず保持し、終了時の AUDIOFOCUS_GAIN で自動再開する
+                pauseInternal(immediate = true, abandonFocus = false)
+            }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                currentVolume = 1f
-                runCatching { player?.setVolume(1f, 1f) }
+                hasAudioFocus = true
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    val mp = player
+                    if (mp != null) {
+                        resumeInternal(mp, requestFocus = false)
+                    } else {
+                        val idx = _state.value.queueIndex
+                        if (idx in _state.value.queue.indices) {
+                            startTrackAt(idx, HistoryMode.SKIP)
+                        }
+                    }
+                } else {
+                    currentVolume = 1f
+                    runCatching { player?.setVolume(1f, 1f) }
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 currentVolume = 0.25f
@@ -190,8 +239,10 @@ object MusicPlayerController {
             return
         }
         if (_state.value.isPlaying) {
-            pauseInternal()
+            resumeOnFocusGain = false
+            pauseInternal(immediate = false, abandonFocus = true)
         } else {
+            resumeOnFocusGain = false
             resumeInternal(current)
         }
     }
@@ -369,7 +420,9 @@ object MusicPlayerController {
     }
 
     fun stop() {
+        resumeOnFocusGain = false
         stopTicker()
+        unregisterBecomingNoisyReceiver()
         releasePlayer()
         abandonAudioFocus()
         playHistory.clear()
@@ -446,6 +499,7 @@ object MusicPlayerController {
             mp.start()
 
             player = mp
+            registerBecomingNoisyReceiver()
             val duration = mp.duration.toLong().coerceAtLeast(track.durationMs)
             _state.value = _state.value.copy(
                 currentTrack = track,
@@ -504,20 +558,38 @@ object MusicPlayerController {
     }
 
     /**
-     * グリッチ防止のマイクロフェード停止:
+     * グリッチ防止のマイクロフェード停止（手動一時停止時）および即時停止（イヤホン切断・他メディア割込時）:
      *   1. UIとビジュアライザー減衰を即時反映（AudioEffectはまだ切らない）
-     *   2. 36ms で音量 0 へ滑らかに落とし、無音バッファをフラッシュ後に pause()
+     *   2. immediate=true ならスピーカー音漏れ防止のため即座に pause()、false なら 36ms フェード後に pause()
      *   3. 音声停止完了後に Visualizer ハードウェアを無効化（AudioFlinger の音量跳ね返りを防止）
      */
-    private fun pauseInternal() {
+    private fun pauseInternal(immediate: Boolean = false, abandonFocus: Boolean = false) {
         stopTicker()
         fadeJob?.cancel()
         fadeJob = null
+        unregisterBecomingNoisyReceiver()
         MusicAudioVisualizer.beginVisualDecay()
         _state.value = _state.value.copy(isPlaying = false)
 
         val mp = player ?: run {
             MusicAudioVisualizer.disableHardware()
+            if (abandonFocus) {
+                abandonAudioFocus()
+            }
+            return
+        }
+        if (immediate) {
+            currentVolume = 0f
+            runCatching {
+                mp.setVolume(0f, 0f)
+                if (mp.isPlaying) {
+                    mp.pause()
+                }
+            }
+            MusicAudioVisualizer.disableHardware()
+            if (abandonFocus) {
+                abandonAudioFocus()
+            }
             return
         }
         val startVol = currentVolume.coerceIn(0f, 1f)
@@ -540,11 +612,14 @@ object MusicPlayerController {
                 }
             }
             MusicAudioVisualizer.disableHardware()
+            if (abandonFocus) {
+                abandonAudioFocus()
+            }
         }
     }
 
-    private fun resumeInternal(mp: MediaPlayer) {
-        if (!requestAudioFocus()) {
+    private fun resumeInternal(mp: MediaPlayer, requestFocus: Boolean = true) {
+        if (requestFocus && !requestAudioFocus()) {
             return
         }
         fadeJob?.cancel()
@@ -557,6 +632,7 @@ object MusicPlayerController {
                 mp.start()
             }
         }
+        registerBecomingNoisyReceiver()
         _state.value = _state.value.copy(isPlaying = true)
         startTicker()
         appContext?.let { ctx ->
@@ -634,6 +710,7 @@ object MusicPlayerController {
     private fun releasePlayer() {
         fadeJob?.cancel()
         fadeJob = null
+        unregisterBecomingNoisyReceiver()
         val mp = player
         player = null
         if (mp != null) {
@@ -649,9 +726,46 @@ object MusicPlayerController {
         MusicAudioVisualizer.release()
     }
 
+    private fun registerBecomingNoisyReceiver() {
+        val ctx = appContext ?: return
+        synchronized(noisyLock) {
+            if (noisyReceiverRegistered) {
+                return
+            }
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            runCatching {
+                ContextCompat.registerReceiver(
+                    ctx,
+                    becomingNoisyReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                noisyReceiverRegistered = true
+            }
+        }
+    }
+
+    private fun unregisterBecomingNoisyReceiver() {
+        val ctx = appContext ?: return
+        synchronized(noisyLock) {
+            if (!noisyReceiverRegistered) {
+                return
+            }
+            noisyReceiverRegistered = false
+            runCatching { ctx.unregisterReceiver(becomingNoisyReceiver) }
+        }
+    }
+
     private fun requestAudioFocus(): Boolean {
         val ctx = appContext ?: return true
         val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
+        if (hasAudioFocus && focusRequest != null) {
+            return true
+        }
+        focusRequest?.let { oldReq ->
+            runCatching { audioManager.abandonAudioFocusRequest(oldReq) }
+            focusRequest = null
+        }
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -659,10 +773,27 @@ object MusicPlayerController {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            .setOnAudioFocusChangeListener(focusListener)
+            .setAcceptsDelayedFocusGain(true)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(focusListener, mainHandler)
             .build()
         focusRequest = req
-        return audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return when (audioManager.requestAudioFocus(req)) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                hasAudioFocus = true
+                resumeOnFocusGain = false
+                true
+            }
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                hasAudioFocus = false
+                resumeOnFocusGain = true
+                false
+            }
+            else -> {
+                hasAudioFocus = false
+                false
+            }
+        }
     }
 
     private fun persistCurrentState() {
@@ -679,7 +810,8 @@ object MusicPlayerController {
         val ctx = appContext ?: return
         val req = focusRequest ?: return
         focusRequest = null
+        hasAudioFocus = false
         val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        audioManager.abandonAudioFocusRequest(req)
+        runCatching { audioManager.abandonAudioFocusRequest(req) }
     }
 }
