@@ -128,4 +128,24 @@ class CloudSyncAndStorageTest {
             }
         }
     }
+
+    @Test
+    fun persistedSyncConfigRoundTripsAndLayoutCycles() {
+        val original = PersistedSyncConfig(
+            gasUrl = "https://script.google.com/macros/s/demo/exec",
+            gasToken = "secret-token-123",
+            musicFolderId = "1AbCdEfGhIjKlMnOpQrStUv",
+            musicFolderName = "LunarTune music data",
+            storageMode = StorageLocationMode.SD_CARD,
+            autoBackupEnabled = true
+        )
+        val json = PersistentSyncConfigStore.serialize(original)
+        val parsed = PersistentSyncConfigStore.parse(json)
+        assertNotNull(parsed)
+        assertEquals(original, parsed)
+
+        assertEquals(SyncViewLayout.GRID_2, SyncViewLayout.LIST.next())
+        assertEquals(SyncViewLayout.GRID_3, SyncViewLayout.GRID_2.next())
+        assertEquals(SyncViewLayout.LIST, SyncViewLayout.GRID_3.next())
+    }
 }

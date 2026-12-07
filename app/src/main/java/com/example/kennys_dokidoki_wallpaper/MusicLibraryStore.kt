@@ -100,19 +100,40 @@ object MusicLibraryStore {
         return File(dir, "$key.jpg")
     }
 
-    fun saveDriveSyncConfig(context: Context, webAppUrl: String, token: String) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_DRIVE_SYNC, Context.MODE_PRIVATE)
+    fun saveDriveSyncConfig(
+        context: Context,
+        webAppUrl: String,
+        token: String,
+        persistToExternal: Boolean = true
+    ) {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS_DRIVE_SYNC, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(KEY_GAS_URL, webAppUrl.trim())
             .putString(KEY_GAS_TOKEN, token.trim())
             .apply()
+        if (persistToExternal) {
+            PersistentSyncConfigStore.saveCurrentConfig(app)
+        }
     }
 
-    fun loadDriveSyncConfig(context: Context): Pair<String, String> {
+    internal fun loadDriveSyncConfigRaw(context: Context): Pair<String, String> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_DRIVE_SYNC, Context.MODE_PRIVATE)
         val url = prefs.getString(KEY_GAS_URL, "").orEmpty()
         val token = prefs.getString(KEY_GAS_TOKEN, "").orEmpty()
         return url to token
+    }
+
+    fun loadDriveSyncConfig(context: Context): Pair<String, String> {
+        val app = context.applicationContext
+        val current = loadDriveSyncConfigRaw(app)
+        if (current.first.isNotBlank() && current.second.isNotBlank()) {
+            return current
+        }
+        if (PersistentSyncConfigStore.restoreIfNeeded(app)) {
+            return loadDriveSyncConfigRaw(app)
+        }
+        return current
     }
 
     fun findTrackByDriveId(driveFileId: String): MusicTrack? =
@@ -130,6 +151,7 @@ object MusicLibraryStore {
             val rest = current.driveFolders.filterNot { it.folderId == folderId }
             current.copy(driveFolders = listOf(updated) + rest)
         }
+        PersistentSyncConfigStore.saveCurrentConfig(context)
     }
 
     fun removeDriveFolder(context: Context, folderId: String) {

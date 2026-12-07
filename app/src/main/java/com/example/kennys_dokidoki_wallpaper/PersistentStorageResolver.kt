@@ -77,8 +77,10 @@ internal object PersistentStorageResolver {
     }
 
     fun setMode(context: Context, mode: StorageLocationMode) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_MODE, mode.wireName).apply()
+        PersistentSyncConfigStore.saveCurrentConfig(app)
     }
 
     fun hasAllFilesAccess(): Boolean {

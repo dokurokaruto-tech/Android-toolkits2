@@ -41,6 +41,7 @@ internal data class VisualSyncItem(
     val localUri: String? = null,
     val cloudFileName: String? = null,
     val driveFileId: String? = null,
+    val thumbnailUrl: String? = null,
     var action: VisualSyncAction
 ) {
     fun availableActions(): List<VisualSyncAction> = when (kind) {
@@ -76,6 +77,7 @@ internal data class VisualDiffScanResult(
     val cloudTagCount: Int,
     val localChatCount: Int,
     val cloudChatCount: Int,
+    val accessToken: String? = null,
     val errorMessage: String? = null
 ) {
     val hasAnyDiff: Boolean
@@ -154,9 +156,9 @@ internal object VisualCloudDiffSync {
         }.getOrNull()
 
         onProgress("クラウドのイラスト・チャット・タグ一覧を検査中...")
-        val (remoteImages, remoteThumbs, cloudSnapshotJson) = coroutineScope {
+        val (remoteImagesWithThumbs, remoteThumbs, cloudSnapshotJson) = coroutineScope {
             val imgDef = async(Dispatchers.IO) {
-                listCategoryMedia(url, token, directSession, VaultMediaCategory.IMAGES)
+                listCategoryMediaWithThumbs(url, token, directSession, VaultMediaCategory.IMAGES)
             }
             val thumbDef = async(Dispatchers.IO) {
                 listCategoryMedia(url, token, directSession, VaultMediaCategory.THUMBNAILS)
@@ -166,6 +168,7 @@ internal object VisualCloudDiffSync {
             }
             Triple(imgDef.await(), thumbDef.await(), snapDef.await())
         }
+        val remoteImages = remoteImagesWithThumbs.mapValues { it.value.first }
 
         val cloudRoot = cloudSnapshotJson?.let { runCatching { JSONObject(it) }.getOrNull() }
         val cloudCounts = parseCloudMetadataCounts(cloudRoot)
@@ -247,7 +250,8 @@ internal object VisualCloudDiffSync {
         }
 
         // 3. クラウドのみイラスト（クラウドの images/media にあり、端末に実体がないもの）
-        for ((cloudName, driveId) in remoteImages.entries.sortedBy { it.key }) {
+        for ((cloudName, pair) in remoteImagesWithThumbs.entries.sortedBy { it.key }) {
+            val (driveId, thumbUrl) = pair
             if (cloudName in localCloudNames || cloudName in existingLocalFileNames) {
                 continue
             }
@@ -259,6 +263,7 @@ internal object VisualCloudDiffSync {
                     subtitle = "クラウドのみ（端末へダウンロード可能）",
                     cloudFileName = cloudName,
                     driveFileId = driveId,
+                    thumbnailUrl = thumbUrl,
                     action = VisualSyncAction.DRIVE_TO_PHONE
                 )
             )
@@ -293,7 +298,8 @@ internal object VisualCloudDiffSync {
             localTagCount = localTagCount,
             cloudTagCount = cloudCounts.tagCount,
             localChatCount = localChatCount,
-            cloudChatCount = cloudCounts.chatCount
+            cloudChatCount = cloudCounts.chatCount,
+            accessToken = directSession?.accessToken
         )
     }
 
@@ -445,6 +451,26 @@ internal object VisualCloudDiffSync {
             return 0
         }
         return dir.listFiles()?.count { it.isFile && it.name.endsWith(".json") } ?: 0
+    }
+
+    private suspend fun listCategoryMediaWithThumbs(
+        url: String,
+        token: String,
+        direct: DriveDirectSession?,
+        category: VaultMediaCategory
+    ): Map<String, Pair<String, String?>> {
+        val folderId = direct?.folderIds?.get(category)
+        if (direct != null && !folderId.isNullOrBlank()) {
+            val directList = runCatching {
+                GoogleDriveClient.listFolderMediaWithThumbsDirect(direct.accessToken, folderId)
+            }.getOrNull()
+            if (directList != null) {
+                return directList
+            }
+        }
+        return runCatching {
+            GoogleDriveClient.listVaultMedia(url, token, category).mapValues { it.value to null }
+        }.getOrDefault(emptyMap())
     }
 
     private suspend fun listCategoryMedia(

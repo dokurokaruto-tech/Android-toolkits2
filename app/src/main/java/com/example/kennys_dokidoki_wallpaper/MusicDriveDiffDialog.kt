@@ -20,7 +20,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
@@ -102,6 +102,24 @@ internal object MusicDriveDiffDialog {
         navBar.addView(View(context).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
+        var currentLayout = SyncViewLayout.LIST
+        val btnLayout = TextView(context).apply {
+            text = currentLayout.label
+            textSize = 13.5f
+            setTextColor(accent)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * dp
+                setColor(0x1FFA2D48)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+        }
         val btnRescan = TextView(context).apply {
             text = "再確認"
             textSize = 14.5f
@@ -113,6 +131,7 @@ internal object MusicDriveDiffDialog {
                 setColor(0x1FFA2D48)
             }
         }
+        navBar.addView(btnLayout)
         navBar.addView(btnRescan)
         root.addView(navBar)
 
@@ -235,14 +254,15 @@ internal object MusicDriveDiffDialog {
         emptyBox.addView(tvEmptyDesc)
         centerBox.addView(emptyBox)
 
+        val gridLm = GridLayoutManager(context, currentLayout.spanCount)
         val recycler = RecyclerView(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            layoutManager = LinearLayoutManager(context)
+            layoutManager = gridLm
             visibility = View.GONE
-            setPadding((16 * dp).toInt(), (4 * dp).toInt(), (16 * dp).toInt(), (20 * dp).toInt())
+            setPadding((12 * dp).toInt(), (4 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt())
             clipToPadding = false
         }
         centerBox.addView(recycler)
@@ -296,7 +316,19 @@ internal object MusicDriveDiffDialog {
             remoteThumbPaths = remoteThumbPaths,
             onRowChanged = { refreshExecuteButton() }
         )
+        gridLm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int): Int {
+                return if (adapter.isFullWidthRow(position)) gridLm.spanCount else 1
+            }
+        }
         recycler.adapter = adapter
+        btnLayout.setOnClickListener {
+            currentLayout = currentLayout.next()
+            btnLayout.text = currentLayout.label
+            gridLm.spanCount = currentLayout.spanCount
+            adapter.layoutMode = currentLayout
+            adapter.notifyDataSetChanged()
+        }
 
         fun makeStatChip(label: String, color: Int): TextView = TextView(context).apply {
             text = label
@@ -603,9 +635,14 @@ internal object MusicDriveDiffDialog {
         companion object {
             private const val TYPE_TAG_DB = 0
             private const val TYPE_AUDIO = 1
+            private const val TYPE_AUDIO_GRID = 2
+            private const val COLOR_GRID_SCRIM = 0xB3000000.toInt()
         }
 
+        var layoutMode: SyncViewLayout = SyncViewLayout.LIST
         private var items: List<SyncRow> = emptyList()
+
+        fun isFullWidthRow(position: Int): Boolean = items.getOrNull(position) is SyncRow.TagDb
 
         fun submit(list: List<SyncRow>) {
             items = list
@@ -614,7 +651,7 @@ internal object MusicDriveDiffDialog {
 
         override fun getItemViewType(position: Int): Int = when (items[position]) {
             is SyncRow.TagDb -> TYPE_TAG_DB
-            is SyncRow.Audio -> TYPE_AUDIO
+            is SyncRow.Audio -> if (layoutMode == SyncViewLayout.LIST) TYPE_AUDIO else TYPE_AUDIO_GRID
         }
 
         override fun getItemCount(): Int = items.size
@@ -622,10 +659,84 @@ internal object MusicDriveDiffDialog {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val ctx = parent.context
             val dp = ctx.resources.displayMetrics.density
-            if (viewType == TYPE_TAG_DB) {
-                return createTagCardHolder(ctx, dp)
+            return when (viewType) {
+                TYPE_TAG_DB -> createTagCardHolder(ctx, dp)
+                TYPE_AUDIO_GRID -> createAudioGridHolder(ctx, parent, dp)
+                else -> createAudioCardHolder(ctx, dp)
             }
-            return createAudioCardHolder(ctx, dp)
+        }
+
+        private fun computeGridCellSize(parent: ViewGroup, dp: Float): Int {
+            val width = parent.measuredWidth.takeIf { it > 0 }
+                ?: parent.resources.displayMetrics.widthPixels
+            val pad = (24 * dp).toInt()
+            return ((width - pad) / layoutMode.spanCount.coerceAtLeast(1)).coerceAtLeast((108 * dp).toInt())
+        }
+
+        private fun createAudioGridHolder(ctx: Context, parent: ViewGroup, dp: Float): AudioGridHolder {
+            val cellSize = computeGridCellSize(parent, dp)
+            val card = FrameLayout(ctx).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 14f * dp
+                    setColor(COLOR_SURFACE)
+                }
+                clipToOutline = true
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    cellSize
+                ).apply {
+                    val m = (4 * dp).toInt()
+                    setMargins(m, m, m, m)
+                }
+            }
+            val tvPlaceholder = TextView(ctx).apply {
+                text = "♪"
+                textSize = 30f
+                setTextColor(COLOR_SECONDARY)
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            val ivThumb = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            val tvPill = TextView(ctx).apply {
+                textSize = 10.5f
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+                setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END
+                ).apply {
+                    val m = (6 * dp).toInt()
+                    setMargins(m, m, m, m)
+                }
+            }
+            val tvTitle = TextView(ctx).apply {
+                textSize = 11.5f
+                setTextColor(Color.WHITE)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setBackgroundColor(COLOR_GRID_SCRIM)
+                setPadding((8 * dp).toInt(), (5 * dp).toInt(), (8 * dp).toInt(), (5 * dp).toInt())
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+                )
+            }
+            card.addView(tvPlaceholder)
+            card.addView(ivThumb)
+            card.addView(tvPill)
+            card.addView(tvTitle)
+            return AudioGridHolder(card, ivThumb, tvPlaceholder, tvTitle, tvPill)
         }
 
         private fun createTagCardHolder(ctx: Context, dp: Float): TagHolder {
@@ -916,6 +1027,10 @@ internal object MusicDriveDiffDialog {
                     }
                 }
                 is SyncRow.Audio -> {
+                    if (holder is AudioGridHolder) {
+                        bindAudioGridHolder(holder, row.item, dp)
+                        return
+                    }
                     val h = holder as AudioHolder
                     val item = row.item
                     when (item.kind) {
@@ -1025,6 +1140,58 @@ internal object MusicDriveDiffDialog {
             }
         }
 
+        private fun bindAudioGridHolder(h: AudioGridHolder, item: UnifiedSyncItem, dp: Float) {
+            val lp = h.card.layoutParams
+            val targetSize = computeGridCellSize(h.card.parent as? ViewGroup ?: h.card, dp)
+            if (lp.height != targetSize) {
+                lp.height = targetSize
+                h.card.layoutParams = lp
+            }
+            when (item.kind) {
+                SyncItemKind.DRIVE_ONLY -> {
+                    val remote = item.remoteMeta!!
+                    h.tvTitle.text = remote.name.substringBeforeLast('.')
+                    MusicArtworkBinder.bind(h.ivThumb, h.tvPlaceholder, remoteThumbPaths[remote.id], null)
+                }
+                SyncItemKind.MODIFIED -> {
+                    val cand = item.diffCandidate!!
+                    h.tvTitle.text = cand.track.title
+                    MusicArtworkBinder.bind(
+                        h.ivThumb,
+                        h.tvPlaceholder,
+                        cand.stagedThumbFile?.absolutePath ?: cand.track.thumbPath,
+                        cand.stagedArtFile?.absolutePath ?: cand.track.artPath
+                    )
+                }
+                SyncItemKind.PHONE_ONLY -> {
+                    val track = item.phoneTrack!!
+                    h.tvTitle.text = track.title
+                    MusicArtworkBinder.bind(h.ivThumb, h.tvPlaceholder, track.thumbPath, track.artPath)
+                }
+            }
+            val (pillText, pillBg) = when (item.action) {
+                SyncAction.DRIVE_TO_PHONE -> (if (item.kind == SyncItemKind.DRIVE_ONLY) "↓ DL" else "↓ 反映") to (0xE630D158.toInt())
+                SyncAction.PHONE_TO_DRIVE -> "↑ 送信" to ((accentColor and 0x00FFFFFF) or 0xE6000000.toInt())
+                SyncAction.TRASH_DRIVE -> "削除" to (0xE6FF453A.toInt())
+                SyncAction.SKIP -> "SKIP" to (0xCC3A3A3C.toInt())
+            }
+            h.tvPill.text = pillText
+            h.tvPill.setTextColor(Color.WHITE)
+            h.tvPill.background = GradientDrawable().apply {
+                cornerRadius = 10f * dp
+                setColor(pillBg)
+            }
+            h.card.alpha = if (item.action == SyncAction.SKIP) 0.45f else 1f
+            h.card.setOnClickListener {
+                item.cycleAction()
+                val pos = h.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    notifyItemChanged(pos)
+                }
+                onRowChanged()
+            }
+        }
+
         private fun formatMb(bytes: Long): String =
             if (bytes > 0L) String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0)) else ""
 
@@ -1040,6 +1207,14 @@ internal object MusicDriveDiffDialog {
             val tvPill: TextView,
             val tvSummary: TextView
         ) : RecyclerView.ViewHolder(itemView)
+
+        class AudioGridHolder(
+            val card: FrameLayout,
+            val ivThumb: ImageView,
+            val tvPlaceholder: TextView,
+            val tvTitle: TextView,
+            val tvPill: TextView
+        ) : RecyclerView.ViewHolder(card)
 
         class AudioHolder(
             itemView: View,

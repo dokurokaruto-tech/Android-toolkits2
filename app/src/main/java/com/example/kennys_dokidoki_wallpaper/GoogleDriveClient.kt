@@ -861,6 +861,48 @@ object GoogleDriveClient {
     }
 
     /**
+     * 指定フォルダ内のファイル一覧を fileId・thumbnailLink 付きで取得する（ビジュアル同期サムネイル用）。
+     */
+    suspend fun listFolderMediaWithThumbsDirect(
+        accessToken: String,
+        folderId: String
+    ): Map<String, Pair<String, String?>> = withContext(Dispatchers.IO) {
+        val out = LinkedHashMap<String, Pair<String, String?>>()
+        val safeFolder = folderId.trim().replace("'", "\\'")
+        val q = java.net.URLEncoder.encode("'$safeFolder' in parents and trashed = false", "UTF-8")
+        val fields = java.net.URLEncoder.encode("nextPageToken,files(id,name,thumbnailLink)", "UTF-8")
+        var pageToken: String? = null
+        do {
+            val tokenPart = if (!pageToken.isNullOrBlank()) {
+                "&pageToken=${java.net.URLEncoder.encode(pageToken, "UTF-8")}"
+            } else {
+                ""
+            }
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=$fields&pageSize=1000$tokenPart"
+            val root = getDriveApiJson(accessToken, url)
+            val files = root.optJSONArray("files")
+            if (files != null) {
+                for (i in 0 until files.length()) {
+                    val obj = files.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    val rawThumb = obj.optString("thumbnailLink", "").trim()
+                    val thumb = if (rawThumb.isNotEmpty()) {
+                        rawThumb.replace(Regex("""=s\d+$"""), "=s480")
+                    } else {
+                        null
+                    }
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        out[name] = id to thumb
+                    }
+                }
+            }
+            pageToken = root.optString("nextPageToken", "").ifBlank { null }
+        } while (pageToken != null)
+        out
+    }
+
+    /**
      * 指定フォルダ配下のサブフォルダ一覧を Google Drive API v3 で名前順取得する。
      * parentFolderId に "root" を渡すとマイドライブ直下のフォルダ一覧を返す。
      */

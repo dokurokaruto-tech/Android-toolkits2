@@ -18,6 +18,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 internal object AppCloudSyncSettingsDialog {
 
     fun show(context: Context, onSaved: () -> Unit = {}) {
+        PersistentSyncConfigStore.restoreIfNeeded(context)
         MusicLibraryStore.ensureLoaded(context)
         val (currentUrl, currentToken) = MusicLibraryStore.loadDriveSyncConfig(context)
         val initialFolder = MusicLibraryStore.snapshot.value.driveFolders.firstOrNull()
@@ -80,7 +81,13 @@ internal object AppCloudSyncSettingsDialog {
         val cbAutoBackup = CheckBox(context).apply {
             text = "自動クラウドバックアップを有効にする（音楽・壁紙・タグ・チャット・日記）"
             isChecked = DriveBackupSync.isAutoBackupEnabled(context)
-            setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
+            setPadding(0, (8 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+
+        val cbPersistConfig = CheckBox(context).apply {
+            text = "Drive接続情報（URL・トークン・フォルダ・保存先）を共有ストレージにも保存する（再インストール後も自動復元）"
+            isChecked = PersistentSyncConfigStore.isPersistEnabled(context)
+            setPadding(0, (4 * dp).toInt(), 0, (8 * dp).toInt())
         }
 
         val btnStorage = MaterialButton(context).apply {
@@ -107,6 +114,7 @@ internal object AppCloudSyncSettingsDialog {
         container.addView(tvFolderLabel)
         container.addView(btnPickFolder)
         container.addView(cbAutoBackup)
+        container.addView(cbPersistConfig)
         container.addView(btnStorage)
 
         MaterialAlertDialogBuilder(context)
@@ -134,6 +142,7 @@ internal object AppCloudSyncSettingsDialog {
                     DriveAutoBackupMode.DISABLED
                 }
                 DriveBackupSync.setAutoBackupMode(context, autoMode)
+                PersistentSyncConfigStore.setPersistEnabled(context, cbPersistConfig.isChecked)
 
                 if (url.isNotEmpty() && token.isNotEmpty() && cbAutoBackup.isChecked) {
                     DriveBackupSync.enableAndSyncAfterConfig(context)
