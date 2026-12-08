@@ -235,7 +235,7 @@ internal object MusicOnlineSearchService {
         val thumbDest = MusicLibraryStore.thumbFileFor(app, artKey)
         var savedArt: String? = null
         var savedThumb: String? = null
-        var coverJpegBytes: ByteArray? = null
+        var savedArtMd5: String? = null
         if (!item.artworkUrl.isNullOrBlank()) {
             val imgBytes = downloadBytes(item.artworkUrl)
             if (imgBytes != null && imgBytes.isNotEmpty()) {
@@ -247,7 +247,10 @@ internal object MusicOnlineSearchService {
                 savedArt = a
                 savedThumb = t
                 if (savedArt != null) {
-                    coverJpegBytes = runCatching { File(savedArt).readBytes() }.getOrNull()
+                    savedArtMd5 = runCatching {
+                        val md = java.security.MessageDigest.getInstance("MD5")
+                        md.digest(File(savedArt).readBytes()).joinToString("") { "%02x".format(it) }
+                    }.getOrNull()
                 }
             }
         }
@@ -255,30 +258,27 @@ internal object MusicOnlineSearchService {
         val cleanArtist = item.artist.trim().ifEmpty { item.addon.displayName }
         val cleanAlbum = item.album.trim()
 
-        // 変換済み .ogg ファイルへ曲名・アーティスト・アルバム・ジャケットを直接埋め込む
-        runCatching {
-            OggVorbisTagWriter.updateTags(
-                oggFile = destOgg,
-                title = item.title.trim().ifEmpty { cleanTitle },
-                artist = cleanArtist,
-                album = cleanAlbum,
-                coverMode = if (coverJpegBytes != null) CoverUpdateMode.REPLACE else CoverUpdateMode.KEEP,
-                coverJpeg = coverJpegBytes
-            )
-        }
-
+        // 音声ファイル本体（.ogg）にはジャケットや独自タグを埋め込まず、再生時間のみ抽出する
         val extracted = MusicMetadataReader.extract(
             audioFile = destOgg,
-            artDestFile = if (savedArt == null) artDest else File(app.cacheDir, "unused_art.tmp"),
-            thumbDestFile = if (savedThumb == null) thumbDest else File(app.cacheDir, "unused_thumb.tmp"),
+            artDestFile = artDest,
+            thumbDestFile = thumbDest,
             fallbackTitle = item.title,
             fallbackArtist = cleanArtist,
-            fallbackAlbum = cleanAlbum
+            fallbackAlbum = cleanAlbum,
+            artMode = if (savedArt == null) ArtExtractMode.EXTRACT else ArtExtractMode.SKIP
         )
 
         val finalDuration = if (extracted.durationMs > 0L) extracted.durationMs else item.durationMs
         MusicFileHashCache.recordFileHash(app, destOgg)
         val leadingSilenceMs = MusicLeadingSilenceAnalyzer.analyzeFile(destOgg, finalDuration)
+        val finalArtPath = savedArt ?: extracted.artPath
+        val finalArtMd5 = savedArtMd5 ?: finalArtPath?.let { path ->
+            runCatching {
+                val md = java.security.MessageDigest.getInstance("MD5")
+                md.digest(File(path).readBytes()).joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }
 
         val newTrack = MusicTrack(
             id = trackId,
@@ -288,12 +288,14 @@ internal object MusicOnlineSearchService {
             album = cleanAlbum.ifEmpty { extracted.album },
             durationMs = finalDuration.coerceAtLeast(0L),
             localPath = destOgg.absolutePath,
-            artPath = savedArt ?: extracted.artPath,
+            artPath = finalArtPath,
             thumbPath = savedThumb ?: extracted.thumbPath,
             driveFolderId = null,
             addedAtMs = System.currentTimeMillis(),
             isEphemeralStream = false,
-            leadingSilenceMs = leadingSilenceMs
+            leadingSilenceMs = leadingSilenceMs,
+            artDriveFileId = null,
+            artMd5 = finalArtMd5
         )
         MusicLibraryStore.upsertTrack(app, newTrack)
     }

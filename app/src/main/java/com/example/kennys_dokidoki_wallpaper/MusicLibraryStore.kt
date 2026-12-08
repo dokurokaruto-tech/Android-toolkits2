@@ -200,6 +200,7 @@ object MusicLibraryStore {
             }
             val merged = if (existing != null) {
                 val mergedTags = if (track.tags.isNotEmpty()) track.tags else existing.tags
+                val artPathChanged = track.artPath != existing.artPath
                 track.copy(
                     id = existing.id,
                     isFavorite = existing.isFavorite,
@@ -210,7 +211,9 @@ object MusicLibraryStore {
                     loopEnabled = track.loopEnabled || existing.loopEnabled,
                     loopStartMs = if (track.loopEndMs > 0L) track.loopStartMs else existing.loopStartMs,
                     loopEndMs = if (track.loopEndMs > 0L) track.loopEndMs else existing.loopEndMs,
-                    leadingSilenceMs = resolveMergedSilenceMs(existing, track)
+                    leadingSilenceMs = resolveMergedSilenceMs(existing, track),
+                    artDriveFileId = if (artPathChanged) track.artDriveFileId else (track.artDriveFileId ?: existing.artDriveFileId),
+                    artMd5 = if (artPathChanged) track.artMd5 else (track.artMd5 ?: existing.artMd5)
                 )
             } else {
                 track
@@ -241,6 +244,7 @@ object MusicLibraryStore {
                 val existing = byId[track.id] ?: track.driveFileId?.let { byDriveId[it] }
                 val merged = if (existing != null) {
                     val mergedTags = if (track.tags.isNotEmpty()) track.tags else existing.tags
+                    val artPathChanged = track.artPath != existing.artPath
                     track.copy(
                         id = existing.id,
                         isFavorite = existing.isFavorite,
@@ -251,7 +255,9 @@ object MusicLibraryStore {
                         loopEnabled = existing.loopEnabled,
                         loopStartMs = existing.loopStartMs,
                         loopEndMs = existing.loopEndMs,
-                        leadingSilenceMs = resolveMergedSilenceMs(existing, track)
+                        leadingSilenceMs = resolveMergedSilenceMs(existing, track),
+                        artDriveFileId = if (artPathChanged) track.artDriveFileId else (track.artDriveFileId ?: existing.artDriveFileId),
+                        artMd5 = if (artPathChanged) track.artMd5 else (track.artMd5 ?: existing.artMd5)
                     )
                 } else {
                     track
@@ -263,6 +269,32 @@ object MusicLibraryStore {
             current.copy(tracks = added + byId.values)
         }
         return savedList
+    }
+
+    /** Drive ジャケットフォルダとの紐付け（artDriveFileId / artMd5）をまとめて更新する */
+    fun updateTrackArtLinks(
+        context: Context,
+        linksByTrackId: Map<String, Pair<String?, String?>>,
+        triggerAutoBackup: Boolean = false
+    ) {
+        if (linksByTrackId.isEmpty()) {
+            return
+        }
+        update(context, triggerAutoBackup = triggerAutoBackup) { current ->
+            var changed = false
+            val nextTracks = current.tracks.map { track ->
+                val link = linksByTrackId[track.id] ?: return@map track
+                val nextId = link.first ?: track.artDriveFileId
+                val nextMd5 = link.second ?: track.artMd5
+                if (nextId == track.artDriveFileId && nextMd5 == track.artMd5) {
+                    track
+                } else {
+                    changed = true
+                    track.copy(artDriveFileId = nextId, artMd5 = nextMd5)
+                }
+            }
+            if (changed) current.copy(tracks = nextTracks) else current
+        }
     }
 
     fun updateTrackLoop(
@@ -775,6 +807,8 @@ object MusicLibraryStore {
                     put("loopEndMs", t.loopEndMs)
                     put("titleEditedLocally", t.titleEditedLocally)
                     put("leadingSilenceMs", t.leadingSilenceMs)
+                    put("artDriveFileId", t.artDriveFileId ?: JSONObject.NULL)
+                    put("artMd5", t.artMd5 ?: JSONObject.NULL)
                 })
             }
         })
@@ -861,7 +895,9 @@ object MusicLibraryStore {
                             leadingSilenceMs = o.optLong(
                                 "leadingSilenceMs",
                                 MusicLeadingSilencePolicy.UNANALYZED_MS
-                            )
+                            ),
+                            artDriveFileId = o.optString("artDriveFileId").takeIf { it.isNotEmpty() && it != "null" },
+                            artMd5 = o.optString("artMd5").takeIf { it.isNotEmpty() && it != "null" }
                         )
                     )
                 }

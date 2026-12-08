@@ -167,8 +167,8 @@ internal class MusicTrackEditDialog(
                     return@launch
                 }
 
-                setUiState(EditUiState.BUSY, "Uploading to Google Drive...")
-                val remoteName = MusicTrackEditor.overwriteOnDrive(context, result.track)
+                setUiState(EditUiState.BUSY, "Syncing to Google Drive...")
+                val remoteName = MusicTrackEditor.overwriteOnDrive(context, result.track, previousTitle = track.title)
                 Toast.makeText(context, "Updated on Drive: $remoteName", Toast.LENGTH_LONG).show()
                 dialog?.dismiss()
             } catch (e: Exception) {

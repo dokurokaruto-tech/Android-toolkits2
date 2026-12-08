@@ -1330,13 +1330,16 @@ internal object MusicDriveDiffDialog {
                         }
                         SyncItemKind.MODIFIED -> {
                             val cand = item.diffCandidate!!
+                            val isJacketOnly = cand.coverChanged && !cand.contentChanged
                             h.tvBadge.text = when {
-                                cand.remoteJacketFile != null && !cand.contentChanged -> "● ジャケット追加"
+                                isJacketOnly && cand.remoteJacketFile != null && cand.localArtWidth <= 0 -> "● ジャケット追加"
+                                isJacketOnly && cand.remoteJacketFile == null -> "● ジャケット送信"
+                                isJacketOnly -> "● ジャケット同期"
                                 cand.contentChanged -> "● 変更あり"
                                 else -> "● タイトル変更"
                             }
                             h.tvBadge.setTextColor(
-                                if (cand.remoteJacketFile != null && !cand.contentChanged) COLOR_SUCCESS else COLOR_WARN
+                                if (isJacketOnly && cand.remoteJacketFile != null) COLOR_SUCCESS else COLOR_WARN
                             )
                             h.tvTitle.text = cand.track.title
                             h.tvSubtitle.text = cand.track.artist
@@ -1346,7 +1349,7 @@ internal object MusicDriveDiffDialog {
                                 cand.track.thumbPath,
                                 cand.track.artPath
                             )
-                            val showCompare = cand.coverChanged && (cand.contentChanged || cand.remoteJacketFile != null)
+                            val showCompare = isJacketOnly
                             h.compareRow.visibility = if (showCompare) View.VISIBLE else View.GONE
                             if (showCompare) {
                                 MusicArtworkBinder.bind(
@@ -1363,8 +1366,11 @@ internal object MusicDriveDiffDialog {
                                     cand.stagedThumbFile?.absolutePath,
                                     cand.stagedArtFile?.absolutePath
                                 )
-                                h.afterArt.tvCaption.text =
-                                    if (cand.remoteArtWidth > 0) "クラウド ${cand.remoteArtWidth}×${cand.remoteArtHeight}" else "クラウド なし"
+                                h.afterArt.tvCaption.text = when {
+                                    cand.remoteArtWidth > 0 -> "クラウド ${cand.remoteArtWidth}×${cand.remoteArtHeight}"
+                                    cand.remoteJacketFile != null -> "クラウド 画像あり"
+                                    else -> "クラウド なし"
+                                }
                                 h.afterArt.tvCaption.setTextColor(COLOR_SUCCESS)
                             }
                             h.tvReasons.visibility = View.VISIBLE

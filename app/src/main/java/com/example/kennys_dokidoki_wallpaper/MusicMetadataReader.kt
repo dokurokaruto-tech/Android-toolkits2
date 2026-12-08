@@ -17,6 +17,11 @@ data class ExtractedTrackMeta(
     val thumbPath: String? = null
 )
 
+enum class ArtExtractMode {
+    EXTRACT,
+    SKIP
+}
+
 /**
  * ダウンロード済み音声ファイルから ID3 タグ（曲名・アーティスト・時間・ジャケット画像）を取り出す。
  */
@@ -33,7 +38,8 @@ object MusicMetadataReader {
         thumbDestFile: File,
         fallbackTitle: String,
         fallbackArtist: String,
-        fallbackAlbum: String
+        fallbackAlbum: String,
+        artMode: ArtExtractMode = ArtExtractMode.EXTRACT
     ): ExtractedTrackMeta = withContext(Dispatchers.IO) {
         val retriever = MediaMetadataRetriever()
         try {
@@ -56,11 +62,15 @@ object MusicMetadataReader {
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()
                 ?: 0L
-            val (artPath, thumbPath) = saveArtAndThumb(
-                retriever.embeddedPicture,
-                artDestFile,
-                thumbDestFile
-            )
+            val (artPath, thumbPath) = if (artMode == ArtExtractMode.EXTRACT) {
+                saveArtAndThumb(
+                    retriever.embeddedPicture,
+                    artDestFile,
+                    thumbDestFile
+                )
+            } else {
+                null to null
+            }
 
             ExtractedTrackMeta(
                 title = title,

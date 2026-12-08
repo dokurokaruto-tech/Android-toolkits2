@@ -258,7 +258,7 @@ class MusicTagBidirectionalSyncTest {
     }
 
     @Test
-    fun applySelectedAudioMerge_preservesCleansedJsonMetadataOverStaleOggTags() {
+    fun applySelectedAudioMerge_preservesCleansedJsonMetadataAndExistingLocalArtwork() {
         val localTrack = MusicTrack(
             id = "t_meta",
             driveFileId = "drv_meta",
@@ -275,15 +275,17 @@ class MusicTagBidirectionalSyncTest {
             loopEnabled = true,
             loopStartMs = 3_000L,
             loopEndMs = 45_000L,
-            leadingSilenceMs = 520L
+            leadingSilenceMs = 520L,
+            artDriveFileId = "drv_jacket_1",
+            artMd5 = "md5_jacket_1"
         )
         val staleExtracted = ExtractedTrackMeta(
             title = "Song",
             artist = "Stale OGG Artist",
             album = "Stale OGG Album",
             durationMs = 152_000L,
-            artPath = "/local/new_art.jpg",
-            thumbPath = "/local/new_thumb.jpg"
+            artPath = null,
+            thumbPath = null
         )
 
         val merged = MusicDriveDiffSync.mergeAppliedAudioTrack(
@@ -302,10 +304,94 @@ class MusicTagBidirectionalSyncTest {
         assertEquals(3_000L, merged.loopStartMs)
         assertEquals(45_000L, merged.loopEndMs)
         assertEquals(520L, merged.leadingSilenceMs)
-        // Jacket, duration, and file-derived title still update from the newly synced audio file.
+        // Existing local artwork and link metadata must NEVER be erased by a coverless cloud .ogg.
+        assertEquals("/local/old_art.jpg", merged.artPath)
+        assertEquals("/local/old_thumb.jpg", merged.artThumbOrPath())
+        assertEquals("drv_jacket_1", merged.artDriveFileId)
+        assertEquals("md5_jacket_1", merged.artMd5)
+        // Audio-body-derived title and duration still update.
         assertEquals("Song (Remaster)", merged.title)
-        assertEquals("/local/new_art.jpg", merged.artPath)
-        assertEquals("/local/new_thumb.jpg", merged.thumbPath)
         assertEquals(152_000L, merged.durationMs)
+    }
+
+    private fun MusicTrack.artThumbOrPath(): String? = thumbPath
+
+    @Test
+    fun artDriveFileId_syncsBidirectionallyAndPreservesLocalWhenLegacyJsonOmitsKey() {
+        val localTrack = MusicTrack(
+            id = "t_art",
+            driveFileId = "drv_art_audio",
+            title = "Artwork Song",
+            artist = "Artist",
+            album = "Album",
+            durationMs = 180_000L,
+            localPath = "/local/art_song.ogg",
+            artPath = "/local/art_song.jpg",
+            driveFolderId = "f1",
+            artDriveFileId = "drv_j_local",
+            artMd5 = "md5_local"
+        )
+        val local = MusicLibrarySnapshot(tracks = listOf(localTrack))
+
+        // 1. Legacy JSON without artDriveFileId key must NOT erase local artDriveFileId or trigger diff.
+        val legacyJson = JSONObject().apply {
+            put("tracks", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", "t_art")
+                    put("driveFileId", "drv_art_audio")
+                    put("title", "Artwork Song")
+                    put("artist", "Artist")
+                    put("album", "Album")
+                    put("tags", JSONArray())
+                    put("isFavorite", false)
+                })
+            })
+        }.toString()
+        val legacyDiff = MusicTagCloudSync.computeDiff(local, legacyJson, remoteModifiedMs = 1_000L)
+        assertFalse("Legacy JSON omitting artDriveFileId must not report diff", legacyDiff.hasChanges)
+
+        // 2. Remote JSON with new artDriveFileId detects diff and pulls cleanly (clearing artMd5 for download).
+        val updatedRemoteJson = JSONObject().apply {
+            put("tracks", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", "t_art")
+                    put("driveFileId", "drv_art_audio")
+                    put("title", "Artwork Song")
+                    put("artist", "Artist")
+                    put("album", "Album")
+                    put("tags", JSONArray())
+                    put("isFavorite", false)
+                    put("artDriveFileId", "drv_j_cloud")
+                })
+            })
+        }.toString()
+        val diff = MusicTagCloudSync.computeDiff(local, updatedRemoteJson, remoteModifiedMs = 2_000L)
+        assertTrue(diff.hasChanges)
+        val change = diff.trackTagChanges.single()
+        assertTrue(change.artDriveFileIdChanged)
+        assertEquals("drv_j_local", change.oldArtDriveFileId)
+        assertEquals("drv_j_cloud", change.newArtDriveFileId)
+        assertTrue(change.formatDiffLines().any { it.contains("ジャケット紐付け") })
+
+        val pulled = MusicTagCloudSync.applyDiff(
+            local = local,
+            diff = diff,
+            plan = TagSyncPlan(action = TagSyncAction.CLOUD_TO_PHONE)
+        )
+        val pulledTrack = pulled.tracks.single()
+        assertEquals("drv_j_cloud", pulledTrack.artDriveFileId)
+        assertEquals(null, pulledTrack.artMd5)
+
+        // 3. Pushing PHONE_TO_CLOUD writes local artDriveFileId into JSON.
+        val pushed = JSONObject(
+            MusicTagCloudSync.buildPushJson(
+                local = local,
+                diff = diff,
+                plan = TagSyncPlan(action = TagSyncAction.PHONE_TO_CLOUD),
+                nowMs = 50_000L
+            )
+        )
+        val pushedTrack = pushed.getJSONArray("tracks").getJSONObject(0)
+        assertEquals("drv_j_local", pushedTrack.getString("artDriveFileId"))
     }
 }

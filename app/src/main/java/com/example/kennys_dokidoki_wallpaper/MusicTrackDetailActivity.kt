@@ -752,7 +752,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         val introSkipChanged = introSkipUserEdited ||
             (originalSkipMs < 0L && !introSkipAnalyzing) ||
             (originalSkipMs >= 0L && introSkipMs != originalSkipMs)
-        val audioNeedsRewrite = title != originalTrack.title ||
+        val metaOrCoverChanged = title != originalTrack.title ||
             artist != originalTrack.artist ||
             album != originalTrack.album ||
             pendingCoverBytes != null
@@ -761,26 +761,18 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val trackId: String
-                val embeddedInAudio: Boolean
-                if (audioNeedsRewrite) {
+                if (metaOrCoverChanged) {
                     val result = MusicTrackEditor.saveEdits(
                         context = this@MusicTrackDetailActivity,
                         track = originalTrack,
                         newTitle = title,
                         newArtist = artist,
                         newAlbum = album,
-                        newCoverRawBytes = pendingCoverBytes,
-                        customMeta = OggCustomMeta(
-                            tags = customTags.toList(),
-                            hasCustomTags = true
-                        )
+                        newCoverRawBytes = pendingCoverBytes
                     )
                     trackId = result.track.id
-                    embeddedInAudio = result.embeddedInAudio
                 } else {
-                    // ループ時間・冒頭無音スキップ・カスタムタグのみの変更は JSON のみ更新し、音声ファイル再アップロードを避ける
                     trackId = originalTrack.id
-                    embeddedInAudio = false
                 }
                 MusicLibraryStore.updateTrackTags(this@MusicTrackDetailActivity, trackId, customTags)
                 MusicLibraryStore.updateTrackLoop(
@@ -798,11 +790,13 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                 )
                 MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
 
-                if (mode == SaveMode.LOCAL_ONLY || !audioNeedsRewrite) {
-                    val msg = when {
-                        embeddedInAudio -> "Saved to audio file & library"
-                        !audioNeedsRewrite -> "Saved loop/skip/tags locally (no audio re-upload needed)"
-                        else -> "Saved to library"
+                val needDriveSync = mode == SaveMode.LOCAL_AND_DRIVE &&
+                    (pendingCoverBytes != null || title != previousTitle)
+                if (!needDriveSync) {
+                    val msg = if (pendingCoverBytes != null) {
+                        "ジャケットとメタデータを保存しました（音声ファイル変更なし）"
+                    } else {
+                        "ライブラリへ保存しました（音声ファイル変更なし）"
                     }
                     Toast.makeText(this@MusicTrackDetailActivity, msg, Toast.LENGTH_SHORT).show()
                     finish()
@@ -817,7 +811,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                     track = latestTrack,
                     previousTitle = previousTitle
                 )
-                Toast.makeText(this@MusicTrackDetailActivity, "Synced on Drive: $remoteName", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MusicTrackDetailActivity, "Drive へ反映しました: $remoteName", Toast.LENGTH_LONG).show()
                 finish()
             } catch (e: Exception) {
                 setBusy(UiBusyState.IDLE, "")

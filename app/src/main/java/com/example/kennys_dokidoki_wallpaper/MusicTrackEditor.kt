@@ -13,17 +13,16 @@ data class TrackEditResult(
 )
 
 /**
- * 楽曲メタデータ・ジャケット画像のローカル保存（OGGタグ書き換え含む）と
- * Google Drive 上書きアップロードを調整するサービス層。
+ * 楽曲メタデータ・ジャケット画像のローカル保存（単体画像＋JSON管理）と
+ * Google Drive へのジャケット単体送信・リネームを調整するサービス層。
+ * 音声ファイル本体（.ogg 等）は一切書き換えない。
  */
 internal object MusicTrackEditor {
 
     private const val EXT_OGG = "ogg"
-    private const val MIME_OGG = "audio/ogg"
-    private const val MIME_MP3 = "audio/mpeg"
-    private const val MIME_M4A = "audio/mp4"
-    private const val MIME_FLAC = "audio/flac"
-    private const val MIME_OCTET = "application/octet-stream"
+    private const val MIME_JPEG = "image/jpeg"
+    private const val JACKET_FOLDER_DEFAULT = "ジャケット"
+    private val JACKET_FOLDER_ALIASES = listOf("jacket", "covers")
     private const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
 
     private val INVALID_FILENAME_CHARS = Regex("""[\\/:*?"<>|]""")
@@ -44,9 +43,10 @@ internal object MusicTrackEditor {
 
         var nextArtPath = track.artPath
         var nextThumbPath = track.thumbPath
-        var coverJpegForAudio: ByteArray? = null
+        var nextArtDriveFileId = track.artDriveFileId
+        var nextArtMd5 = track.artMd5
 
-        // 新ジャケットが選ばれた場合は 512px アートと 150px サムネイルを別キーで保存し、Glide キャッシュを更新させる。
+        // 新ジャケットは .ogg へ埋め込まず単体 .jpg（artPath/thumbPath）として保存し、MD5 変化時は Drive 紐付けを再同期対象にする
         if (newCoverRawBytes != null && newCoverRawBytes.isNotEmpty()) {
             val artKey = "${track.id}_${System.currentTimeMillis()}"
             val artFile = MusicLibraryStore.artFileFor(app, artKey)
@@ -61,30 +61,12 @@ internal object MusicTrackEditor {
                 deleteIfChanged(track.thumbPath, savedThumb)
                 nextArtPath = savedArt
                 nextThumbPath = savedThumb
-                coverJpegForAudio = File(savedArt).readBytes()
+                val computedMd5 = computeFileMd5(File(savedArt))
+                if (computedMd5 != track.artMd5) {
+                    nextArtDriveFileId = null
+                }
+                nextArtMd5 = computedMd5
             }
-        }
-
-        val audioFile = File(track.localPath)
-        val isOgg = MusicDrivePolicy.extensionOf(audioFile.name) == EXT_OGG
-        var embeddedInAudio = false
-        if (isOgg && audioFile.isFile) {
-            val coverMode = if (coverJpegForAudio != null) {
-                CoverUpdateMode.REPLACE
-            } else {
-                CoverUpdateMode.KEEP
-            }
-            OggVorbisTagWriter.updateTags(
-                oggFile = audioFile,
-                title = cleanTitle,
-                artist = cleanArtist,
-                album = cleanAlbum,
-                coverMode = coverMode,
-                coverJpeg = coverJpegForAudio,
-                customMeta = customMeta
-            )
-            MusicFileHashCache.recordFileHash(app, audioFile)
-            embeddedInAudio = true
         }
 
         val titleChanged = cleanTitle != track.title
@@ -99,39 +81,125 @@ internal object MusicTrackEditor {
             album = cleanAlbum,
             artPath = nextArtPath,
             thumbPath = nextThumbPath,
+            artDriveFileId = nextArtDriveFileId,
+            artMd5 = nextArtMd5,
             titleEditedLocally = track.titleEditedLocally || titleChanged,
             leadingSilenceMs = nextSilenceMs
         )
         val saved = MusicLibraryStore.upsertTrack(app, updated)
-        TrackEditResult(track = saved, embeddedInAudio = embeddedInAudio)
+        TrackEditResult(track = saved, embeddedInAudio = false)
     }
 
+    /**
+     * .ogg 音声本体は再アップロードせず、変更されたジャケット単体画像（ジャケットフォルダ）のアップロードと
+     * 必要に応じた Drive 音声ファイルのリネームのみを実行する。
+     */
     suspend fun overwriteOnDrive(
         context: Context,
         track: MusicTrack,
         previousTitle: String? = null
     ): String = withContext(Dispatchers.IO) {
-        val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(context)
+        val app = context.applicationContext
+        val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(app)
         if (webAppUrl.isBlank() || token.isBlank()) {
             throw IOException("Configure Drive Sync Settings (GAS URL & Token) first.")
         }
-        val audioFile = File(track.localPath)
-        if (!audioFile.isFile) {
-            throw IOException("Audio file not found on device.")
-        }
-        val fileId = resolveDriveFileId(context, track, previousTitle)
-            ?: throw IOException("No matching file found on Google Drive.")
 
-        val ext = MusicDrivePolicy.extensionOf(audioFile.name).ifEmpty { EXT_OGG }
-        val remoteFileName = "${sanitizeFileName(track.title)}.$ext"
-        GoogleDriveClient.overwriteFile(
-            webAppUrl = webAppUrl,
-            token = token,
-            fileId = fileId,
-            fileName = remoteFileName,
-            audioFile = audioFile,
-            mimeType = mimeTypeFor(ext)
-        )
+        val syncedParts = ArrayList<String>(2)
+        val needArtUpload = !track.artPath.isNullOrBlank() &&
+            File(track.artPath).isFile &&
+            track.artDriveFileId.isNullOrBlank()
+        val needRename = track.titleEditedLocally ||
+            (!previousTitle.isNullOrBlank() && previousTitle != track.title)
+
+        DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
+            if (needArtUpload) {
+                val musicFolderId = resolveMusicFolderId(app, session.accessToken, track)
+                    ?: throw IOException("Google Drive の音楽フォルダが設定されていません。")
+                val jacketFolderId = GoogleDriveClient.ensureSubfolderDirect(
+                    accessToken = session.accessToken,
+                    parentFolderId = musicFolderId,
+                    defaultName = JACKET_FOLDER_DEFAULT,
+                    aliasNames = JACKET_FOLDER_ALIASES
+                )
+                val artFile = File(track.artPath!!)
+                val artBytes = artFile.readBytes()
+                val localMd5 = computeBytesMd5(artBytes)
+                val existingJackets = runCatching {
+                    GoogleDriveClient.listFolderFileMetaDirect(session.accessToken, jacketFolderId)
+                }.getOrDefault(emptyList())
+                val reused = existingJackets.firstOrNull {
+                    it.md5Checksum.isNotBlank() && it.md5Checksum.equals(localMd5, ignoreCase = true)
+                }
+                val resolvedArtId = if (reused != null) {
+                    reused.id
+                } else {
+                    val jacketFileName = "${sanitizeFileName(track.title)}.jpg"
+                    GoogleDriveClient.uploadFileDirect(
+                        accessToken = session.accessToken,
+                        folderId = jacketFolderId,
+                        fileName = jacketFileName,
+                        mimeType = MIME_JPEG,
+                        bytes = artBytes
+                    )
+                }
+                if (resolvedArtId.isNotBlank()) {
+                    MusicLibraryStore.updateTrackArtLinks(
+                        context = app,
+                        linksByTrackId = mapOf(track.id to (resolvedArtId to localMd5)),
+                        triggerAutoBackup = true
+                    )
+                    syncedParts.add("ジャケット")
+                }
+            }
+
+            if (needRename) {
+                val fileId = resolveDriveFileId(app, track, previousTitle)
+                if (!fileId.isNullOrBlank()) {
+                    val ext = MusicDrivePolicy.extensionOf(File(track.localPath).name).ifEmpty { EXT_OGG }
+                    val remoteFileName = "${sanitizeFileName(track.title)}.$ext"
+                    GoogleDriveClient.renameFileDirect(session.accessToken, fileId, remoteFileName)
+                    MusicLibraryStore.upsertTrack(app, track.copy(titleEditedLocally = false))
+                    syncedParts.add(remoteFileName)
+                }
+            }
+        }
+
+        if (syncedParts.isEmpty()) {
+            track.title
+        } else {
+            syncedParts.joinToString(" · ")
+        }
+    }
+
+    private suspend fun resolveMusicFolderId(
+        app: Context,
+        accessToken: String,
+        track: MusicTrack
+    ): String? {
+        if (!track.driveFolderId.isNullOrBlank()) {
+            return track.driveFolderId
+        }
+        val firstSaved = MusicLibraryStore.snapshot.value.driveFolders.firstOrNull()?.folderId
+        if (!firstSaved.isNullOrBlank()) {
+            return firstSaved
+        }
+        val root = DriveRootResolver.getRootFolder(app) ?: return null
+        return runCatching {
+            DriveRootResolver.resolveLayoutCached(app, accessToken, root.first, root.second).musicFolderId
+        }.getOrNull()
+    }
+
+    private fun computeFileMd5(file: File): String? {
+        if (!file.isFile) {
+            return null
+        }
+        return runCatching { computeBytesMd5(file.readBytes()) }.getOrNull()
+    }
+
+    private fun computeBytesMd5(bytes: ByteArray): String {
+        val md = java.security.MessageDigest.getInstance("MD5")
+        return md.digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     /**
@@ -205,14 +273,6 @@ internal object MusicTrackEditor {
             .trim()
             .trimEnd('.', ' ')
         return cleaned.ifEmpty { "track" }
-    }
-
-    private fun mimeTypeFor(ext: String): String = when (ext.lowercase()) {
-        EXT_OGG -> MIME_OGG
-        "mp3" -> MIME_MP3
-        "m4a", "aac" -> MIME_M4A
-        "flac" -> MIME_FLAC
-        else -> MIME_OCTET
     }
 
     private fun deleteIfChanged(oldPath: String?, newPath: String?) {

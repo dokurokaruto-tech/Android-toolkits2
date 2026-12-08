@@ -105,7 +105,9 @@ internal data class TrackTagChange(
     val newLoopEndMs: Long = 0L,
     val oldLeadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS,
     val newLeadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS,
-    val remoteRawLeadingSilenceMs: Long? = null
+    val remoteRawLeadingSilenceMs: Long? = null,
+    val oldArtDriveFileId: String? = null,
+    val newArtDriveFileId: String? = null
 ) {
     val tagsChanged: Boolean
         get() = oldTags.map { it.trim().lowercase(Locale.ROOT) }.toSet() !=
@@ -122,10 +124,11 @@ internal data class TrackTagChange(
             remoteEndMs = newLoopEndMs
         )
     val leadingSilenceChanged: Boolean get() = oldLeadingSilenceMs != newLeadingSilenceMs
+    val artDriveFileIdChanged: Boolean get() = oldArtDriveFileId != newArtDriveFileId
 
     /** 端末とクラウドの値を明示した差分行リスト（同一値や OFF↔OFF は絶対に返さない） */
     fun formatDiffLines(): List<String> {
-        val lines = ArrayList<String>(6)
+        val lines = ArrayList<String>(7)
         if (artistChanged) {
             val phoneVal = oldArtist.ifEmpty { "(空)" }
             val cloudVal = newArtist.ifEmpty { "(空)" }
@@ -159,6 +162,12 @@ internal data class TrackTagChange(
             if (phoneSkip != cloudSkip) {
                 lines.add("冒頭無音: 端末 $phoneSkip ↔ クラウド $cloudSkip")
             }
+        }
+        if (artDriveFileIdChanged) {
+            val phoneArt = if (oldArtDriveFileId.isNullOrBlank()) "未紐付け" else "設定済み"
+            val cloudArt = if (newArtDriveFileId.isNullOrBlank()) "未紐付け" else "設定済み"
+            val detail = if (phoneArt == cloudArt) "別の画像に変更" else "端末 $phoneArt ↔ クラウド $cloudArt"
+            lines.add("ジャケット紐付け: $detail")
         }
         return lines
     }
@@ -304,6 +313,7 @@ internal object MusicTagCloudSync {
     private const val KEY_LOOP_START_MS = "loopStartMs"
     private const val KEY_LOOP_END_MS = "loopEndMs"
     private const val KEY_LEADING_SILENCE_MS = "leadingSilenceMs"
+    private const val KEY_ART_DRIVE_FILE_ID = "artDriveFileId"
 
     private data class RemoteTrackTagEntry(
         val id: String,
@@ -316,7 +326,8 @@ internal object MusicTagCloudSync {
         val loopEnabled: Boolean? = null,
         val loopStartMs: Long? = null,
         val loopEndMs: Long? = null,
-        val leadingSilenceMs: Long? = null
+        val leadingSilenceMs: Long? = null,
+        val artDriveFileId: String? = null
     )
 
     fun isLoopDifferent(
@@ -480,6 +491,7 @@ internal object MusicTagCloudSync {
                 val loopStartMs = optNullableNonNegLong(o, KEY_LOOP_START_MS)
                 val loopEndMs = optNullableNonNegLong(o, KEY_LOOP_END_MS)
                 val leadingSilenceMs = optNullableLong(o, KEY_LEADING_SILENCE_MS)
+                val artDriveFileId = optNullableString(o, KEY_ART_DRIVE_FILE_ID)
                 remoteEntries.add(
                     RemoteTrackTagEntry(
                         id = id,
@@ -492,7 +504,8 @@ internal object MusicTagCloudSync {
                         loopEnabled = loopEnabled,
                         loopStartMs = loopStartMs,
                         loopEndMs = loopEndMs,
-                        leadingSilenceMs = leadingSilenceMs
+                        leadingSilenceMs = leadingSilenceMs,
+                        artDriveFileId = artDriveFileId
                     )
                 )
             }
@@ -527,6 +540,8 @@ internal object MusicTagCloudSync {
             val nextLoopStartMs = matched.loopStartMs ?: t.loopStartMs
             val nextLoopEndMs = matched.loopEndMs ?: t.loopEndMs
             val nextLeadingSilenceMs = resolveNextSilenceMs(t.leadingSilenceMs, matched.leadingSilenceMs)
+            // 古い JSON に artDriveFileId キーが無い場合は null 扱いとし、端末側の既存紐付けを消さない
+            val nextArtDriveFileId = matched.artDriveFileId ?: t.artDriveFileId
 
             val loopChanged = isLoopDifferent(
                 localEnabled = t.loopEnabled,
@@ -537,13 +552,15 @@ internal object MusicTagCloudSync {
                 remoteEndMs = nextLoopEndMs
             )
             val silenceChanged = nextLeadingSilenceMs != t.leadingSilenceMs
+            val artLinkChanged = nextArtDriveFileId != t.artDriveFileId
 
             if (oldNorm != newNorm ||
                 t.isFavorite != matched.isFavorite ||
                 nextArtist != t.artist ||
                 nextAlbum != t.album ||
                 loopChanged ||
-                silenceChanged
+                silenceChanged ||
+                artLinkChanged
             ) {
                 trackChanges.add(
                     TrackTagChange(
@@ -565,7 +582,9 @@ internal object MusicTagCloudSync {
                         newLoopEndMs = nextLoopEndMs,
                         oldLeadingSilenceMs = t.leadingSilenceMs,
                         newLeadingSilenceMs = nextLeadingSilenceMs,
-                        remoteRawLeadingSilenceMs = matched.leadingSilenceMs
+                        remoteRawLeadingSilenceMs = matched.leadingSilenceMs,
+                        oldArtDriveFileId = t.artDriveFileId,
+                        newArtDriveFileId = nextArtDriveFileId
                     )
                 )
             }
@@ -615,6 +634,7 @@ internal object MusicTagCloudSync {
         val nextTracks = local.tracks.map { track ->
             val ch = changesById[track.id]
             if (ch != null && plan.effectiveTrackAction(track.id) == TagSyncAction.CLOUD_TO_PHONE) {
+                val artLinkUpdated = ch.artDriveFileIdChanged
                 track.copy(
                     artist = ch.newArtist,
                     album = ch.newAlbum,
@@ -623,7 +643,9 @@ internal object MusicTagCloudSync {
                     loopEnabled = ch.newLoopEnabled,
                     loopStartMs = ch.newLoopStartMs,
                     loopEndMs = ch.newLoopEndMs,
-                    leadingSilenceMs = ch.newLeadingSilenceMs
+                    leadingSilenceMs = ch.newLeadingSilenceMs,
+                    artDriveFileId = ch.newArtDriveFileId,
+                    artMd5 = if (artLinkUpdated) null else track.artMd5
                 )
             } else {
                 track
@@ -810,6 +832,9 @@ internal object MusicTagCloudSync {
             if (track.leadingSilenceMs >= 0L) {
                 target.put(KEY_LEADING_SILENCE_MS, track.leadingSilenceMs)
             }
+            if (!track.artDriveFileId.isNullOrBlank()) {
+                target.put(KEY_ART_DRIVE_FILE_ID, track.artDriveFileId)
+            }
         }
 
         val outTracks = JSONArray()
@@ -895,6 +920,13 @@ internal object MusicTagCloudSync {
     private fun optNullableNonNegLong(obj: JSONObject, key: String): Long? {
         val value = optNullableLong(obj, key) ?: return null
         return if (value >= 0L) value else null
+    }
+
+    private fun optNullableString(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) {
+            return null
+        }
+        return obj.optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
     }
 
     private fun parseTagList(arr: JSONArray?): List<String> {

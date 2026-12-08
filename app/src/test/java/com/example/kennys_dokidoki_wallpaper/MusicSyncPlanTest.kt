@@ -81,7 +81,7 @@ class MusicSyncPlanTest {
     }
 
     @Test
-    fun buildChangeReasonsExcludesJsonManagedMetadataAndShowsFileBodyDiffs() {
+    fun buildChangeReasonsExcludesJsonManagedMetadataAndEmbeddedCover() {
         val localTrack = MusicTrack(
             id = "t1",
             driveFileId = "d1",
@@ -109,11 +109,6 @@ class MusicSyncPlanTest {
         val reasons = MusicDriveDiffSync.buildChangeReasons(
             localTrack = localTrack,
             remoteMeta = remoteMeta,
-            localArtW = 600,
-            localArtH = 600,
-            remoteArtW = 1200,
-            remoteArtH = 1200,
-            coverChanged = true,
             localBytes = 5_000_000L,
             remoteBytes = 5_020_480L,
             localModifiedMs = 2_000_000L,
@@ -124,10 +119,107 @@ class MusicSyncPlanTest {
         assertFalse("Must not show intro skip diff in OGG sync", reasons.any { it.contains("イントロスキップ") })
         assertFalse("Must not show artist diff in OGG sync", reasons.any { it.contains("アーティスト") })
         assertFalse("Must not show album diff in OGG sync", reasons.any { it.contains("アルバム") })
+        assertFalse("Must not show embedded jacket diff in OGG sync", reasons.any { it.contains("ジャケット") })
         assertTrue(reasons.any { it.contains("この端末が新しい") })
-        assertTrue(reasons.any { it.contains("ジャケット高画質化") })
         assertTrue(reasons.any { it.contains("再生時間") && it.contains("3:00") && it.contains("3:05") })
         assertTrue(reasons.any { it.contains("ファイルサイズ差分") })
+    }
+
+    @Test
+    fun evaluateJacketDiff_migrationTrackAutoLinksDriveJacketWithoutFalseDiff() {
+        val track = MusicTrack(
+            id = "t_love",
+            driveFileId = "drv_audio_love",
+            title = "ラブソングが歌えない",
+            artist = "Artist",
+            album = "",
+            durationMs = 210_000L,
+            localPath = "/tmp/love.ogg",
+            artPath = "/tmp/love_art.jpg",
+            driveFolderId = "f_music",
+            artDriveFileId = null,
+            artMd5 = null
+        )
+        val remoteAudio = DriveFileMeta("drv_audio_love", "ラブソングが歌えない.ogg", "md5_audio", 8_000_000L)
+        val jacketFiles = listOf(
+            DriveFileMeta("j_love_0", "ラブソングが歌えない_0.jpg", "md5_low", 20_000L),
+            DriveFileMeta("j_love_4", "ラブソングが歌えない_4.jpg", "md5_hi", 180_000L)
+        )
+
+        val decision = MusicDriveDiffSync.evaluateJacketDiff(
+            track = track,
+            remoteAudio = remoteAudio,
+            localArtState = LocalArtPresence.PRESENT,
+            jacketFiles = jacketFiles
+        )
+        assertEquals(JacketDiffKind.IN_SYNC, decision.kind)
+        assertEquals("j_love_4", decision.autoLinkFileId)
+        assertEquals("md5_hi", decision.autoLinkMd5)
+    }
+
+    @Test
+    fun evaluateJacketDiff_handlesLinkedSyncJsonUpdateAndLocalEditWithDedup() {
+        val jacketA = DriveFileMeta("j_a", "Song_4.jpg", "md5_aaa", 100_000L)
+        val jacketB = DriveFileMeta("j_b", "NewCover.jpg", "md5_bbb", 120_000L)
+        val base = MusicTrack(
+            id = "t_song",
+            driveFileId = "drv_song",
+            title = "Song",
+            artist = "Artist",
+            album = "",
+            durationMs = 180_000L,
+            localPath = "/tmp/song.ogg",
+            artPath = "/tmp/song_art.jpg",
+            driveFolderId = "f_music"
+        )
+
+        // 1. Linked & MD5 matches -> IN_SYNC
+        val synced = MusicDriveDiffSync.evaluateJacketDiff(
+            track = base.copy(artDriveFileId = "j_a", artMd5 = "md5_aaa"),
+            remoteAudio = null,
+            localArtState = LocalArtPresence.PRESENT,
+            jacketFiles = listOf(jacketA, jacketB)
+        )
+        assertEquals(JacketDiffKind.IN_SYNC, synced.kind)
+
+        // 2. artDriveFileId updated via JSON (artMd5 cleared) -> CLOUD_TO_PHONE
+        val jsonUpdated = MusicDriveDiffSync.evaluateJacketDiff(
+            track = base.copy(artDriveFileId = "j_b", artMd5 = null),
+            remoteAudio = null,
+            localArtState = LocalArtPresence.PRESENT,
+            jacketFiles = listOf(jacketA, jacketB)
+        ) { "md5_old_local" }
+        assertEquals(JacketDiffKind.CLOUD_TO_PHONE, jsonUpdated.kind)
+        assertEquals("j_b", jsonUpdated.remoteFile?.id)
+
+        // 3. Locally edited image matching existing Drive MD5 -> IN_SYNC + auto-link (dedup)
+        val deduped = MusicDriveDiffSync.evaluateJacketDiff(
+            track = base.copy(artDriveFileId = null, artMd5 = "md5_bbb"),
+            remoteAudio = null,
+            localArtState = LocalArtPresence.PRESENT,
+            jacketFiles = listOf(jacketA, jacketB)
+        )
+        assertEquals(JacketDiffKind.IN_SYNC, deduped.kind)
+        assertEquals("j_b", deduped.autoLinkFileId)
+
+        // 4. Locally edited brand-new image with no Drive match -> PHONE_TO_DRIVE
+        val uploadOnly = MusicDriveDiffSync.evaluateJacketDiff(
+            track = base.copy(artDriveFileId = null, artMd5 = "md5_brand_new"),
+            remoteAudio = null,
+            localArtState = LocalArtPresence.PRESENT,
+            jacketFiles = emptyList()
+        )
+        assertEquals(JacketDiffKind.PHONE_TO_DRIVE, uploadOnly.kind)
+
+        // 5. Coverless local track with Drive jacket available -> CLOUD_TO_PHONE
+        val addMissing = MusicDriveDiffSync.evaluateJacketDiff(
+            track = base.copy(artPath = null, artDriveFileId = null, artMd5 = null),
+            remoteAudio = null,
+            localArtState = LocalArtPresence.MISSING,
+            jacketFiles = listOf(jacketA)
+        )
+        assertEquals(JacketDiffKind.CLOUD_TO_PHONE, addMissing.kind)
+        assertEquals("j_a", addMissing.remoteFile?.id)
     }
 
     @Test

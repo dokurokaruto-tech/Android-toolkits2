@@ -76,7 +76,9 @@ data class MusicTrack(
     val loopEndMs: Long = 0L,
     val titleEditedLocally: Boolean = false,
     val isEphemeralStream: Boolean = false,
-    val leadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS
+    val leadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS,
+    val artDriveFileId: String? = null,
+    val artMd5: String? = null
 ) {
     fun hasValidCustomLoop(): Boolean =
         loopEnabled && loopStartMs >= 0L && loopEndMs > loopStartMs + 200L

@@ -810,6 +810,19 @@ object GoogleDriveClient {
         createFolderDirect(accessToken, userDataFolderId, "music").ifBlank { null }
     }
 
+    /** 指定親フォルダ配下で候補名に一致するサブフォルダを検索し、無ければ defaultName で新規作成する */
+    suspend fun ensureSubfolderDirect(
+        accessToken: String,
+        parentFolderId: String,
+        defaultName: String,
+        aliasNames: Collection<String> = emptyList()
+    ): String = withContext(Dispatchers.IO) {
+        val existing = listSubfoldersDirect(accessToken, parentFolderId)
+        val candidates = (listOf(defaultName) + aliasNames).map { it.lowercase() }.toSet()
+        existing.firstOrNull { (_, name) -> name.lowercase() in candidates }?.first
+            ?: createFolderDirect(accessToken, parentFolderId, defaultName)
+    }
+
     private fun createFolderDirect(
         accessToken: String,
         parentFolderId: String,
