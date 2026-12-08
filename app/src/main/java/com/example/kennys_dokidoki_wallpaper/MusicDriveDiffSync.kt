@@ -1809,6 +1809,7 @@ internal object MusicDriveDiffSync {
             fallbackAlbum = ""
         )
         val fileTitle = remote.name.substringBeforeLast('.').trim().ifEmpty { meta.title }
+        val leadingSilenceMs = MusicLeadingSilenceAnalyzer.analyzeFile(audioFile, meta.durationMs)
         MusicTrack(
             id = trackId,
             driveFileId = remote.id,
@@ -1821,7 +1822,8 @@ internal object MusicDriveDiffSync {
             thumbPath = meta.thumbPath,
             driveFolderId = folderId,
             isFavorite = false,
-            addedAtMs = System.currentTimeMillis()
+            addedAtMs = System.currentTimeMillis(),
+            leadingSilenceMs = leadingSilenceMs
         )
     }.getOrNull()
 

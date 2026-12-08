@@ -16,12 +16,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
 /**
@@ -46,6 +50,8 @@ object MusicPlayerController {
     private const val FADE_IN_STEPS = 4
     private const val FADE_STEP_MS = 6L
     private const val SILENCE_FLUSH_MS = 16L
+    private const val INITIAL_ANALYZE_BUDGET_MS = 180L
+    private const val SEEK_START_FALLBACK_MS = 120L
 
     private enum class HistoryMode {
         RECORD,
@@ -59,6 +65,8 @@ object MusicPlayerController {
     private val playHistory = ArrayDeque<Int>()
     private var originalQueue: List<MusicTrack> = emptyList()
     private var player: MediaPlayer? = null
+    private var prepareJob: Job? = null
+    private var playGeneration: Long = 0L
     private var tickerJob: Job? = null
     private var fadeJob: Job? = null
     private var currentVolume: Float = 1f
@@ -232,6 +240,11 @@ object MusicPlayerController {
         appContext = context.applicationContext
         val current = player
         if (current == null) {
+            if (_state.value.isPlaying) {
+                resumeOnFocusGain = false
+                pauseInternal(immediate = true, abandonFocus = true)
+                return
+            }
             val idx = _state.value.queueIndex
             if (idx in _state.value.queue.indices) {
                 startTrackAt(idx, HistoryMode.SKIP)
@@ -277,8 +290,14 @@ object MusicPlayerController {
         if (currentState.queue.isEmpty()) {
             return
         }
-        if (currentState.positionMs > RESTART_THRESHOLD_MS) {
-            seekTo(0L)
+        val restartPosMs = resolveCurrentStartMs(currentState)
+        val prevAction = MusicLeadingSilencePolicy.resolvePrevAction(
+            positionMs = currentState.positionMs,
+            startMs = restartPosMs,
+            restartThresholdMs = RESTART_THRESHOLD_MS
+        )
+        if (prevAction == PrevAction.RESTART_TRACK) {
+            seekTo(restartPosMs)
             return
         }
         while (playHistory.isNotEmpty()) {
@@ -433,6 +452,7 @@ object MusicPlayerController {
 
     fun stop() {
         resumeOnFocusGain = false
+        cancelPendingPrepare()
         stopTicker()
         unregisterBecomingNoisyReceiver()
         releasePlayer()
@@ -485,55 +505,246 @@ object MusicPlayerController {
             }
         }
 
+        cancelPendingPrepare()
         stopTicker()
         releasePlayer()
         if (!requestAudioFocus()) {
             return
         }
 
-        val mp = MediaPlayer()
-        try {
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            mp.setDataSource(file.absolutePath)
-            mp.setOnCompletionListener { advance(fromCompletion = true) }
-            mp.setOnErrorListener { _, _, _ ->
-                pauseInternal()
-                true
-            }
-            mp.prepare()
-            mp.setVolume(0f, 0f)
-            currentVolume = 0f
-            mp.start()
-
-            player = mp
-            registerBecomingNoisyReceiver()
-            val duration = mp.duration.toLong().coerceAtLeast(track.durationMs)
-            _state.value = _state.value.copy(
-                currentTrack = track,
-                queueIndex = targetIndex,
-                isPlaying = true,
-                positionMs = 0L,
-                durationMs = duration
-            )
-            persistCurrentState()
-            appContext?.let {
-                if (!track.isEphemeralStream) {
-                    MusicLibraryStore.markPlayed(it, track.id)
-                }
-                MusicAudioVisualizer.start(it, mp.audioSessionId)
-            }
-            startFadeIn(mp)
-            startTicker()
-        } catch (_: Exception) {
-            runCatching { mp.release() }
-            player = null
-            _state.value = _state.value.copy(isPlaying = false)
+        val generation = playGeneration
+        val knownSilenceMs = lookupKnownSilenceMs(track, file)
+        val initialTrack = if (knownSilenceMs >= 0L && track.leadingSilenceMs != knownSilenceMs) {
+            track.copy(leadingSilenceMs = knownSilenceMs)
+        } else {
+            track
         }
+        val initialStartMs = MusicLeadingSilencePolicy.resolveStartMs(
+            track = initialTrack,
+            durationMs = initialTrack.durationMs,
+            mode = TrackStartMode.NORMAL
+        )
+
+        // タップ直後に曲情報と再生中表示を先行反映し、体感レイテンシを極小化する
+        _state.value = _state.value.copy(
+            currentTrack = initialTrack,
+            queueIndex = targetIndex,
+            isPlaying = true,
+            positionMs = initialStartMs,
+            durationMs = initialTrack.durationMs.coerceAtLeast(0L)
+        )
+        persistCurrentState()
+
+        val ctx = appContext
+        if (ctx != null) {
+            MusicLeadingSilenceAnalyzer.prefetchQueue(ctx, queue, targetIndex)
+        }
+
+        prepareJob = scope.launch {
+            prepareAndStartTrack(
+                generation = generation,
+                track = initialTrack,
+                file = file,
+                targetIndex = targetIndex,
+                ctx = ctx
+            )
+        }
+    }
+
+    private suspend fun prepareAndStartTrack(
+        generation: Long,
+        track: MusicTrack,
+        file: File,
+        targetIndex: Int,
+        ctx: Context?
+    ) {
+        val prepared = runCatching {
+            withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val silenceDeferred = async {
+                        MusicLeadingSilenceAnalyzer.resolveWithBudget(
+                            context = ctx,
+                            track = track,
+                            file = file,
+                            durationMs = track.durationMs,
+                            budgetMs = INITIAL_ANALYZE_BUDGET_MS,
+                            onLateResolved = { lateMs ->
+                                handleLateSilence(generation, track.id, lateMs)
+                            }
+                        )
+                    }
+                    val mp = MediaPlayer()
+                    try {
+                        mp.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        mp.setDataSource(file.absolutePath)
+                        mp.prepare()
+                    } catch (e: Exception) {
+                        runCatching { mp.release() }
+                        throw e
+                    }
+                    val resolvedSilence = silenceDeferred.await()
+                    mp to resolvedSilence
+                }
+            }
+        }.getOrNull()
+
+        if (prepared == null) {
+            if (generation == playGeneration) {
+                player = null
+                _state.value = _state.value.copy(isPlaying = false)
+            }
+            return
+        }
+
+        val (mp, resolvedSilence) = prepared
+        if (generation != playGeneration) {
+            runCatching { mp.release() }
+            return
+        }
+
+        val duration = runCatching { mp.duration.toLong() }
+            .getOrDefault(track.durationMs)
+            .coerceAtLeast(track.durationMs)
+        val finalTrack = if (resolvedSilence != null && track.leadingSilenceMs != resolvedSilence) {
+            track.copy(leadingSilenceMs = resolvedSilence)
+        } else {
+            track
+        }
+        val startMs = MusicLeadingSilencePolicy.resolveStartMs(
+            track = finalTrack,
+            durationMs = duration,
+            mode = TrackStartMode.NORMAL
+        )
+
+        mp.setOnCompletionListener { advance(fromCompletion = true) }
+        mp.setOnErrorListener { _, _, _ ->
+            pauseInternal()
+            true
+        }
+        mp.setVolume(0f, 0f)
+        currentVolume = 0f
+
+        player = mp
+        registerBecomingNoisyReceiver()
+        _state.value = _state.value.copy(
+            currentTrack = finalTrack,
+            queueIndex = targetIndex,
+            isPlaying = true,
+            positionMs = startMs,
+            durationMs = duration
+        )
+        if (ctx != null && !finalTrack.isEphemeralStream) {
+            MusicLibraryStore.markPlayed(ctx, finalTrack.id)
+        }
+
+        beginPlaybackAt(mp, startMs, generation)
+    }
+
+    /** 先頭無音がある場合は start() 前に正確シークし、無音を1フレームも流さず鳴らし始める */
+    private fun beginPlaybackAt(mp: MediaPlayer, startMs: Long, generation: Long) {
+        if (startMs <= 0L) {
+            startPreparedPlayer(mp, generation)
+            return
+        }
+        val started = AtomicBoolean(false)
+        mp.setOnSeekCompleteListener { soughtMp ->
+            soughtMp.setOnSeekCompleteListener(null)
+            if (started.compareAndSet(false, true)) {
+                startPreparedPlayer(soughtMp, generation)
+            }
+        }
+        seekPlayerExact(mp, startMs)
+        // 一部環境で OnSeekCompleteListener が発火しない場合の安全フォールバック
+        scope.launch {
+            delay(SEEK_START_FALLBACK_MS)
+            if (started.compareAndSet(false, true)) {
+                runCatching { mp.setOnSeekCompleteListener(null) }
+                startPreparedPlayer(mp, generation)
+            }
+        }
+    }
+
+    private fun startPreparedPlayer(mp: MediaPlayer, generation: Long) {
+        if (generation != playGeneration || player !== mp) {
+            return
+        }
+        val ok = runCatching { mp.start() }.isSuccess
+        if (!ok) {
+            pauseInternal(immediate = true, abandonFocus = false)
+            return
+        }
+        appContext?.let { ctx ->
+            MusicAudioVisualizer.start(ctx, mp.audioSessionId)
+        }
+        startFadeIn(mp)
+        startTicker()
+    }
+
+    private fun handleLateSilence(generation: Long, trackId: String, detectedMs: Long) {
+        scope.launch {
+            if (generation != playGeneration) {
+                return@launch
+            }
+            val current = _state.value
+            val active = current.currentTrack ?: return@launch
+            if (active.id != trackId) {
+                return@launch
+            }
+            val updated = active.copy(leadingSilenceMs = detectedMs)
+            val targetMs = MusicLeadingSilencePolicy.resolveStartMs(
+                track = updated,
+                durationMs = current.durationMs,
+                mode = TrackStartMode.NORMAL
+            )
+            val mp = player
+            if (mp != null && current.isPlaying) {
+                val livePos = getLivePositionMs()
+                if (MusicLeadingSilencePolicy.shouldLateSkip(livePos, targetMs)) {
+                    seekPlayerExact(mp, targetMs)
+                    _state.value = current.copy(currentTrack = updated, positionMs = targetMs)
+                    return@launch
+                }
+            }
+            _state.value = current.copy(currentTrack = updated)
+        }
+    }
+
+    private fun lookupKnownSilenceMs(track: MusicTrack, file: File): Long {
+        if (track.leadingSilenceMs >= 0L) {
+            return track.leadingSilenceMs
+        }
+        val stored = MusicLibraryStore.leadingSilenceOf(track.id)
+        if (stored >= 0L) {
+            return stored
+        }
+        return MusicLeadingSilenceAnalyzer.cachedSilenceMs(file)
+            ?: MusicLeadingSilencePolicy.UNANALYZED_MS
+    }
+
+    private fun resolveCurrentStartMs(state: MusicPlaybackState): Long {
+        val active = state.currentTrack ?: return 0L
+        val knownSilence = lookupKnownSilenceMs(active, File(active.localPath))
+        val hydrated = if (knownSilence >= 0L) {
+            active.copy(leadingSilenceMs = knownSilence)
+        } else {
+            active
+        }
+        return MusicLeadingSilencePolicy.resolveStartMs(
+            track = hydrated,
+            durationMs = state.durationMs,
+            mode = TrackStartMode.NORMAL
+        )
+    }
+
+    private fun cancelPendingPrepare() {
+        playGeneration++
+        prepareJob?.cancel()
+        prepareJob = null
     }
 
     private fun advance(fromCompletion: Boolean) {
@@ -545,10 +756,20 @@ object MusicPlayerController {
         if (fromCompletion && currentState.playbackMode == PlaybackMode.REPEAT_ONE) {
             val activeTrack = currentState.currentTrack
             val mp = player
-            if (activeTrack != null && activeTrack.hasValidCustomLoop() && mp != null) {
-                seekPlayerExact(mp, activeTrack.loopStartMs)
+            if (activeTrack != null && mp != null) {
+                val startMode = if (activeTrack.hasValidCustomLoop()) {
+                    TrackStartMode.CUSTOM_LOOP
+                } else {
+                    TrackStartMode.RESTART
+                }
+                val targetMs = MusicLeadingSilencePolicy.resolveStartMs(
+                    track = activeTrack,
+                    durationMs = currentState.durationMs,
+                    mode = startMode
+                )
+                seekPlayerExact(mp, targetMs)
                 runCatching { mp.start() }
-                _state.value = currentState.copy(positionMs = activeTrack.loopStartMs, isPlaying = true)
+                _state.value = currentState.copy(positionMs = targetMs, isPlaying = true)
                 startTicker()
                 return
             }
@@ -578,6 +799,7 @@ object MusicPlayerController {
      *   3. 音声停止完了後に Visualizer ハードウェアを無効化（AudioFlinger の音量跳ね返りを防止）
      */
     private fun pauseInternal(immediate: Boolean = false, abandonFocus: Boolean = false) {
+        cancelPendingPrepare()
         stopTicker()
         fadeJob?.cancel()
         fadeJob = null

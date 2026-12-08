@@ -278,6 +278,7 @@ internal object MusicOnlineSearchService {
 
         val finalDuration = if (extracted.durationMs > 0L) extracted.durationMs else item.durationMs
         MusicFileHashCache.recordFileHash(app, destOgg)
+        val leadingSilenceMs = MusicLeadingSilenceAnalyzer.analyzeFile(destOgg, finalDuration)
 
         val newTrack = MusicTrack(
             id = trackId,
@@ -291,7 +292,8 @@ internal object MusicOnlineSearchService {
             thumbPath = savedThumb ?: extracted.thumbPath,
             driveFolderId = null,
             addedAtMs = System.currentTimeMillis(),
-            isEphemeralStream = false
+            isEphemeralStream = false,
+            leadingSilenceMs = leadingSilenceMs
         )
         MusicLibraryStore.upsertTrack(app, newTrack)
     }

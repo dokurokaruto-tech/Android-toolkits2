@@ -46,6 +46,7 @@ object MusicLibraryStore {
             }
         }
         MusicPlayerController.ensureRestored(app, _snapshot.value.tracks)
+        MusicLeadingSilenceAnalyzer.scheduleLibraryScan(app, _snapshot.value.tracks)
     }
 
     /** ストレージ設定変更や権限付与後に、現在の共有フォルダから再読み込みする */
@@ -56,6 +57,7 @@ object MusicLibraryStore {
             loaded = true
         }
         MusicPlayerController.ensureRestored(app, _snapshot.value.tracks)
+        MusicLeadingSilenceAnalyzer.scheduleLibraryScan(app, _snapshot.value.tracks)
     }
 
     private fun loadFromDiskLocked(app: Context) {
@@ -198,7 +200,8 @@ object MusicLibraryStore {
                     bgColorArgb = track.bgColorArgb ?: existing.bgColorArgb,
                     loopEnabled = track.loopEnabled || existing.loopEnabled,
                     loopStartMs = if (track.loopEndMs > 0L) track.loopStartMs else existing.loopStartMs,
-                    loopEndMs = if (track.loopEndMs > 0L) track.loopEndMs else existing.loopEndMs
+                    loopEndMs = if (track.loopEndMs > 0L) track.loopEndMs else existing.loopEndMs,
+                    leadingSilenceMs = resolveMergedSilenceMs(existing, track)
                 )
             } else {
                 track
@@ -238,7 +241,8 @@ object MusicLibraryStore {
                         bgColorArgb = track.bgColorArgb ?: existing.bgColorArgb,
                         loopEnabled = existing.loopEnabled,
                         loopStartMs = existing.loopStartMs,
-                        loopEndMs = existing.loopEndMs
+                        loopEndMs = existing.loopEndMs,
+                        leadingSilenceMs = resolveMergedSilenceMs(existing, track)
                     )
                 } else {
                     track
@@ -277,6 +281,41 @@ object MusicLibraryStore {
             )
         }
         CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
+    }
+
+    fun leadingSilenceOf(trackId: String): Long {
+        val track = _snapshot.value.tracks.firstOrNull { it.id == trackId } ?: return MusicLeadingSilencePolicy.UNANALYZED_MS
+        return track.leadingSilenceMs
+    }
+
+    /** 解析済みの先頭無音時間（ms）をローカルライブラリへ静かに永続化する */
+    fun updateLeadingSilence(context: Context, trackId: String, leadingSilenceMs: Long) {
+        val safeMs = leadingSilenceMs.coerceAtLeast(0L)
+        val current = _snapshot.value.tracks.firstOrNull { it.id == trackId } ?: return
+        if (current.leadingSilenceMs == safeMs) {
+            return
+        }
+        update(context, triggerAutoBackup = false) { snap ->
+            snap.copy(
+                tracks = snap.tracks.map { track ->
+                    if (track.id == trackId) {
+                        track.copy(leadingSilenceMs = safeMs)
+                    } else {
+                        track
+                    }
+                }
+            )
+        }
+    }
+
+    private fun resolveMergedSilenceMs(existing: MusicTrack, incoming: MusicTrack): Long {
+        if (incoming.leadingSilenceMs >= 0L) {
+            return incoming.leadingSilenceMs
+        }
+        if (existing.localPath == incoming.localPath) {
+            return existing.leadingSilenceMs
+        }
+        return MusicLeadingSilencePolicy.UNANALYZED_MS
     }
 
     fun updateTrackDriveId(context: Context, trackId: String, driveFileId: String) {
@@ -700,6 +739,7 @@ object MusicLibraryStore {
                     put("loopStartMs", t.loopStartMs)
                     put("loopEndMs", t.loopEndMs)
                     put("titleEditedLocally", t.titleEditedLocally)
+                    put("leadingSilenceMs", t.leadingSilenceMs)
                 })
             }
         })
@@ -782,7 +822,11 @@ object MusicLibraryStore {
                             loopEnabled = o.optBoolean("loopEnabled", false),
                             loopStartMs = o.optLong("loopStartMs", 0L),
                             loopEndMs = o.optLong("loopEndMs", 0L),
-                            titleEditedLocally = o.optBoolean("titleEditedLocally", false)
+                            titleEditedLocally = o.optBoolean("titleEditedLocally", false),
+                            leadingSilenceMs = o.optLong(
+                                "leadingSilenceMs",
+                                MusicLeadingSilencePolicy.UNANALYZED_MS
+                            )
                         )
                     )
                 }

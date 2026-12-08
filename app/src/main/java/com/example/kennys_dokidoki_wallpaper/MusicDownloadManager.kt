@@ -266,6 +266,7 @@ object MusicDownloadManager {
         )
 
         val fileTitle = entry.name.substringBeforeLast('.').trim().ifEmpty { meta.title }
+        val leadingSilenceMs = MusicLeadingSilenceAnalyzer.analyzeFile(audioFile, meta.durationMs)
         return MusicTrack(
             id = trackId,
             driveFileId = entry.id,
@@ -278,7 +279,8 @@ object MusicDownloadManager {
             thumbPath = meta.thumbPath,
             driveFolderId = folderId,
             isFavorite = false,
-            addedAtMs = System.currentTimeMillis()
+            addedAtMs = System.currentTimeMillis(),
+            leadingSilenceMs = leadingSilenceMs
         )
     }
 }

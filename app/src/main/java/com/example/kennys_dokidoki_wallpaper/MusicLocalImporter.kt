@@ -53,6 +53,7 @@ internal object MusicLocalImporter {
                     fallbackAlbum = "Local Songs"
                 )
                 val fileTitle = fileName.substringBeforeLast('.').trim().ifEmpty { meta.title }
+                val leadingSilenceMs = MusicLeadingSilenceAnalyzer.analyzeFile(destFile, meta.durationMs)
                 MusicLibraryStore.upsertTrack(
                     app,
                     MusicTrack(
@@ -67,7 +68,8 @@ internal object MusicLocalImporter {
                         thumbPath = meta.thumbPath,
                         driveFolderId = null,
                         isFavorite = false,
-                        addedAtMs = System.currentTimeMillis()
+                        addedAtMs = System.currentTimeMillis(),
+                        leadingSilenceMs = leadingSilenceMs
                     )
                 )
                 imported++

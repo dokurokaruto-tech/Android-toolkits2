@@ -163,7 +163,7 @@ internal object PersistentStorageResolver {
 
     fun hasAllFilesAccess(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return Environment.isExternalStorageManager()
+            return runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
         }
         return true
     }
@@ -704,8 +704,9 @@ internal object PersistentStorageResolver {
     }
 
     private fun detectRemovableRoot(app: Context): File? {
-        val dirs = app.getExternalFilesDirs(null)
-        val primaryPath = Environment.getExternalStorageDirectory().absolutePath
+        val dirs = runCatching { app.getExternalFilesDirs(null) }.getOrNull() ?: return null
+        val primaryPath = runCatching { Environment.getExternalStorageDirectory().absolutePath }
+            .getOrNull() ?: return null
         for (dir in dirs) {
             if (dir == null) {
                 continue

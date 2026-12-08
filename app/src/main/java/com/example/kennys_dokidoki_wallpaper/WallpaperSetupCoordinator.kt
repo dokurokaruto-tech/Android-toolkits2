@@ -114,12 +114,12 @@ object WallpaperSetupCoordinator {
                 if (flagged != null) {
                     return flagged
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
         return try {
             manager.wallpaperInfo
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -130,12 +130,15 @@ object WallpaperSetupCoordinator {
             val method = manager.javaClass.getMethod("setWallpaperComponent", ComponentName::class.java)
             method.invoke(manager, ComponentName(context, MyWallpaperService::class.java))
             true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
 
     private fun showPrompt(activity: Activity, onFinished: () -> Unit) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            return
+        }
         val md3 = Md3PopupDialog.wrap(activity)
         val dialog = MaterialAlertDialogBuilder(
             md3,
@@ -153,7 +156,10 @@ object WallpaperSetupCoordinator {
                 onFinished()
             }
         }
-        dialog.show()
+        val shown = runCatching { dialog.show() }.isSuccess
+        if (!shown) {
+            return
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             ?.setTextColor(POSITIVE_BTN_COLOR)
     }
