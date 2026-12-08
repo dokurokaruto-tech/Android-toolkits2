@@ -36,10 +36,12 @@ class KennysApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         ImageMemoryGovernor.onTrimMemory(this, level)
+        MusicPlayerController.onTrimMemory(level)
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         ImageMemoryGovernor.onLowMemory(this)
+        MusicPlayerController.onLowMemory()
     }
 }

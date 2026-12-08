@@ -1,6 +1,7 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -16,14 +17,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
@@ -65,6 +63,7 @@ object MusicPlayerController {
     private val playHistory = ArrayDeque<Int>()
     private var originalQueue: List<MusicTrack> = emptyList()
     private var player: MediaPlayer? = null
+    private var activeSlot: PreparedTrackSlot? = null
     private var prepareJob: Job? = null
     private var playGeneration: Long = 0L
     private var tickerJob: Job? = null
@@ -211,6 +210,7 @@ object MusicPlayerController {
             queueLabel = queueLabel.ifBlank { "Local Songs" }
         )
         persistCurrentState()
+        refreshPreloadWindow()
     }
 
     /** 現在の再生モード（Shuffle / Repeat One / Repeat All）を保ったままキューを丸ごと切り替える */
@@ -365,6 +365,7 @@ object MusicPlayerController {
             queueIndex = newCur
         )
         persistCurrentState()
+        refreshPreloadWindow()
     }
 
     private fun applyPlaybackMode(nextMode: PlaybackMode) {
@@ -410,6 +411,7 @@ object MusicPlayerController {
             repeatMode = if (nextMode == PlaybackMode.REPEAT_ONE) RepeatMode.ONE else RepeatMode.ALL
         )
         persistCurrentState()
+        refreshPreloadWindow()
     }
 
     /** ライブラリの更新（お気に入り切替・削除など）を再生中状態へ反映する（一時ストリーム曲は維持） */
@@ -447,7 +449,18 @@ object MusicPlayerController {
         val currentIdChanged = updatedTrack?.id != current.currentTrack?.id
         if (queueIdsChanged || currentIdChanged || newIndex != current.queueIndex) {
             persistCurrentState()
+            refreshPreloadWindow()
         }
+    }
+
+    fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            MusicTrackMemoryPool.clearStandby()
+        }
+    }
+
+    fun onLowMemory() {
+        MusicTrackMemoryPool.clearStandby()
     }
 
     fun stop() {
@@ -456,6 +469,7 @@ object MusicPlayerController {
         stopTicker()
         unregisterBecomingNoisyReceiver()
         releasePlayer()
+        MusicTrackMemoryPool.clearAll()
         abandonAudioFocus()
         playHistory.clear()
         originalQueue = emptyList()
@@ -505,14 +519,31 @@ object MusicPlayerController {
             }
         }
 
+        val windowPlan = MusicPreloadWindowPolicy.buildWindowPlan(queue, targetIndex)
         cancelPendingPrepare()
         stopTicker()
-        releasePlayer()
+        parkOrReleaseActive(windowPlan.keepTrackIds)
+        MusicTrackMemoryPool.evictOutside(windowPlan.keepTrackIds)
         if (!requestAudioFocus()) {
             return
         }
 
         val generation = playGeneration
+        val ctx = appContext
+        val standbySlot = MusicTrackMemoryPool.takeStandby(track, file)
+        if (standbySlot != null) {
+            activateReadySlot(
+                slot = standbySlot,
+                track = track,
+                file = file,
+                queue = queue,
+                targetIndex = targetIndex,
+                generation = generation,
+                ctx = ctx
+            )
+            return
+        }
+
         val knownSilenceMs = lookupKnownSilenceMs(track, file)
         val initialTrack = if (knownSilenceMs >= 0L && track.leadingSilenceMs != knownSilenceMs) {
             track.copy(leadingSilenceMs = knownSilenceMs)
@@ -535,81 +566,113 @@ object MusicPlayerController {
         )
         persistCurrentState()
 
-        val ctx = appContext
-        if (ctx != null) {
-            MusicLeadingSilenceAnalyzer.prefetchQueue(ctx, queue, targetIndex)
-        }
-
         prepareJob = scope.launch {
             prepareAndStartTrack(
                 generation = generation,
                 track = initialTrack,
                 file = file,
+                queue = queue,
                 targetIndex = targetIndex,
                 ctx = ctx
             )
         }
     }
 
+    /** 待機スロット（次曲／前曲）から即時昇格して 0ms I/O で再生を開始する */
+    private fun activateReadySlot(
+        slot: PreparedTrackSlot,
+        track: MusicTrack,
+        file: File,
+        queue: List<MusicTrack>,
+        targetIndex: Int,
+        generation: Long,
+        ctx: Context?
+    ) {
+        val knownSilence = lookupKnownSilenceMs(track, file)
+        val effectiveSilence = if (knownSilence >= 0L) knownSilence else slot.leadingSilenceMs
+        val finalTrack = if (effectiveSilence >= 0L && track.leadingSilenceMs != effectiveSilence) {
+            track.copy(leadingSilenceMs = effectiveSilence)
+        } else {
+            track
+        }
+        val duration = slot.durationMs.coerceAtLeast(finalTrack.durationMs)
+        val startMs = MusicLeadingSilencePolicy.resolveStartMs(
+            track = finalTrack,
+            durationMs = duration,
+            mode = TrackStartMode.NORMAL
+        )
+
+        val mp = slot.mediaPlayer
+        mp.setOnCompletionListener { advance(fromCompletion = true) }
+        mp.setOnErrorListener { _, _, _ ->
+            pauseInternal()
+            true
+        }
+        mp.setVolume(0f, 0f)
+        currentVolume = 0f
+
+        activeSlot = slot
+        player = mp
+        MusicTrackMemoryPool.registerActive(slot)
+        registerBecomingNoisyReceiver()
+
+        _state.value = _state.value.copy(
+            currentTrack = finalTrack,
+            queueIndex = targetIndex,
+            isPlaying = true,
+            positionMs = startMs,
+            durationMs = duration
+        )
+        persistCurrentState()
+        if (ctx != null && !finalTrack.isEphemeralStream) {
+            MusicLibraryStore.markPlayed(ctx, finalTrack.id)
+        }
+
+        if (slot.isParkedAtStart && slot.preparedStartMs == startMs) {
+            startPreparedPlayer(mp, generation)
+        } else {
+            beginPlaybackAt(mp, startMs, generation)
+        }
+        MusicTrackMemoryPool.schedulePreload(ctx, queue, targetIndex, finalTrack.id)
+    }
+
     private suspend fun prepareAndStartTrack(
         generation: Long,
         track: MusicTrack,
         file: File,
+        queue: List<MusicTrack>,
         targetIndex: Int,
         ctx: Context?
     ) {
         val prepared = runCatching {
-            withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val silenceDeferred = async {
-                        MusicLeadingSilenceAnalyzer.resolveWithBudget(
-                            context = ctx,
-                            track = track,
-                            file = file,
-                            durationMs = track.durationMs,
-                            budgetMs = INITIAL_ANALYZE_BUDGET_MS,
-                            onLateResolved = { lateMs ->
-                                handleLateSilence(generation, track.id, lateMs)
-                            }
-                        )
-                    }
-                    val mp = MediaPlayer()
-                    try {
-                        mp.setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                .build()
-                        )
-                        mp.setDataSource(file.absolutePath)
-                        mp.prepare()
-                    } catch (e: Exception) {
-                        runCatching { mp.release() }
-                        throw e
-                    }
-                    val resolvedSilence = silenceDeferred.await()
-                    mp to resolvedSilence
+            MusicTrackMemoryPool.prepareFreshSlot(
+                context = ctx,
+                track = track,
+                file = file,
+                budgetMs = INITIAL_ANALYZE_BUDGET_MS,
+                onLateSilence = { lateMs ->
+                    handleLateSilence(generation, track.id, lateMs)
                 }
-            }
+            )
         }.getOrNull()
 
         if (prepared == null) {
             if (generation == playGeneration) {
+                activeSlot = null
                 player = null
                 _state.value = _state.value.copy(isPlaying = false)
             }
             return
         }
 
-        val (mp, resolvedSilence) = prepared
+        val (slot, resolvedSilence) = prepared
+        val mp = slot.mediaPlayer
         if (generation != playGeneration) {
             runCatching { mp.release() }
             return
         }
 
-        val duration = runCatching { mp.duration.toLong() }
-            .getOrDefault(track.durationMs)
-            .coerceAtLeast(track.durationMs)
+        val duration = slot.durationMs.coerceAtLeast(track.durationMs)
         val finalTrack = if (resolvedSilence != null && track.leadingSilenceMs != resolvedSilence) {
             track.copy(leadingSilenceMs = resolvedSilence)
         } else {
@@ -629,7 +692,9 @@ object MusicPlayerController {
         mp.setVolume(0f, 0f)
         currentVolume = 0f
 
+        activeSlot = slot
         player = mp
+        MusicTrackMemoryPool.registerActive(slot)
         registerBecomingNoisyReceiver()
         _state.value = _state.value.copy(
             currentTrack = finalTrack,
@@ -643,6 +708,55 @@ object MusicPlayerController {
         }
 
         beginPlaybackAt(mp, startMs, generation)
+        // 現在曲の再生開始直後に「次曲 → 前曲」の順でメモリへ先読みする
+        MusicTrackMemoryPool.schedulePreload(ctx, queue, targetIndex, finalTrack.id)
+    }
+
+    /** 直前まで再生していた曲が保持ウィンドウ内（距離1）なら捨てずに待機スロットへ戻す */
+    private fun parkOrReleaseActive(keepIds: Set<String>) {
+        fadeJob?.cancel()
+        fadeJob = null
+        unregisterBecomingNoisyReceiver()
+        MusicAudioVisualizer.release()
+        currentVolume = 1f
+
+        val prevSlot = activeSlot
+        val prevMp = player
+        activeSlot = null
+        player = null
+
+        if (prevSlot != null) {
+            MusicTrackMemoryPool.parkActive(prevSlot, keepIds)
+            return
+        }
+        if (prevMp != null) {
+            runCatching {
+                prevMp.setVolume(0f, 0f)
+                if (prevMp.isPlaying) {
+                    prevMp.stop()
+                }
+                prevMp.release()
+            }
+        }
+    }
+
+    private fun refreshPreloadWindow() {
+        val current = _state.value
+        if (current.queue.isEmpty() || current.queueIndex !in current.queue.indices) {
+            MusicTrackMemoryPool.clearStandby()
+            return
+        }
+        if (player == null && !current.isPlaying) {
+            val plan = MusicPreloadWindowPolicy.buildWindowPlan(current.queue, current.queueIndex)
+            MusicTrackMemoryPool.evictOutside(plan.keepTrackIds)
+            return
+        }
+        MusicTrackMemoryPool.schedulePreload(
+            context = appContext,
+            queue = current.queue,
+            currentIndex = current.queueIndex,
+            activeTrackId = current.currentTrack?.id
+        )
     }
 
     /** 先頭無音がある場合は start() 前に正確シークし、無音を1フレームも流さず鳴らし始める */
@@ -947,6 +1061,7 @@ object MusicPlayerController {
         fadeJob?.cancel()
         fadeJob = null
         unregisterBecomingNoisyReceiver()
+        activeSlot = null
         val mp = player
         player = null
         if (mp != null) {
