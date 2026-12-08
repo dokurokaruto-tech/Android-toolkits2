@@ -131,52 +131,6 @@ object OggVorbisTagWriter {
         }.getOrDefault(OggCustomMeta())
     }
 
-    /**
-     * 既存コメント（曲名・カバー・ループ・タグ等）を一切変更せず、
-     * イントロスキップ時間のみを OGG ヘッダーへ埋め込む。既に同値なら書き換えない。
-     */
-    fun updateIntroSkipTag(oggFile: File, leadingSilenceMs: Long): Boolean {
-        if (!oggFile.isFile || !oggFile.name.endsWith(".ogg", ignoreCase = true)) {
-            return false
-        }
-        val safeMs = leadingSilenceMs.coerceAtLeast(0L)
-        val existingMeta = readCustomMeta(oggFile)
-        if (existingMeta.hasLeadingSilenceTag && existingMeta.leadingSilenceMs == safeMs) {
-            return false
-        }
-
-        val raw = oggFile.readBytes()
-        val pages = parsePages(raw)
-        if (pages.size < 2) {
-            return false
-        }
-        val idPage = pages[0]
-        val isOpus = isOpusHeadPage(idPage)
-        val expectedHeaderCount = if (isOpus) 1 else 2
-        val (headerPackets, audioPageStartIndex) = extractHeaderPackets(pages, expectedHeaderCount)
-        if (headerPackets.size < expectedHeaderCount) {
-            return false
-        }
-
-        val (vendor, existingComments) = parseCommentPacket(headerPackets[0], isOpus)
-        val updatedComments = ArrayList<Pair<String, String>>(existingComments.size + 1)
-        for ((k, v) in existingComments) {
-            if (!k.equals(KEY_INTRO_SKIP_MS, ignoreCase = true)) {
-                updatedComments.add(k to v)
-            }
-        }
-        updatedComments.add(KEY_INTRO_SKIP_MS to safeMs.toString())
-
-        val newCommentPacket = serializeCommentPacket(vendor, updatedComments, isOpus)
-        val rebuiltHeaders = if (isOpus) {
-            listOf(newCommentPacket)
-        } else {
-            listOf(newCommentPacket, headerPackets[1])
-        }
-        writeRebuiltOgg(oggFile, idPage, rebuiltHeaders, pages, audioPageStartIndex)
-        return true
-    }
-
     fun updateTags(
         oggFile: File,
         title: String,

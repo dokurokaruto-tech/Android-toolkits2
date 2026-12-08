@@ -325,10 +325,34 @@ internal object MusicDriveDiffDialog {
             }
         }
 
-        val adapter = UnifiedSyncAdapter(
+        val inspectingKeys = ConcurrentHashMap.newKeySet<String>()
+        lateinit var adapter: UnifiedSyncAdapter
+        adapter = UnifiedSyncAdapter(
             accentColor = accent,
             remoteThumbPaths = remoteThumbPaths,
-            onRowChanged = { refreshExecuteButton() }
+            inspectingKeys = inspectingKeys,
+            onRowChanged = { refreshExecuteButton() },
+            onInspectDetail = { item, adapterPos ->
+                val cand = item.diffCandidate ?: return@UnifiedSyncAdapter
+                val key = item.syncKey()
+                if (!inspectingKeys.add(key)) {
+                    return@UnifiedSyncAdapter
+                }
+                adapter.notifyItemChanged(adapterPos)
+                scope.launch {
+                    val detailed = MusicDriveDiffSync.inspectCandidateDetail(context, cand)
+                    inspectingKeys.remove(key)
+                    if (detailed != null) {
+                        item.diffCandidate = detailed
+                    } else {
+                        Toast.makeText(context, "詳細情報の取得に失敗しました", Toast.LENGTH_SHORT).show()
+                    }
+                    val curPos = rows.indexOfFirst { it is SyncRow.Audio && it.item.syncKey() == key }
+                    if (curPos >= 0) {
+                        adapter.notifyItemChanged(curPos)
+                    }
+                }
+            }
         )
         gridLm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
             override fun getSpanSize(position: Int): Int {
@@ -711,7 +735,9 @@ internal object MusicDriveDiffDialog {
     private class UnifiedSyncAdapter(
         private val accentColor: Int,
         private val remoteThumbPaths: Map<String, String>,
-        private val onRowChanged: () -> Unit
+        private val inspectingKeys: Set<String>,
+        private val onRowChanged: () -> Unit,
+        private val onInspectDetail: (UnifiedSyncItem, Int) -> Unit
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         companion object {
@@ -891,7 +917,7 @@ internal object MusicDriveDiffDialog {
                 setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
             }
             val tvSub = TextView(ctx).apply {
-                text = "Drive DB のタグ・アーティスト・アルバム変更を反映"
+                text = "Drive DB のタグ・ループ・冒頭無音・メタデータ変更を反映"
                 textSize = 12f
                 setTextColor(COLOR_SECONDARY)
                 setPadding(0, (2 * dp).toInt(), 0, 0)
@@ -1037,6 +1063,28 @@ internal object MusicDriveDiffDialog {
             }
             card.addView(tvReasons)
 
+            val btnInspectDetail = TextView(ctx).apply {
+                text = "詳細を確認"
+                textSize = 12f
+                setTextColor(accentColor)
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                minHeight = (36 * dp).toInt()
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(0x1FFA2D48)
+                }
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = (8 * dp).toInt()
+                }
+            }
+            card.addView(btnInspectDetail)
+
             val progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 100
                 progress = 0
@@ -1063,6 +1111,7 @@ internal object MusicDriveDiffDialog {
                 beforeArt,
                 afterArt,
                 tvReasons,
+                btnInspectDetail,
                 progressBar
             )
         }
@@ -1226,6 +1275,26 @@ internal object MusicDriveDiffDialog {
                     val isQueued = itemKey in queuedKeys
                     val activePct = itemProgress[itemKey]
                     val isFailed = itemKey in failedKeys
+                    val isInspecting = itemKey in inspectingKeys
+                    val canInspect = item.kind == SyncItemKind.MODIFIED &&
+                        item.diffCandidate?.contentChanged == true &&
+                        item.diffCandidate?.previewStatus != DiffPreviewStatus.LOADED &&
+                        !isQueued
+                    if (canInspect) {
+                        h.btnInspectDetail.visibility = View.VISIBLE
+                        h.btnInspectDetail.isEnabled = !isInspecting
+                        h.btnInspectDetail.alpha = if (isInspecting) 0.55f else 1f
+                        h.btnInspectDetail.text = if (isInspecting) "詳細を取得中..." else "詳細を確認"
+                        h.btnInspectDetail.setOnClickListener {
+                            val pos = h.bindingAdapterPosition
+                            if (pos != RecyclerView.NO_POSITION) {
+                                onInspectDetail(item, pos)
+                            }
+                        }
+                    } else {
+                        h.btnInspectDetail.visibility = View.GONE
+                        h.btnInspectDetail.setOnClickListener(null)
+                    }
                     val (pillText, pillBg, pillFg) = when {
                         isFailed -> Triple("失敗", 0x26FF453A, COLOR_DANGER)
                         activePct != null -> Triple("同期中 ${activePct}%", 0x2630D158, COLOR_SUCCESS)
@@ -1263,7 +1332,9 @@ internal object MusicDriveDiffDialog {
                         }
                         item.cycleAction()
                         val pos = h.bindingAdapterPosition
-                        if (pos != RecyclerView.NO_POSITION) notifyItemChanged(pos)
+                        if (pos != RecyclerView.NO_POSITION) {
+                            notifyItemChanged(pos)
+                        }
                         onRowChanged()
                     }
                 }
@@ -1376,6 +1447,7 @@ internal object MusicDriveDiffDialog {
             val beforeArt: ArtColumn,
             val afterArt: ArtColumn,
             val tvReasons: TextView,
+            val btnInspectDetail: TextView,
             val progressBar: ProgressBar
         ) : RecyclerView.ViewHolder(itemView)
     }

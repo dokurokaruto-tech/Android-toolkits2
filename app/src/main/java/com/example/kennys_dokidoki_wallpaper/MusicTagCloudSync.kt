@@ -16,13 +16,26 @@ internal data class TrackTagChange(
     val oldArtist: String = "",
     val newArtist: String = "",
     val oldAlbum: String = "",
-    val newAlbum: String = ""
+    val newAlbum: String = "",
+    val oldLoopEnabled: Boolean = false,
+    val newLoopEnabled: Boolean = false,
+    val oldLoopStartMs: Long = 0L,
+    val newLoopStartMs: Long = 0L,
+    val oldLoopEndMs: Long = 0L,
+    val newLoopEndMs: Long = 0L,
+    val oldLeadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS,
+    val newLeadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS
 ) {
     val tagsChanged: Boolean
         get() = oldTags.map { it.trim().lowercase(Locale.ROOT) }.toSet() !=
             newTags.map { it.trim().lowercase(Locale.ROOT) }.toSet()
     val artistChanged: Boolean get() = oldArtist != newArtist
     val albumChanged: Boolean get() = oldAlbum != newAlbum
+    val loopChanged: Boolean
+        get() = oldLoopEnabled != newLoopEnabled ||
+            oldLoopStartMs != newLoopStartMs ||
+            oldLoopEndMs != newLoopEndMs
+    val leadingSilenceChanged: Boolean get() = oldLeadingSilenceMs != newLeadingSilenceMs
 }
 
 internal data class MusicTagSyncDiff(
@@ -94,6 +107,16 @@ internal data class MusicTagSyncDiff(
                 if (ch.oldFavorite != ch.newFavorite) {
                     sb.append(if (ch.newFavorite) "    ★お気に入り追加\n" else "    ★お気に入り解除\n")
                 }
+                if (ch.loopChanged) {
+                    val oldLoop = formatLoopSummary(ch.oldLoopEnabled, ch.oldLoopStartMs, ch.oldLoopEndMs)
+                    val newLoop = formatLoopSummary(ch.newLoopEnabled, ch.newLoopStartMs, ch.newLoopEndMs)
+                    sb.append("    ループ: ").append(oldLoop).append(" → ").append(newLoop).append("\n")
+                }
+                if (ch.leadingSilenceChanged) {
+                    val oldSkip = formatSilenceSummary(ch.oldLeadingSilenceMs)
+                    val newSkip = formatSilenceSummary(ch.newLeadingSilenceMs)
+                    sb.append("    冒頭無音スキップ: ").append(oldSkip).append(" → ").append(newSkip).append("\n")
+                }
             }
             if (trackTagChanges.size > preview.size) {
                 sb.append("  ...ほか ${trackTagChanges.size - preview.size} 曲\n")
@@ -101,19 +124,46 @@ internal data class MusicTagSyncDiff(
         }
         return sb.toString().trim()
     }
+
+    private fun formatLoopSummary(enabled: Boolean, startMs: Long, endMs: Long): String {
+        if (!enabled) {
+            return "OFF"
+        }
+        return "${formatLoopMs(startMs)}〜${formatLoopMs(endMs)}"
+    }
+
+    private fun formatLoopMs(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        val totalSec = safe / 1000L
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        val hundredths = (safe % 1000L) / 10L
+        return String.format(Locale.US, "%d:%02d.%02d", min, sec, hundredths)
+    }
+
+    private fun formatSilenceSummary(ms: Long): String {
+        if (ms < 0L) {
+            return "未解析"
+        }
+        return MusicLeadingSilencePolicy.formatSkipSeconds(ms)
+    }
 }
 
 /**
- * Google Drive 上の user data/music/music_library_latest.json から
- * タグ・Favorite List・お気に入り・並び順のみを安全に差分検出し、
- * ユーザーの Go サイン後に端末ライブラリへ逆輸入するサービス。
- * （localPath / artPath / thumbPath / loop 設定など端末固有データは一切壊さない）
+ * Google Drive 上の user data/music/music_library_latest.json / music_tags_pc.json から
+ * タグ・Favorite List・お気に入り・並び順・ループ設定・冒頭無音スキップ時間を差分検出し、
+ * ユーザーの Go サイン後に端末ライブラリへ安全に反映するサービス。
+ * （localPath / artPath / thumbPath など端末固有パスは一切壊さない）
  */
 internal object MusicTagCloudSync {
 
     private const val PREFS_NAME = "music_tag_cloud_sync_prefs"
     private const val KEY_LAST_APPLIED_PC_MS = "last_applied_pc_tags_ms_v2"
     private const val PC_SYNC_FILE = "music_tags_pc.json"
+    private const val KEY_LOOP_ENABLED = "loopEnabled"
+    private const val KEY_LOOP_START_MS = "loopStartMs"
+    private const val KEY_LOOP_END_MS = "loopEndMs"
+    private const val KEY_LEADING_SILENCE_MS = "leadingSilenceMs"
 
     private data class RemoteTrackTagEntry(
         val id: String,
@@ -122,7 +172,11 @@ internal object MusicTagCloudSync {
         val artist: String,
         val album: String,
         val tags: List<String>,
-        val isFavorite: Boolean
+        val isFavorite: Boolean,
+        val loopEnabled: Boolean? = null,
+        val loopStartMs: Long? = null,
+        val loopEndMs: Long? = null,
+        val leadingSilenceMs: Long? = null
     )
 
     suspend fun fetchTagDiff(context: Context): Pair<MusicTagSyncDiff?, String?> = withContext(Dispatchers.IO) {
@@ -228,7 +282,25 @@ internal object MusicTagCloudSync {
                 val album = o.optString("album").trim()
                 val tags = parseTagList(o.optJSONArray("tags"))
                 val isFav = o.optBoolean("isFavorite", false)
-                remoteEntries.add(RemoteTrackTagEntry(id, fid, title, artist, album, tags, isFav))
+                val loopEnabled = optNullableBoolean(o, KEY_LOOP_ENABLED)
+                val loopStartMs = optNullableNonNegLong(o, KEY_LOOP_START_MS)
+                val loopEndMs = optNullableNonNegLong(o, KEY_LOOP_END_MS)
+                val leadingSilenceMs = optNullableLong(o, KEY_LEADING_SILENCE_MS)
+                remoteEntries.add(
+                    RemoteTrackTagEntry(
+                        id = id,
+                        driveFileId = fid,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        tags = tags,
+                        isFavorite = isFav,
+                        loopEnabled = loopEnabled,
+                        loopStartMs = loopStartMs,
+                        loopEndMs = loopEndMs,
+                        leadingSilenceMs = leadingSilenceMs
+                    )
+                )
             }
         }
 
@@ -236,9 +308,15 @@ internal object MusicTagCloudSync {
         val byId = HashMap<String, RemoteTrackTagEntry>()
         val byTitle = HashMap<String, RemoteTrackTagEntry>()
         for (e in remoteEntries) {
-            if (!e.driveFileId.isNullOrBlank()) byDriveId.putIfAbsent(e.driveFileId, e)
-            if (e.id.isNotEmpty()) byId.putIfAbsent(e.id, e)
-            if (e.title.isNotEmpty()) byTitle.putIfAbsent(e.title.lowercase(Locale.ROOT), e)
+            if (!e.driveFileId.isNullOrBlank()) {
+                byDriveId.putIfAbsent(e.driveFileId, e)
+            }
+            if (e.id.isNotEmpty()) {
+                byId.putIfAbsent(e.id, e)
+            }
+            if (e.title.isNotEmpty()) {
+                byTitle.putIfAbsent(e.title.lowercase(Locale.ROOT), e)
+            }
         }
 
         val trackChanges = ArrayList<TrackTagChange>()
@@ -251,10 +329,22 @@ internal object MusicTagCloudSync {
             val newNorm = normalizeTagSet(matched.tags)
             val nextArtist = if (matched.artist.isNotEmpty()) matched.artist else t.artist
             val nextAlbum = if (matched.album.isNotEmpty()) matched.album else t.album
+            val nextLoopEnabled = matched.loopEnabled ?: t.loopEnabled
+            val nextLoopStartMs = matched.loopStartMs ?: t.loopStartMs
+            val nextLoopEndMs = matched.loopEndMs ?: t.loopEndMs
+            val nextLeadingSilenceMs = resolveNextSilenceMs(t.leadingSilenceMs, matched.leadingSilenceMs)
+
+            val loopChanged = nextLoopEnabled != t.loopEnabled ||
+                nextLoopStartMs != t.loopStartMs ||
+                nextLoopEndMs != t.loopEndMs
+            val silenceChanged = nextLeadingSilenceMs != t.leadingSilenceMs
+
             if (oldNorm != newNorm ||
                 t.isFavorite != matched.isFavorite ||
                 nextArtist != t.artist ||
-                nextAlbum != t.album
+                nextAlbum != t.album ||
+                loopChanged ||
+                silenceChanged
             ) {
                 trackChanges.add(
                     TrackTagChange(
@@ -267,7 +357,15 @@ internal object MusicTagCloudSync {
                         oldArtist = t.artist,
                         newArtist = nextArtist,
                         oldAlbum = t.album,
-                        newAlbum = nextAlbum
+                        newAlbum = nextAlbum,
+                        oldLoopEnabled = t.loopEnabled,
+                        newLoopEnabled = nextLoopEnabled,
+                        oldLoopStartMs = t.loopStartMs,
+                        newLoopStartMs = nextLoopStartMs,
+                        oldLoopEndMs = t.loopEndMs,
+                        newLoopEndMs = nextLoopEndMs,
+                        oldLeadingSilenceMs = t.leadingSilenceMs,
+                        newLeadingSilenceMs = nextLeadingSilenceMs
                     )
                 )
             }
@@ -315,7 +413,11 @@ internal object MusicTagCloudSync {
                     artist = ch.newArtist,
                     album = ch.newAlbum,
                     tags = ch.newTags,
-                    isFavorite = ch.newFavorite
+                    isFavorite = ch.newFavorite,
+                    loopEnabled = ch.newLoopEnabled,
+                    loopStartMs = ch.newLoopStartMs,
+                    loopEndMs = ch.newLoopEndMs,
+                    leadingSilenceMs = ch.newLeadingSilenceMs
                 )
             } else {
                 track
@@ -336,8 +438,41 @@ internal object MusicTagCloudSync {
         )
     }
 
+    private fun resolveNextSilenceMs(localMs: Long, remoteMs: Long?): Long {
+        if (remoteMs == null || remoteMs < 0L) {
+            return localMs
+        }
+        return remoteMs
+    }
+
+    private fun optNullableBoolean(obj: JSONObject, key: String): Boolean? {
+        if (!obj.has(key) || obj.isNull(key)) {
+            return null
+        }
+        return obj.optBoolean(key)
+    }
+
+    private fun optNullableLong(obj: JSONObject, key: String): Long? {
+        if (!obj.has(key) || obj.isNull(key)) {
+            return null
+        }
+        val raw = obj.opt(key)
+        return when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull()
+            else -> null
+        }
+    }
+
+    private fun optNullableNonNegLong(obj: JSONObject, key: String): Long? {
+        val value = optNullableLong(obj, key) ?: return null
+        return if (value >= 0L) value else null
+    }
+
     private fun parseTagList(arr: org.json.JSONArray?): List<String> {
-        if (arr == null) return emptyList()
+        if (arr == null) {
+            return emptyList()
+        }
         val out = ArrayList<String>(arr.length())
         val seen = HashSet<String>()
         for (i in 0 until arr.length()) {

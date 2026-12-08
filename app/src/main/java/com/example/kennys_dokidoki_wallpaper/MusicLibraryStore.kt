@@ -322,7 +322,7 @@ object MusicLibraryStore {
                 }
             )
         }
-        if (mode == SilenceUpdateMode.USER_EDIT || safeMs > 0L) {
+        if (mode == SilenceUpdateMode.USER_EDIT) {
             CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
         }
     }

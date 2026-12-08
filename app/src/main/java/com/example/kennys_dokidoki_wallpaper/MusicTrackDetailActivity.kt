@@ -755,8 +755,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         val audioNeedsRewrite = title != originalTrack.title ||
             artist != originalTrack.artist ||
             album != originalTrack.album ||
-            pendingCoverBytes != null ||
-            introSkipChanged
+            pendingCoverBytes != null
 
         setBusy(UiBusyState.BUSY, "Saving to device...")
         lifecycleScope.launch {
@@ -772,20 +771,14 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                         newAlbum = album,
                         newCoverRawBytes = pendingCoverBytes,
                         customMeta = OggCustomMeta(
-                            loopEnabled = loopEnabled,
-                            loopStartMs = loopStartMs,
-                            loopEndMs = loopEndMs,
                             tags = customTags.toList(),
-                            hasLoopTags = true,
-                            hasCustomTags = true,
-                            leadingSilenceMs = introSkipMs,
-                            hasLeadingSilenceTag = true
+                            hasCustomTags = true
                         )
                     )
                     trackId = result.track.id
                     embeddedInAudio = result.embeddedInAudio
                 } else {
-                    // ループ時間・カスタムタグのみの変更は音声ファイルを書き換えず、Drive 再アップロードを避ける
+                    // ループ時間・冒頭無音スキップ・カスタムタグのみの変更は JSON のみ更新し、音声ファイル再アップロードを避ける
                     trackId = originalTrack.id
                     embeddedInAudio = false
                 }
@@ -808,7 +801,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                 if (mode == SaveMode.LOCAL_ONLY || !audioNeedsRewrite) {
                     val msg = when {
                         embeddedInAudio -> "Saved to audio file & library"
-                        !audioNeedsRewrite -> "Saved loop/tags locally (no audio re-upload needed)"
+                        !audioNeedsRewrite -> "Saved loop/skip/tags locally (no audio re-upload needed)"
                         else -> "Saved to library"
                     }
                     Toast.makeText(this@MusicTrackDetailActivity, msg, Toast.LENGTH_SHORT).show()

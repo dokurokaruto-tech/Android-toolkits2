@@ -57,11 +57,7 @@ internal object MusicLocalImporter {
                 val leadingSilenceMs = if (existingCustom.hasLeadingSilenceTag && existingCustom.leadingSilenceMs >= 0L) {
                     existingCustom.leadingSilenceMs
                 } else {
-                    val detected = MusicLeadingSilenceAnalyzer.analyzeFile(destFile, meta.durationMs)
-                    if (detected > 0L && ext.equals("ogg", ignoreCase = true)) {
-                        runCatching { OggVorbisTagWriter.updateIntroSkipTag(destFile, detected) }
-                    }
-                    detected
+                    MusicLeadingSilenceAnalyzer.analyzeFile(destFile, meta.durationMs)
                 }
                 MusicLibraryStore.upsertTrack(
                     app,
