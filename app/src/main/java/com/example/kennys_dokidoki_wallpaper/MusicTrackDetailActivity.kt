@@ -597,15 +597,8 @@ class MusicTrackDetailActivity : AppCompatActivity() {
 
         val latest = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
             ?: originalTrack.copy(loopEnabled = true, loopStartMs = loopStartMs, loopEndMs = loopEndMs)
-        if (!isAuditioningThisTrack()) {
-            MusicPlayerController.playQueue(this, listOf(latest), startIndex = 0)
-        } else if (!MusicPlayerController.state.value.isPlaying) {
-            MusicPlayerController.togglePlayPause(this)
-        }
-        MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
-        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
-        val previewStart = (loopEndMs - TEST_LEAD_MS).coerceAtLeast(0L)
-        MusicPlayerController.seekTo(previewStart)
+        val previewStart = (loopEndMs - TEST_LEAD_MS).coerceIn(loopStartMs, (loopEndMs - 200L).coerceAtLeast(loopStartMs))
+        MusicPlayerController.auditionCustomLoop(this, latest, previewStart)
     }
 
     private fun loadIntroSkipIfNeeded() {
@@ -658,15 +651,8 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     private fun testIntroSkip() {
         val latest = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
             ?: originalTrack
-        if (!isAuditioningThisTrack()) {
-            val previewTrack = latest.copy(leadingSilenceMs = introSkipMs)
-            MusicPlayerController.playQueue(this, listOf(previewTrack), startIndex = 0)
-            return
-        }
-        MusicPlayerController.seekTo(introSkipMs)
-        if (!MusicPlayerController.state.value.isPlaying) {
-            MusicPlayerController.togglePlayPause(this)
-        }
+        val previewTrack = latest.copy(leadingSilenceMs = introSkipMs)
+        MusicPlayerController.auditionFromExactMs(this, previewTrack, introSkipMs)
     }
 
     private fun autoDetectIntroSkip() {
