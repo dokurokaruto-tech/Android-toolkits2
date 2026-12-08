@@ -3,8 +3,88 @@ package com.example.kennys_dokidoki_wallpaper
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+
+internal enum class TagSyncAction {
+    CLOUD_TO_PHONE,
+    PHONE_TO_CLOUD,
+    SKIP;
+
+    fun next(): TagSyncAction = when (this) {
+        CLOUD_TO_PHONE -> PHONE_TO_CLOUD
+        PHONE_TO_CLOUD -> SKIP
+        SKIP -> CLOUD_TO_PHONE
+    }
+}
+
+internal data class TagSyncPlan(
+    val action: TagSyncAction = TagSyncAction.CLOUD_TO_PHONE,
+    val excludedTrackIds: Set<String> = emptySet(),
+    val excludedFavoriteLists: Set<String> = emptySet(),
+    val excludedPoolTags: Set<String> = emptySet(),
+    val excludedOrderTags: Set<String> = emptySet(),
+    val trackSourceOverrides: Map<String, TagSyncAction> = emptyMap()
+) {
+    fun effectiveTrackAction(trackId: String): TagSyncAction {
+        if (trackId in excludedTrackIds) {
+            return TagSyncAction.SKIP
+        }
+        return trackSourceOverrides[trackId] ?: action
+    }
+
+    fun totalItemCount(diff: MusicTagSyncDiff): Int =
+        diff.addedFavoriteLists.size +
+            diff.removedFavoriteLists.size +
+            diff.addedPoolTags.size +
+            diff.removedPoolTags.size +
+            diff.orderChangedTags.size +
+            diff.trackTagChanges.size
+
+    fun selectedItemCount(diff: MusicTagSyncDiff): Int {
+        var count = 0
+        if (action != TagSyncAction.SKIP) {
+            count += diff.addedFavoriteLists.count { it !in excludedFavoriteLists }
+            count += diff.removedFavoriteLists.count { it !in excludedFavoriteLists }
+            count += diff.addedPoolTags.count { it !in excludedPoolTags }
+            count += diff.removedPoolTags.count { it !in excludedPoolTags }
+            count += diff.orderChangedTags.count { it !in excludedOrderTags }
+        }
+        count += diff.trackTagChanges.count { effectiveTrackAction(it.trackId) != TagSyncAction.SKIP }
+        return count
+    }
+
+    fun isExecutable(diff: MusicTagSyncDiff): Boolean = selectedItemCount(diff) > 0
+
+    fun hasPullItems(diff: MusicTagSyncDiff): Boolean {
+        val globalPull = action == TagSyncAction.CLOUD_TO_PHONE && (
+            diff.addedFavoriteLists.any { it !in excludedFavoriteLists } ||
+                diff.removedFavoriteLists.any { it !in excludedFavoriteLists } ||
+                diff.addedPoolTags.any { it !in excludedPoolTags } ||
+                diff.removedPoolTags.any { it !in excludedPoolTags } ||
+                diff.orderChangedTags.any { it !in excludedOrderTags }
+            )
+        val trackPull = diff.trackTagChanges.any {
+            effectiveTrackAction(it.trackId) == TagSyncAction.CLOUD_TO_PHONE
+        }
+        return globalPull || trackPull
+    }
+
+    fun hasPushItems(diff: MusicTagSyncDiff): Boolean {
+        val globalPush = action == TagSyncAction.PHONE_TO_CLOUD && (
+            diff.addedFavoriteLists.any { it !in excludedFavoriteLists } ||
+                diff.removedFavoriteLists.any { it !in excludedFavoriteLists } ||
+                diff.addedPoolTags.any { it !in excludedPoolTags } ||
+                diff.removedPoolTags.any { it !in excludedPoolTags } ||
+                diff.orderChangedTags.any { it !in excludedOrderTags }
+            )
+        val trackPush = diff.trackTagChanges.any {
+            effectiveTrackAction(it.trackId) == TagSyncAction.PHONE_TO_CLOUD
+        }
+        return globalPush || trackPush
+    }
+}
 
 internal data class TrackTagChange(
     val trackId: String,
@@ -24,7 +104,8 @@ internal data class TrackTagChange(
     val oldLoopEndMs: Long = 0L,
     val newLoopEndMs: Long = 0L,
     val oldLeadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS,
-    val newLeadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS
+    val newLeadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS,
+    val remoteRawLeadingSilenceMs: Long? = null
 ) {
     val tagsChanged: Boolean
         get() = oldTags.map { it.trim().lowercase(Locale.ROOT) }.toSet() !=
@@ -32,100 +113,57 @@ internal data class TrackTagChange(
     val artistChanged: Boolean get() = oldArtist != newArtist
     val albumChanged: Boolean get() = oldAlbum != newAlbum
     val loopChanged: Boolean
-        get() = oldLoopEnabled != newLoopEnabled ||
-            oldLoopStartMs != newLoopStartMs ||
-            oldLoopEndMs != newLoopEndMs
+        get() = MusicTagCloudSync.isLoopDifferent(
+            localEnabled = oldLoopEnabled,
+            localStartMs = oldLoopStartMs,
+            localEndMs = oldLoopEndMs,
+            remoteEnabled = newLoopEnabled,
+            remoteStartMs = newLoopStartMs,
+            remoteEndMs = newLoopEndMs
+        )
     val leadingSilenceChanged: Boolean get() = oldLeadingSilenceMs != newLeadingSilenceMs
-}
 
-internal data class MusicTagSyncDiff(
-    val remoteModifiedMs: Long,
-    val addedFavoriteLists: List<String>,
-    val removedFavoriteLists: List<String>,
-    val addedPoolTags: List<String>,
-    val removedPoolTags: List<String>,
-    val trackTagChanges: List<TrackTagChange>,
-    val orderChangedTags: List<String>,
-    val remoteFavoriteListTags: List<String>,
-    val remoteFavoriteTags: List<String>,
-    val remoteTagPool: List<String>,
-    val remoteTagTrackOrders: Map<String, List<String>>
-) {
-    val hasChanges: Boolean
-        get() = addedFavoriteLists.isNotEmpty() ||
-            removedFavoriteLists.isNotEmpty() ||
-            addedPoolTags.isNotEmpty() ||
-            removedPoolTags.isNotEmpty() ||
-            trackTagChanges.isNotEmpty() ||
-            orderChangedTags.isNotEmpty()
-
-    fun buildSummaryText(): String {
-        val sb = StringBuilder()
-        if (addedFavoriteLists.isNotEmpty()) {
-            sb.append("• Favorite List 追加: ")
-                .append(addedFavoriteLists.joinToString(", ") { "#$it" })
-                .append("\n")
+    /** 端末とクラウドの値を明示した差分行リスト（同一値や OFF↔OFF は絶対に返さない） */
+    fun formatDiffLines(): List<String> {
+        val lines = ArrayList<String>(6)
+        if (artistChanged) {
+            val phoneVal = oldArtist.ifEmpty { "(空)" }
+            val cloudVal = newArtist.ifEmpty { "(空)" }
+            lines.add("アーティスト: 端末 $phoneVal ↔ クラウド $cloudVal")
         }
-        if (removedFavoriteLists.isNotEmpty()) {
-            sb.append("• Favorite List 削除: ")
-                .append(removedFavoriteLists.joinToString(", ") { "#$it" })
-                .append("\n")
+        if (albumChanged) {
+            val phoneVal = oldAlbum.ifEmpty { "(空)" }
+            val cloudVal = newAlbum.ifEmpty { "(空)" }
+            lines.add("アルバム: 端末 $phoneVal ↔ クラウド $cloudVal")
         }
-        if (addedPoolTags.isNotEmpty()) {
-            sb.append("• タグ追加: ")
-                .append(addedPoolTags.joinToString(", ") { "#$it" })
-                .append("\n")
+        if (tagsChanged) {
+            val phoneVal = if (oldTags.isEmpty()) "なし" else oldTags.joinToString(", ") { "#$it" }
+            val cloudVal = if (newTags.isEmpty()) "なし" else newTags.joinToString(", ") { "#$it" }
+            lines.add("タグ: 端末 [$phoneVal] ↔ クラウド [$cloudVal]")
         }
-        if (removedPoolTags.isNotEmpty()) {
-            sb.append("• タグ削除: ")
-                .append(removedPoolTags.joinToString(", ") { "#$it" })
-                .append("\n")
+        if (oldFavorite != newFavorite) {
+            val phoneVal = if (oldFavorite) "★あり" else "なし"
+            val cloudVal = if (newFavorite) "★あり" else "なし"
+            lines.add("お気に入り: 端末 $phoneVal ↔ クラウド $cloudVal")
         }
-        if (orderChangedTags.isNotEmpty()) {
-            sb.append("• 並び順変更: ")
-                .append(orderChangedTags.joinToString(", ") { "#$it" })
-                .append("\n")
-        }
-        if (trackTagChanges.isNotEmpty()) {
-            sb.append("\n• 楽曲メタデータ / タグ変更 (${trackTagChanges.size} 曲):\n")
-            val preview = trackTagChanges.take(15)
-            for (ch in preview) {
-                sb.append("  - ").append(ch.title).append("\n")
-                if (ch.artistChanged) {
-                    sb.append("    アーティスト: ").append(ch.oldArtist).append(" → ").append(ch.newArtist).append("\n")
-                }
-                if (ch.albumChanged) {
-                    val oldAlb = ch.oldAlbum.ifEmpty { "(空)" }
-                    val newAlb = ch.newAlbum.ifEmpty { "(空)" }
-                    sb.append("    アルバム: ").append(oldAlb).append(" → ").append(newAlb).append("\n")
-                }
-                if (ch.tagsChanged) {
-                    val oldStr = if (ch.oldTags.isEmpty()) "なし" else ch.oldTags.joinToString(", ") { "#$it" }
-                    val newStr = if (ch.newTags.isEmpty()) "なし" else ch.newTags.joinToString(", ") { "#$it" }
-                    sb.append("    タグ: ").append(oldStr).append(" → ").append(newStr).append("\n")
-                }
-                if (ch.oldFavorite != ch.newFavorite) {
-                    sb.append(if (ch.newFavorite) "    ★お気に入り追加\n" else "    ★お気に入り解除\n")
-                }
-                if (ch.loopChanged) {
-                    val oldLoop = formatLoopSummary(ch.oldLoopEnabled, ch.oldLoopStartMs, ch.oldLoopEndMs)
-                    val newLoop = formatLoopSummary(ch.newLoopEnabled, ch.newLoopStartMs, ch.newLoopEndMs)
-                    sb.append("    ループ: ").append(oldLoop).append(" → ").append(newLoop).append("\n")
-                }
-                if (ch.leadingSilenceChanged) {
-                    val oldSkip = formatSilenceSummary(ch.oldLeadingSilenceMs)
-                    val newSkip = formatSilenceSummary(ch.newLeadingSilenceMs)
-                    sb.append("    冒頭無音スキップ: ").append(oldSkip).append(" → ").append(newSkip).append("\n")
-                }
-            }
-            if (trackTagChanges.size > preview.size) {
-                sb.append("  ...ほか ${trackTagChanges.size - preview.size} 曲\n")
+        if (loopChanged) {
+            val phoneLoop = formatLoopValue(oldLoopEnabled, oldLoopStartMs, oldLoopEndMs)
+            val cloudLoop = formatLoopValue(newLoopEnabled, newLoopStartMs, newLoopEndMs)
+            if (phoneLoop != cloudLoop) {
+                lines.add("ループ: 端末 $phoneLoop ↔ クラウド $cloudLoop")
             }
         }
-        return sb.toString().trim()
+        if (leadingSilenceChanged) {
+            val phoneSkip = formatSilenceValue(oldLeadingSilenceMs)
+            val cloudSkip = formatSilenceValue(remoteRawLeadingSilenceMs ?: newLeadingSilenceMs)
+            if (phoneSkip != cloudSkip) {
+                lines.add("冒頭無音: 端末 $phoneSkip ↔ クラウド $cloudSkip")
+            }
+        }
+        return lines
     }
 
-    private fun formatLoopSummary(enabled: Boolean, startMs: Long, endMs: Long): String {
+    private fun formatLoopValue(enabled: Boolean, startMs: Long, endMs: Long): String {
         if (!enabled) {
             return "OFF"
         }
@@ -141,25 +179,127 @@ internal data class MusicTagSyncDiff(
         return String.format(Locale.US, "%d:%02d.%02d", min, sec, hundredths)
     }
 
-    private fun formatSilenceSummary(ms: Long): String {
+    private fun formatSilenceValue(ms: Long): String {
         if (ms < 0L) {
-            return "未解析"
+            return "なし"
         }
         return MusicLeadingSilencePolicy.formatSkipSeconds(ms)
     }
 }
 
+internal data class MusicTagSyncDiff(
+    val remoteModifiedMs: Long,
+    val addedFavoriteLists: List<String>,
+    val removedFavoriteLists: List<String>,
+    val addedPoolTags: List<String>,
+    val removedPoolTags: List<String>,
+    val trackTagChanges: List<TrackTagChange>,
+    val orderChangedTags: List<String>,
+    val remoteFavoriteListTags: List<String>,
+    val remoteFavoriteTags: List<String>,
+    val remoteTagPool: List<String>,
+    val remoteTagTrackOrders: Map<String, List<String>>,
+    val remoteJsonText: String = "",
+    val suggestedAction: TagSyncAction = TagSyncAction.CLOUD_TO_PHONE,
+    val localTagTrackOrders: Map<String, List<String>> = emptyMap()
+) {
+    val hasChanges: Boolean
+        get() = addedFavoriteLists.isNotEmpty() ||
+            removedFavoriteLists.isNotEmpty() ||
+            addedPoolTags.isNotEmpty() ||
+            removedPoolTags.isNotEmpty() ||
+            trackTagChanges.isNotEmpty() ||
+            orderChangedTags.isNotEmpty()
+
+    /** メイン同期画面カード向けの簡潔なサマリー */
+    fun buildCompactSummary(plan: TagSyncPlan): String {
+        val parts = ArrayList<String>(4)
+        val favCount = addedFavoriteLists.size + removedFavoriteLists.size
+        if (favCount > 0) {
+            val preview = (addedFavoriteLists + removedFavoriteLists).take(3).joinToString(", ") { "#$it" }
+            val extra = if (favCount > 3) " ほか${favCount - 3}" else ""
+            parts.add("• Favorite List 差分 ($favCount 件): $preview$extra")
+        }
+        val poolCount = addedPoolTags.size + removedPoolTags.size
+        if (poolCount > 0) {
+            val preview = (addedPoolTags + removedPoolTags).take(3).joinToString(", ") { "#$it" }
+            val extra = if (poolCount > 3) " ほか${poolCount - 3}" else ""
+            parts.add("• タグ一覧 差分 ($poolCount 件): $preview$extra")
+        }
+        if (orderChangedTags.isNotEmpty()) {
+            parts.add("• 並び順 差分 (${orderChangedTags.size} 件)")
+        }
+        if (trackTagChanges.isNotEmpty()) {
+            parts.add("• 楽曲メタデータ / タグ 差分 (${trackTagChanges.size} 曲)")
+        }
+        val total = plan.totalItemCount(this)
+        val selected = plan.selectedItemCount(this)
+        if (plan.action != TagSyncAction.SKIP && selected < total) {
+            parts.add("※ 個別選択中: $selected / $total 件を反映対象")
+        }
+        if (plan.trackSourceOverrides.isNotEmpty()) {
+            parts.add("※ 曲ごとの個別方向指定: ${plan.trackSourceOverrides.size} 曲")
+        }
+        return parts.joinToString("\n")
+    }
+
+    fun buildSummaryText(): String {
+        val sb = StringBuilder()
+        if (addedFavoriteLists.isNotEmpty()) {
+            sb.append("• Favorite List（クラウドのみ）: ")
+                .append(addedFavoriteLists.joinToString(", ") { "#$it" })
+                .append("\n")
+        }
+        if (removedFavoriteLists.isNotEmpty()) {
+            sb.append("• Favorite List（端末のみ）: ")
+                .append(removedFavoriteLists.joinToString(", ") { "#$it" })
+                .append("\n")
+        }
+        if (addedPoolTags.isNotEmpty()) {
+            sb.append("• タグ（クラウドのみ）: ")
+                .append(addedPoolTags.joinToString(", ") { "#$it" })
+                .append("\n")
+        }
+        if (removedPoolTags.isNotEmpty()) {
+            sb.append("• タグ（端末のみ）: ")
+                .append(removedPoolTags.joinToString(", ") { "#$it" })
+                .append("\n")
+        }
+        if (orderChangedTags.isNotEmpty()) {
+            sb.append("• 並び順差分: ")
+                .append(orderChangedTags.joinToString(", ") { "#$it" })
+                .append("\n")
+        }
+        if (trackTagChanges.isNotEmpty()) {
+            sb.append("\n• 楽曲メタデータ / タグ差分 (${trackTagChanges.size} 曲):\n")
+            val preview = trackTagChanges.take(15)
+            for (ch in preview) {
+                sb.append("  - ").append(ch.title).append("\n")
+                for (line in ch.formatDiffLines()) {
+                    sb.append("    ").append(line).append("\n")
+                }
+            }
+            if (trackTagChanges.size > preview.size) {
+                sb.append("  ...ほか ${trackTagChanges.size - preview.size} 曲\n")
+            }
+        }
+        return sb.toString().trim()
+    }
+}
+
 /**
- * Google Drive 上の user data/music/music_library_latest.json / music_tags_pc.json から
- * タグ・Favorite List・お気に入り・並び順・ループ設定・冒頭無音スキップ時間を差分検出し、
- * ユーザーの Go サイン後に端末ライブラリへ安全に反映するサービス。
- * （localPath / artPath / thumbPath など端末固有パスは一切壊さない）
+ * Google Drive 上の user data/music/music_tags_pc.json（未作成時は music_library_latest.json）と
+ * 端末ライブラリ間でタグ・Favorite List・お気に入り・並び順・ループ設定・冒頭無音スキップ時間を
+ * 双方向に差分検出し、ユーザーの Go サイン後に安全に同期するサービス。
  */
 internal object MusicTagCloudSync {
 
     private const val PREFS_NAME = "music_tag_cloud_sync_prefs"
     private const val KEY_LAST_APPLIED_PC_MS = "last_applied_pc_tags_ms_v2"
     private const val PC_SYNC_FILE = "music_tags_pc.json"
+    private const val FALLBACK_LIBRARY_FILE = "music_library_latest.json"
+    private const val KEY_PC_UPDATED_AT_MS = "pcUpdatedAtMs"
+    private const val KEY_UPDATED_AT_MS = "updatedAtMs"
     private const val KEY_LOOP_ENABLED = "loopEnabled"
     private const val KEY_LOOP_START_MS = "loopStartMs"
     private const val KEY_LOOP_END_MS = "loopEndMs"
@@ -179,6 +319,22 @@ internal object MusicTagCloudSync {
         val leadingSilenceMs: Long? = null
     )
 
+    fun isLoopDifferent(
+        localEnabled: Boolean,
+        localStartMs: Long,
+        localEndMs: Long,
+        remoteEnabled: Boolean,
+        remoteStartMs: Long,
+        remoteEndMs: Long
+    ): Boolean {
+        if (!localEnabled && !remoteEnabled) {
+            return false
+        }
+        return localEnabled != remoteEnabled ||
+            localStartMs != remoteStartMs ||
+            localEndMs != remoteEndMs
+    }
+
     suspend fun fetchTagDiff(context: Context): Pair<MusicTagSyncDiff?, String?> = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         MusicLibraryStore.ensureLoaded(app)
@@ -191,31 +347,31 @@ internal object MusicTagCloudSync {
                 val diaryMediaFolderId = session.folderIds[VaultMediaCategory.DIARY]
                     ?: return@withValidSession null to "Drive の user data フォルダを特定できませんでした。"
 
-                // PC (my hub) 専用の同期ファイル music_tags_pc.json を優先して参照する（スマホの自動バックアップで消えない）
                 val pcInfo = GoogleDriveClient.findMusicLibraryLatestDirect(
                     session.accessToken,
                     diaryMediaFolderId,
                     fileName = PC_SYNC_FILE
                 )
+                val remoteInfo = pcInfo ?: GoogleDriveClient.findMusicLibraryLatestDirect(
+                    session.accessToken,
+                    diaryMediaFolderId,
+                    fileName = FALLBACK_LIBRARY_FILE
+                ) ?: return@withValidSession null to null
+
                 val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val lastAppliedMs = prefs.getLong(KEY_LAST_APPLIED_PC_MS, 0L)
-
-                val remoteInfo = if (pcInfo != null) {
-                    if (pcInfo.modifiedTimeMs > 0L && pcInfo.modifiedTimeMs <= lastAppliedMs) {
-                        return@withValidSession null to null
-                    }
-                    pcInfo
+                val cloudUnchangedSinceSync =
+                    remoteInfo.modifiedTimeMs > 0L && remoteInfo.modifiedTimeMs <= lastAppliedMs
+                val suggested = if (cloudUnchangedSinceSync) {
+                    TagSyncAction.PHONE_TO_CLOUD
                 } else {
-                    GoogleDriveClient.findMusicLibraryLatestDirect(
-                        session.accessToken,
-                        diaryMediaFolderId,
-                        fileName = "music_library_latest.json"
-                    ) ?: return@withValidSession null to null
+                    TagSyncAction.CLOUD_TO_PHONE
                 }
 
                 val jsonText = GoogleDriveClient.downloadFileTextDirect(session.accessToken, remoteInfo.fileId)
                 val local = MusicLibraryStore.snapshot.value
                 val diff = computeDiff(local, jsonText, remoteInfo.modifiedTimeMs)
+                    .copy(suggestedAction = suggested)
                 diff to null
             }
         } catch (exc: Exception) {
@@ -223,23 +379,58 @@ internal object MusicTagCloudSync {
         }
     }
 
-    suspend fun applyTagDiff(context: Context, diff: MusicTagSyncDiff): Int = withContext(Dispatchers.IO) {
+    suspend fun applyTagDiff(context: Context, diff: MusicTagSyncDiff): Int =
+        executeTagSync(context, diff, TagSyncPlan(action = TagSyncAction.CLOUD_TO_PHONE))
+
+    /** ユーザーが確定した TagSyncPlan に従って双方向（クラウド→端末 / 端末→クラウド / 個別混在）同期を実行する */
+    suspend fun executeTagSync(
+        context: Context,
+        diff: MusicTagSyncDiff,
+        plan: TagSyncPlan
+    ): Int = withContext(Dispatchers.IO) {
+        if (!plan.isExecutable(diff)) {
+            return@withContext 0
+        }
         val app = context.applicationContext
         MusicLibraryStore.ensureLoaded(app)
-        val updated = applyDiff(MusicLibraryStore.snapshot.value, diff)
-        MusicLibraryStore.applyTagSyncSnapshot(app, updated)
-        if (diff.remoteModifiedMs > 0L) {
+        val snapshotBefore = MusicLibraryStore.snapshot.value
+        val needPull = plan.hasPullItems(diff)
+        val needPush = plan.hasPushItems(diff)
+        var latestCloudMs = diff.remoteModifiedMs
+
+        if (needPull) {
+            val updated = applyDiff(snapshotBefore, diff, plan)
+            MusicLibraryStore.applyTagSyncSnapshot(app, updated)
+            MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
+        }
+
+        if (needPush) {
+            val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
+            if (gasUrl.isBlank() || gasToken.isBlank()) {
+                throw IllegalStateException("Drive Sync Settings (GAS) が未設定です。")
+            }
+            val nowMs = System.currentTimeMillis()
+            val pushJson = buildPushJson(snapshotBefore, diff, plan, nowMs)
+            DriveSessionCache.withValidSession(app, gasUrl, gasToken) { session ->
+                val diaryMediaFolderId = session.folderIds[VaultMediaCategory.DIARY]
+                    ?: throw IllegalStateException("Drive の user data フォルダを特定できませんでした。")
+                val uploaded = GoogleDriveClient.upsertMusicUserDataJsonDirect(
+                    accessToken = session.accessToken,
+                    diaryMediaFolderId = diaryMediaFolderId,
+                    fileName = PC_SYNC_FILE,
+                    jsonText = pushJson
+                ) ?: throw IllegalStateException("music_tags_pc.json のアップロードに失敗しました。")
+                latestCloudMs = maxOf(latestCloudMs, uploaded.modifiedTimeMs, nowMs)
+            }
+        }
+
+        if (latestCloudMs > 0L) {
             app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putLong(KEY_LAST_APPLIED_PC_MS, diff.remoteModifiedMs)
+                .putLong(KEY_LAST_APPLIED_PC_MS, latestCloudMs)
                 .apply()
         }
-        MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
-        diff.trackTagChanges.size +
-            diff.addedFavoriteLists.size +
-            diff.removedFavoriteLists.size +
-            diff.addedPoolTags.size +
-            diff.removedPoolTags.size
+        plan.selectedItemCount(diff)
     }
 
     fun computeDiff(
@@ -257,12 +448,15 @@ internal object MusicTagCloudSync {
         if (ordersObj != null) {
             val keys = ordersObj.keys()
             while (keys.hasNext()) {
-                val k = keys.next().trim().lowercase(Locale.ROOT)
-                val arr = ordersObj.optJSONArray(k) ?: continue
+                val rawKey = keys.next()
+                val k = rawKey.trim().lowercase(Locale.ROOT)
+                val arr = ordersObj.optJSONArray(rawKey) ?: continue
                 val ids = ArrayList<String>(arr.length())
                 for (i in 0 until arr.length()) {
                     val id = arr.optString(i).trim()
-                    if (id.isNotEmpty()) ids.add(id)
+                    if (id.isNotEmpty()) {
+                        ids.add(id)
+                    }
                 }
                 if (k.isNotEmpty()) {
                     remoteOrders[k] = ids
@@ -334,9 +528,14 @@ internal object MusicTagCloudSync {
             val nextLoopEndMs = matched.loopEndMs ?: t.loopEndMs
             val nextLeadingSilenceMs = resolveNextSilenceMs(t.leadingSilenceMs, matched.leadingSilenceMs)
 
-            val loopChanged = nextLoopEnabled != t.loopEnabled ||
-                nextLoopStartMs != t.loopStartMs ||
-                nextLoopEndMs != t.loopEndMs
+            val loopChanged = isLoopDifferent(
+                localEnabled = t.loopEnabled,
+                localStartMs = t.loopStartMs,
+                localEndMs = t.loopEndMs,
+                remoteEnabled = nextLoopEnabled,
+                remoteStartMs = nextLoopStartMs,
+                remoteEndMs = nextLoopEndMs
+            )
             val silenceChanged = nextLeadingSilenceMs != t.leadingSilenceMs
 
             if (oldNorm != newNorm ||
@@ -365,7 +564,8 @@ internal object MusicTagCloudSync {
                         oldLoopEndMs = t.loopEndMs,
                         newLoopEndMs = nextLoopEndMs,
                         oldLeadingSilenceMs = t.leadingSilenceMs,
-                        newLeadingSilenceMs = nextLeadingSilenceMs
+                        newLeadingSilenceMs = nextLeadingSilenceMs,
+                        remoteRawLeadingSilenceMs = matched.leadingSilenceMs
                     )
                 )
             }
@@ -400,15 +600,21 @@ internal object MusicTagCloudSync {
             remoteFavoriteListTags = remoteFavLists,
             remoteFavoriteTags = remoteFavTags,
             remoteTagPool = remotePool,
-            remoteTagTrackOrders = remoteOrders
+            remoteTagTrackOrders = remoteOrders,
+            remoteJsonText = remoteJsonText,
+            localTagTrackOrders = local.tagTrackOrders
         )
     }
 
-    fun applyDiff(local: MusicLibrarySnapshot, diff: MusicTagSyncDiff): MusicLibrarySnapshot {
+    fun applyDiff(
+        local: MusicLibrarySnapshot,
+        diff: MusicTagSyncDiff,
+        plan: TagSyncPlan = TagSyncPlan(action = TagSyncAction.CLOUD_TO_PHONE)
+    ): MusicLibrarySnapshot {
         val changesById = diff.trackTagChanges.associateBy { it.trackId }
         val nextTracks = local.tracks.map { track ->
             val ch = changesById[track.id]
-            if (ch != null) {
+            if (ch != null && plan.effectiveTrackAction(track.id) == TagSyncAction.CLOUD_TO_PHONE) {
                 track.copy(
                     artist = ch.newArtist,
                     album = ch.newAlbum,
@@ -423,19 +629,241 @@ internal object MusicTagCloudSync {
                 track
             }
         }
-        val mergedPool = (diff.remoteTagPool + diff.remoteFavoriteListTags)
+
+        val applyGlobalPull = plan.action == TagSyncAction.CLOUD_TO_PHONE
+        val nextFavLists = if (applyGlobalPull) {
+            mergeTagLists(
+                targetOrder = diff.remoteFavoriteListTags,
+                sourceFallback = local.favoriteListTags,
+                toAdd = diff.addedFavoriteLists.filter { it !in plan.excludedFavoriteLists },
+                toRemove = diff.removedFavoriteLists.filter { it !in plan.excludedFavoriteLists }
+            )
+        } else {
+            local.favoriteListTags
+        }
+
+        val nextPoolBase = if (applyGlobalPull) {
+            mergeTagLists(
+                targetOrder = diff.remoteTagPool,
+                sourceFallback = local.tagPool,
+                toAdd = diff.addedPoolTags.filter { it !in plan.excludedPoolTags },
+                toRemove = diff.removedPoolTags.filter { it !in plan.excludedPoolTags }
+            )
+        } else {
+            local.tagPool
+        }
+        val mergedPool = (nextPoolBase + nextFavLists)
             .distinctBy { it.lowercase(Locale.ROOT) }
+
+        val nextOrders = LinkedHashMap<String, List<String>>(local.tagTrackOrders)
+        if (applyGlobalPull) {
+            for (k in diff.orderChangedTags) {
+                if (k in plan.excludedOrderTags) {
+                    continue
+                }
+                val remoteList = diff.remoteTagTrackOrders[k]
+                if (remoteList != null) {
+                    nextOrders[k] = remoteList
+                } else {
+                    nextOrders.remove(k)
+                }
+            }
+        }
+
+        val nextFavTags = if (applyGlobalPull && diff.remoteFavoriteTags.isNotEmpty()) {
+            diff.remoteFavoriteTags
+        } else {
+            local.favoriteTags
+        }
+
         return local.copy(
             tracks = nextTracks,
-            favoriteListTags = diff.remoteFavoriteListTags,
-            favoriteTags = diff.remoteFavoriteTags.ifEmpty { local.favoriteTags },
+            favoriteListTags = nextFavLists,
+            favoriteTags = nextFavTags,
             tagPool = mergedPool,
-            tagTrackOrders = if (diff.remoteTagTrackOrders.isNotEmpty()) {
-                diff.remoteTagTrackOrders
-            } else {
-                local.tagTrackOrders
-            }
+            tagTrackOrders = nextOrders
         )
+    }
+
+    /**
+     * 端末側の変更をクラウド用 JSON（music_tags_pc.json）へ反映した文字列を組み立てる。
+     * リモート専用の曲・未定義フィールドは保持し、除外された曲や項目はクラウド側の値を温存する。
+     */
+    fun buildPushJson(
+        local: MusicLibrarySnapshot,
+        diff: MusicTagSyncDiff,
+        plan: TagSyncPlan = TagSyncPlan(action = TagSyncAction.PHONE_TO_CLOUD),
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val root = runCatching {
+            if (diff.remoteJsonText.isNotBlank()) JSONObject(diff.remoteJsonText) else JSONObject()
+        }.getOrElse { JSONObject() }
+
+        root.put(KEY_PC_UPDATED_AT_MS, nowMs)
+        root.put(KEY_UPDATED_AT_MS, nowMs)
+
+        val applyGlobalPush = plan.action == TagSyncAction.PHONE_TO_CLOUD
+        val nextFavLists = if (applyGlobalPush) {
+            mergeTagLists(
+                targetOrder = local.favoriteListTags,
+                sourceFallback = diff.remoteFavoriteListTags,
+                toAdd = diff.removedFavoriteLists.filter { it !in plan.excludedFavoriteLists },
+                toRemove = diff.addedFavoriteLists.filter { it !in plan.excludedFavoriteLists }
+            )
+        } else {
+            diff.remoteFavoriteListTags
+        }
+
+        val nextPoolBase = if (applyGlobalPush) {
+            mergeTagLists(
+                targetOrder = local.tagPool,
+                sourceFallback = diff.remoteTagPool,
+                toAdd = diff.removedPoolTags.filter { it !in plan.excludedPoolTags },
+                toRemove = diff.addedPoolTags.filter { it !in plan.excludedPoolTags }
+            )
+        } else {
+            diff.remoteTagPool
+        }
+        val mergedPool = (nextPoolBase + nextFavLists).distinctBy { it.lowercase(Locale.ROOT) }
+
+        root.put("favoriteListTags", toJsonArray(nextFavLists))
+        root.put("tagPool", toJsonArray(mergedPool))
+        if (applyGlobalPush) {
+            root.put("favoriteTags", toJsonArray(local.favoriteTags))
+        }
+
+        val nextOrders = LinkedHashMap<String, List<String>>(diff.remoteTagTrackOrders)
+        if (applyGlobalPush) {
+            for (k in diff.orderChangedTags) {
+                if (k in plan.excludedOrderTags) {
+                    continue
+                }
+                val localList = local.tagTrackOrders[k]
+                if (localList != null) {
+                    nextOrders[k] = localList
+                } else {
+                    nextOrders.remove(k)
+                }
+            }
+        }
+        val ordersObj = JSONObject()
+        for ((k, ids) in nextOrders) {
+            ordersObj.put(k, toJsonArray(ids))
+        }
+        root.put("tagTrackOrders", ordersObj)
+
+        val remoteTracks = ArrayList<JSONObject>()
+        val existingArr = root.optJSONArray("tracks")
+        if (existingArr != null) {
+            for (i in 0 until existingArr.length()) {
+                val obj = existingArr.optJSONObject(i) ?: continue
+                remoteTracks.add(JSONObject(obj.toString()))
+            }
+        }
+        val byDriveId = HashMap<String, JSONObject>()
+        val byId = HashMap<String, JSONObject>()
+        val byTitle = HashMap<String, JSONObject>()
+        for (obj in remoteTracks) {
+            val fid = obj.optString("driveFileId").takeIf { it.isNotEmpty() && it != "null" }
+            val id = obj.optString("id").trim()
+            val title = obj.optString("title").trim()
+            if (!fid.isNullOrBlank()) {
+                byDriveId.putIfAbsent(fid, obj)
+            }
+            if (id.isNotEmpty()) {
+                byId.putIfAbsent(id, obj)
+            }
+            if (title.isNotEmpty()) {
+                byTitle.putIfAbsent(title.lowercase(Locale.ROOT), obj)
+            }
+        }
+
+        val changedIds = diff.trackTagChanges.map { it.trackId }.toSet()
+        for (track in local.tracks) {
+            val matched = (!track.driveFileId.isNullOrBlank()).let { hasFid ->
+                if (hasFid) byDriveId[track.driveFileId] else null
+            } ?: byId[track.id] ?: byTitle[track.title.trim().lowercase(Locale.ROOT)]
+
+            val effAction = plan.effectiveTrackAction(track.id)
+            val shouldWrite = when {
+                track.id in changedIds -> effAction == TagSyncAction.PHONE_TO_CLOUD
+                matched == null -> applyGlobalPush
+                else -> false
+            }
+            if (!shouldWrite) {
+                continue
+            }
+
+            val target = matched ?: JSONObject().also { remoteTracks.add(it) }
+            target.put("id", track.id)
+            if (!track.driveFileId.isNullOrBlank()) {
+                target.put("driveFileId", track.driveFileId)
+            }
+            target.put("title", track.title)
+            target.put("artist", track.artist)
+            target.put("album", track.album)
+            target.put("tags", toJsonArray(track.tags))
+            target.put("isFavorite", track.isFavorite)
+            target.put(KEY_LOOP_ENABLED, track.loopEnabled)
+            target.put(KEY_LOOP_START_MS, track.loopStartMs)
+            target.put(KEY_LOOP_END_MS, track.loopEndMs)
+            if (track.leadingSilenceMs >= 0L) {
+                target.put(KEY_LEADING_SILENCE_MS, track.leadingSilenceMs)
+            }
+        }
+
+        val outTracks = JSONArray()
+        for (obj in remoteTracks) {
+            outTracks.put(obj)
+        }
+        root.put("tracks", outTracks)
+        return root.toString(2)
+    }
+
+    private fun mergeTagLists(
+        targetOrder: List<String>,
+        sourceFallback: List<String>,
+        toAdd: List<String>,
+        toRemove: List<String>
+    ): List<String> {
+        val removeLower = toRemove.map { it.lowercase(Locale.ROOT) }.toSet()
+        val addLower = toAdd.map { it.lowercase(Locale.ROOT) }.toSet()
+        val kept = LinkedHashMap<String, String>()
+        for (tag in sourceFallback) {
+            val key = tag.lowercase(Locale.ROOT)
+            if (key !in removeLower) {
+                kept.putIfAbsent(key, tag)
+            }
+        }
+        for (tag in toAdd) {
+            val key = tag.lowercase(Locale.ROOT)
+            if (key in addLower) {
+                kept.putIfAbsent(key, tag)
+            }
+        }
+        val ordered = ArrayList<String>(kept.size)
+        val emitted = HashSet<String>(kept.size)
+        for (tag in targetOrder) {
+            val key = tag.lowercase(Locale.ROOT)
+            val resolved = kept[key]
+            if (resolved != null && emitted.add(key)) {
+                ordered.add(resolved)
+            }
+        }
+        for ((key, value) in kept) {
+            if (emitted.add(key)) {
+                ordered.add(value)
+            }
+        }
+        return ordered
+    }
+
+    private fun toJsonArray(values: List<String>): JSONArray {
+        val arr = JSONArray()
+        for (v in values) {
+            arr.put(v)
+        }
+        return arr
     }
 
     private fun resolveNextSilenceMs(localMs: Long, remoteMs: Long?): Long {
@@ -469,7 +897,7 @@ internal object MusicTagCloudSync {
         return if (value >= 0L) value else null
     }
 
-    private fun parseTagList(arr: org.json.JSONArray?): List<String> {
+    private fun parseTagList(arr: JSONArray?): List<String> {
         if (arr == null) {
             return emptyList()
         }

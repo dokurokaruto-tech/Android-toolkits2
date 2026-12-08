@@ -188,7 +188,8 @@ internal object MusicDriveDiffSync {
     private data class QueuedMusicBatch(
         val items: List<UnifiedSyncItem>,
         val targetFolderId: String?,
-        val activeTagDiff: MusicTagSyncDiff?
+        val activeTagDiff: MusicTagSyncDiff?,
+        val activeTagPlan: TagSyncPlan? = null
     )
     private val pendingQueue = ArrayDeque<QueuedMusicBatch>()
     private val queuedKeySet = LinkedHashSet<String>()
@@ -213,20 +214,26 @@ internal object MusicDriveDiffSync {
         context: Context,
         items: List<UnifiedSyncItem>,
         targetFolderId: String?,
-        activeTagDiff: MusicTagSyncDiff?
+        activeTagDiff: MusicTagSyncDiff?,
+        activeTagPlan: TagSyncPlan? = null
     ): Boolean {
         val app = context.applicationContext
         val snapshotItems = items.filter { it.action != SyncAction.SKIP }.map { it.copy() }
-        if (snapshotItems.isEmpty() && activeTagDiff == null) {
+        val resolvedTagPlan = activeTagDiff?.let { diff ->
+            val candidate = activeTagPlan ?: TagSyncPlan(action = TagSyncAction.CLOUD_TO_PHONE)
+            if (candidate.isExecutable(diff)) candidate else null
+        }
+        val effectiveTagDiff = if (resolvedTagPlan != null) activeTagDiff else null
+        if (snapshotItems.isEmpty() && effectiveTagDiff == null) {
             return false
         }
         synchronized(sessionLock) {
             val freshItems = snapshotItems.filter { it.syncKey() !in queuedKeySet }
-            if (freshItems.isEmpty() && activeTagDiff == null) {
+            if (freshItems.isEmpty() && effectiveTagDiff == null) {
                 return false
             }
             freshItems.forEach { queuedKeySet.add(it.syncKey()) }
-            val batch = QueuedMusicBatch(freshItems, targetFolderId, activeTagDiff)
+            val batch = QueuedMusicBatch(freshItems, targetFolderId, effectiveTagDiff, resolvedTagPlan)
             val mergedActive = _sessionState.value.activeItems + freshItems
             if (_sessionState.value.running) {
                 pendingQueue.addLast(batch)
@@ -265,8 +272,19 @@ internal object MusicDriveDiffSync {
                                 if (pendingQueue.isEmpty()) null else pendingQueue.removeFirst()
                             } ?: break
                             if (nextBatch.activeTagDiff != null) {
-                                tracker.startPhase("タグ・Favorite List を反映中...", 1)
-                                tagUpdated += MusicTagCloudSync.applyTagDiff(app, nextBatch.activeTagDiff)
+                                val plan = nextBatch.activeTagPlan
+                                    ?: TagSyncPlan(action = TagSyncAction.CLOUD_TO_PHONE)
+                                val phaseTitle = when {
+                                    plan.hasPushItems(nextBatch.activeTagDiff) &&
+                                        plan.hasPullItems(nextBatch.activeTagDiff) ->
+                                        "タグ・Favorite List を双方向同期中..."
+                                    plan.hasPushItems(nextBatch.activeTagDiff) ->
+                                        "タグ・Favorite List をクラウドへ反映中..."
+                                    else ->
+                                        "タグ・Favorite List を端末へ反映中..."
+                                }
+                                tracker.startPhase(phaseTitle, 1)
+                                tagUpdated += MusicTagCloudSync.executeTagSync(app, nextBatch.activeTagDiff, plan)
                                 tracker.taskFinished("タグ・Favorite List")
                             }
                             if (nextBatch.items.isNotEmpty()) {
@@ -1248,24 +1266,20 @@ internal object MusicDriveDiffSync {
             val remoteCustom = OggVorbisTagWriter.readCustomMeta(destAudio)
             val remoteFileTitle = item.remoteMeta.name.substringBeforeLast('.').trim().ifEmpty { refreshed.title }
             val resolvedDurationMs = if (refreshed.durationMs > 0L) refreshed.durationMs else item.track.durationMs
-            val resolvedSilenceMs = when {
-                remoteCustom.hasLeadingSilenceTag && remoteCustom.leadingSilenceMs >= 0L -> remoteCustom.leadingSilenceMs
-                item.track.leadingSilenceMs >= 0L -> item.track.leadingSilenceMs
-                else -> MusicLeadingSilenceAnalyzer.analyzeFile(destAudio, resolvedDurationMs)
+            val needsAnalyze = item.track.leadingSilenceMs < 0L &&
+                !(remoteCustom.hasLeadingSilenceTag && remoteCustom.leadingSilenceMs >= 0L)
+            val fallbackSilenceMs = if (needsAnalyze) {
+                MusicLeadingSilenceAnalyzer.analyzeFile(destAudio, resolvedDurationMs)
+            } else {
+                item.track.leadingSilenceMs
             }
-            val updated = item.track.copy(
-                title = remoteFileTitle,
-                artist = refreshed.artist,
-                album = refreshed.album,
-                durationMs = resolvedDurationMs,
-                artPath = refreshed.artPath,
-                thumbPath = refreshed.thumbPath,
-                loopEnabled = if (remoteCustom.hasLoopTags) remoteCustom.loopEnabled else item.track.loopEnabled,
-                loopStartMs = if (remoteCustom.hasLoopTags) remoteCustom.loopStartMs else item.track.loopStartMs,
-                loopEndMs = if (remoteCustom.hasLoopTags) remoteCustom.loopEndMs else item.track.loopEndMs,
-                tags = if (remoteCustom.hasCustomTags) remoteCustom.tags else item.track.tags,
-                titleEditedLocally = false,
-                leadingSilenceMs = resolvedSilenceMs
+            val updated = mergeAppliedAudioTrack(
+                localTrack = item.track,
+                refreshed = refreshed,
+                remoteCustom = remoteCustom,
+                remoteFileTitle = remoteFileTitle,
+                resolvedDurationMs = resolvedDurationMs,
+                analyzedFallbackSilenceMs = fallbackSilenceMs
             )
             MusicLibraryStore.upsertTrack(app, updated)
             applied++
@@ -1276,6 +1290,71 @@ internal object MusicDriveDiffSync {
         }
         clearStage(app)
         applied
+    }
+
+    /**
+     * クラウド音源ファイル適用時に、JSON側でクレンジング済みのメタデータ（artist / album / tags / loop / 冒頭無音）を
+     * 古い .ogg 埋め込みタグで巻き戻さないよう保護しつつ、ジャケット・長さ・曲名を更新する。
+     */
+    internal fun mergeAppliedAudioTrack(
+        localTrack: MusicTrack,
+        refreshed: ExtractedTrackMeta,
+        remoteCustom: OggCustomMeta,
+        remoteFileTitle: String,
+        resolvedDurationMs: Long,
+        analyzedFallbackSilenceMs: Long
+    ): MusicTrack {
+        val mergedArtist = if (isCleansedText(localTrack.artist)) localTrack.artist else refreshed.artist
+        val mergedAlbum = if (localTrack.album.isNotBlank()) localTrack.album else refreshed.album
+        val mergedTags = when {
+            localTrack.tags.isNotEmpty() -> localTrack.tags
+            remoteCustom.hasCustomTags -> remoteCustom.tags
+            else -> emptyList()
+        }
+        val keepLocalLoop = localTrack.loopEnabled || localTrack.loopStartMs > 0L || localTrack.loopEndMs > 0L
+        val mergedLoopEnabled = when {
+            keepLocalLoop -> localTrack.loopEnabled
+            remoteCustom.hasLoopTags -> remoteCustom.loopEnabled
+            else -> localTrack.loopEnabled
+        }
+        val mergedLoopStart = when {
+            keepLocalLoop -> localTrack.loopStartMs
+            remoteCustom.hasLoopTags -> remoteCustom.loopStartMs
+            else -> localTrack.loopStartMs
+        }
+        val mergedLoopEnd = when {
+            keepLocalLoop -> localTrack.loopEndMs
+            remoteCustom.hasLoopTags -> remoteCustom.loopEndMs
+            else -> localTrack.loopEndMs
+        }
+        val mergedSilenceMs = when {
+            localTrack.leadingSilenceMs >= 0L -> localTrack.leadingSilenceMs
+            remoteCustom.hasLeadingSilenceTag && remoteCustom.leadingSilenceMs >= 0L -> remoteCustom.leadingSilenceMs
+            else -> analyzedFallbackSilenceMs
+        }
+        return localTrack.copy(
+            title = remoteFileTitle,
+            artist = mergedArtist,
+            album = mergedAlbum,
+            durationMs = resolvedDurationMs,
+            artPath = refreshed.artPath,
+            thumbPath = refreshed.thumbPath,
+            loopEnabled = mergedLoopEnabled,
+            loopStartMs = mergedLoopStart,
+            loopEndMs = mergedLoopEnd,
+            tags = mergedTags,
+            titleEditedLocally = false,
+            leadingSilenceMs = mergedSilenceMs
+        )
+    }
+
+    private fun isCleansedText(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) {
+            return false
+        }
+        val lower = trimmed.lowercase(Locale.ROOT)
+        return lower != "unknown artist" && lower != "unknown"
     }
 
     /** ユーザーが選択した差分候補について、スマホ側のデータ・曲名で Google Drive を並列上書き/リネームする */

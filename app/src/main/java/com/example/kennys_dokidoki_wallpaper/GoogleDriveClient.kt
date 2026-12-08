@@ -743,15 +743,16 @@ object GoogleDriveClient {
         RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
     }
 
-    /**
-     * My digital record/user data/music/ 内の指定JSONファイル（既定: music_library_latest.json）の
-     * fileId と modifiedTime を取得する。
-     */
-    suspend fun findMusicLibraryLatestDirect(
+    private enum class FolderLookupMode {
+        FIND_ONLY,
+        CREATE_IF_MISSING
+    }
+
+    private suspend fun resolveUserDataMusicFolderId(
         accessToken: String,
         diaryMediaFolderId: String,
-        fileName: String = "music_library_latest.json"
-    ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
+        mode: FolderLookupMode
+    ): String? = withContext(Dispatchers.IO) {
         val diaryParentUrl = "https://www.googleapis.com/drive/v3/files/" +
             "${java.net.URLEncoder.encode(diaryMediaFolderId, "UTF-8")}?fields=parents"
         val diaryFolderId = getDriveApiJson(accessToken, diaryParentUrl)
@@ -776,10 +777,64 @@ object GoogleDriveClient {
             accessToken,
             "https://www.googleapis.com/drive/v3/files?q=$qDir&fields=files(id)&pageSize=1"
         )
-        val musicFolderId = dirSearch.optJSONArray("files")?.optJSONObject(0)?.optString("id")?.trim().orEmpty()
-        if (musicFolderId.isEmpty()) {
-            return@withContext null
+        val existingId = dirSearch.optJSONArray("files")?.optJSONObject(0)?.optString("id")?.trim().orEmpty()
+        if (existingId.isNotEmpty() || mode == FolderLookupMode.FIND_ONLY) {
+            return@withContext existingId.ifEmpty { null }
         }
+
+        createFolderDirect(accessToken, userDataFolderId, "music").ifBlank { null }
+    }
+
+    private fun createFolderDirect(
+        accessToken: String,
+        parentFolderId: String,
+        folderName: String
+    ): String {
+        val bodyBytes = JSONObject().apply {
+            put("name", folderName)
+            put("mimeType", "application/vnd.google-apps.folder")
+            put("parents", org.json.JSONArray().put(parentFolderId))
+        }.toString().toByteArray(Charsets.UTF_8)
+        val conn = (URL("https://www.googleapis.com/drive/v3/files?fields=id").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setFixedLengthStreamingMode(bodyBytes.size)
+        }
+        return try {
+            conn.outputStream.use { out ->
+                out.write(bodyBytes)
+                out.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("Drive フォルダ作成エラー (HTTP $code): ${text.take(160)}")
+            }
+            JSONObject(text).optString("id").trim()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * My digital record/user data/music/ 内の指定JSONファイル（既定: music_library_latest.json）の
+     * fileId と modifiedTime を取得する。
+     */
+    suspend fun findMusicLibraryLatestDirect(
+        accessToken: String,
+        diaryMediaFolderId: String,
+        fileName: String = "music_library_latest.json"
+    ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
+        val musicFolderId = resolveUserDataMusicFolderId(
+            accessToken = accessToken,
+            diaryMediaFolderId = diaryMediaFolderId,
+            mode = FolderLookupMode.FIND_ONLY
+        ) ?: return@withContext null
 
         val escapedName = fileName.replace("'", "\\'")
         val qFile = java.net.URLEncoder.encode(
@@ -800,6 +855,58 @@ object GoogleDriveClient {
         }
         val modifiedMs = runCatching { java.time.Instant.parse(modifiedIso).toEpochMilli() }.getOrDefault(0L)
         RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
+    }
+
+    /**
+     * My digital record/user data/music/ 内の指定JSONファイルを上書き更新（存在しなければ新規作成）し、
+     * 更新後の fileId と modifiedTime を返す。
+     */
+    suspend fun upsertMusicUserDataJsonDirect(
+        accessToken: String,
+        diaryMediaFolderId: String,
+        fileName: String,
+        jsonText: String
+    ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
+        val musicFolderId = resolveUserDataMusicFolderId(
+            accessToken = accessToken,
+            diaryMediaFolderId = diaryMediaFolderId,
+            mode = FolderLookupMode.CREATE_IF_MISSING
+        ) ?: return@withContext null
+
+        val existing = findMusicLibraryLatestDirect(
+            accessToken = accessToken,
+            diaryMediaFolderId = diaryMediaFolderId,
+            fileName = fileName
+        )
+        val bytes = jsonText.toByteArray(Charsets.UTF_8)
+        val mime = "application/json; charset=UTF-8"
+        val fileId = if (existing != null) {
+            overwriteFileDirect(
+                accessToken = accessToken,
+                fileId = existing.fileId,
+                fileName = fileName,
+                mimeType = mime,
+                bytes = bytes
+            )
+            existing.fileId
+        } else {
+            uploadFileDirect(
+                accessToken = accessToken,
+                folderId = musicFolderId,
+                fileName = fileName,
+                mimeType = mime,
+                bytes = bytes
+            )
+        }
+        if (fileId.isBlank()) {
+            return@withContext null
+        }
+        val refreshed = findMusicLibraryLatestDirect(
+            accessToken = accessToken,
+            diaryMediaFolderId = diaryMediaFolderId,
+            fileName = fileName
+        )
+        refreshed ?: RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = System.currentTimeMillis())
     }
 
     /** Google Drive API v3 から指定ファイルのバイナリ本体を 128KB バッファで直接高速ダウンロードする */

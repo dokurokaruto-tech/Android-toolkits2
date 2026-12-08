@@ -54,7 +54,10 @@ internal object MusicDriveDiffDialog {
     private const val COLOR_HAIRLINE = 0x1AFFFFFF
 
     private sealed class SyncRow {
-        data class TagDb(val diff: MusicTagSyncDiff, var apply: Boolean = true) : SyncRow()
+        data class TagDb(
+            val diff: MusicTagSyncDiff,
+            var plan: TagSyncPlan = TagSyncPlan(action = diff.suggestedAction)
+        ) : SyncRow()
         data class Audio(val item: UnifiedSyncItem) : SyncRow()
     }
 
@@ -310,7 +313,7 @@ internal object MusicDriveDiffDialog {
             val queued = MusicDriveDiffSync.queuedKeys()
             val running = MusicDriveDiffSync.isSyncRunning()
             val addableAudio = audioItems.count { it.action != SyncAction.SKIP && it.syncKey() !in queued }
-            val activeTag = if (running) 0 else rows.count { it is SyncRow.TagDb && it.apply }
+            val activeTag = if (running) 0 else rows.count { it is SyncRow.TagDb && it.plan.isExecutable(it.diff) }
             val totalActive = addableAudio + activeTag
             if (running) {
                 btnExecute.visibility = if (totalActive > 0) View.VISIBLE else View.GONE
@@ -332,6 +335,21 @@ internal object MusicDriveDiffDialog {
             remoteThumbPaths = remoteThumbPaths,
             inspectingKeys = inspectingKeys,
             onRowChanged = { refreshExecuteButton() },
+            onOpenTagDetail = { tagRow, adapterPos ->
+                MusicTagDiffDetailDialog.show(
+                    context = context,
+                    diff = tagRow.diff,
+                    initialPlan = tagRow.plan
+                ) { updatedPlan ->
+                    tagRow.plan = updatedPlan
+                    if (adapterPos in rows.indices) {
+                        adapter.notifyItemChanged(adapterPos)
+                    } else {
+                        adapter.notifyDataSetChanged()
+                    }
+                    refreshExecuteButton()
+                }
+            },
             onInspectDetail = { item, adapterPos ->
                 val cand = item.diffCandidate ?: return@UnifiedSyncAdapter
                 val key = item.syncKey()
@@ -405,9 +423,14 @@ internal object MusicDriveDiffDialog {
             }
             setOnClickListener {
                 MusicDriveDiffSync.applyPreset(audioItems, preset)
+                val tagAction = when (preset) {
+                    SyncPreset.PREFER_CLOUD -> TagSyncAction.CLOUD_TO_PHONE
+                    SyncPreset.PREFER_DEVICE, SyncPreset.MIRROR_DEVICE -> TagSyncAction.PHONE_TO_CLOUD
+                    SyncPreset.CLEAR_ALL -> TagSyncAction.SKIP
+                }
                 for (r in rows) {
                     if (r is SyncRow.TagDb) {
-                        r.apply = preset != SyncPreset.CLEAR_ALL
+                        r.plan = r.plan.copy(action = tagAction)
                     }
                 }
                 adapter.notifyDataSetChanged()
@@ -446,7 +469,7 @@ internal object MusicDriveDiffDialog {
             audioItems = MusicDriveDiffSync.buildUnifiedItems(scan)
             val builtRows = ArrayList<SyncRow>(audioItems.size + 1)
             if (tagDiff != null && tagDiff.hasChanges) {
-                builtRows.add(SyncRow.TagDb(tagDiff, apply = true))
+                builtRows.add(SyncRow.TagDb(tagDiff, TagSyncPlan(action = tagDiff.suggestedAction)))
             }
             for (item in audioItems) {
                 builtRows.add(SyncRow.Audio(item))
@@ -578,8 +601,14 @@ internal object MusicDriveDiffDialog {
             val queued = MusicDriveDiffSync.queuedKeys()
             val wasRunning = MusicDriveDiffSync.isSyncRunning()
             val activeAudio = audioItems.filter { it.action != SyncAction.SKIP && it.syncKey() !in queued }
-            val activeTagRow = if (wasRunning) null else rows.filterIsInstance<SyncRow.TagDb>().firstOrNull { it.apply }
-            if (activeAudio.isEmpty() && activeTagRow == null) return@setOnClickListener
+            val activeTagRow = if (wasRunning) {
+                null
+            } else {
+                rows.filterIsInstance<SyncRow.TagDb>().firstOrNull { it.plan.isExecutable(it.diff) }
+            }
+            if (activeAudio.isEmpty() && activeTagRow == null) {
+                return@setOnClickListener
+            }
 
             if (wasRunning) {
                 val added = MusicDriveDiffSync.startBackgroundSync(
@@ -602,7 +631,20 @@ internal object MusicDriveDiffDialog {
             val trashCnt = activeAudio.count { it.action == SyncAction.TRASH_DRIVE }
 
             val lines = buildList {
-                if (activeTagRow != null) add("• タグ / Favorite List をスマホへ反映")
+                if (activeTagRow != null) {
+                    val p = activeTagRow.plan
+                    val d = activeTagRow.diff
+                    val selCnt = p.selectedItemCount(d)
+                    val tagDesc = when {
+                        p.hasPushItems(d) && p.hasPullItems(d) ->
+                            "• タグ / Favorite List を双方向同期 ($selCnt 件)"
+                        p.hasPushItems(d) ->
+                            "• この端末のタグ / Favorite List をクラウドへ反映 ($selCnt 件)"
+                        else ->
+                            "• クラウドのタグ / Favorite List を端末へ反映 ($selCnt 件)"
+                    }
+                    add(tagDesc)
+                }
                 if (dlNew > 0) add("• Drive の新曲をダウンロード: $dlNew 曲")
                 if (pullMod > 0) add("• クラウド版を端末へ反映: $pullMod 曲")
                 if (pushMod > 0) add("• 端末版を Drive へ反映: $pushMod 曲")
@@ -619,7 +661,8 @@ internal object MusicDriveDiffDialog {
                         context = context,
                         items = audioItems,
                         targetFolderId = currentScan?.targetDriveFolderId,
-                        activeTagDiff = activeTagRow?.diff
+                        activeTagDiff = activeTagRow?.diff,
+                        activeTagPlan = activeTagRow?.plan
                     )
                 }
                 .show()
@@ -737,6 +780,7 @@ internal object MusicDriveDiffDialog {
         private val remoteThumbPaths: Map<String, String>,
         private val inspectingKeys: Set<String>,
         private val onRowChanged: () -> Unit,
+        private val onOpenTagDetail: (SyncRow.TagDb, Int) -> Unit,
         private val onInspectDetail: (UnifiedSyncItem, Int) -> Unit
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -917,7 +961,7 @@ internal object MusicDriveDiffDialog {
                 setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
             }
             val tvSub = TextView(ctx).apply {
-                text = "Drive DB のタグ・ループ・冒頭無音・メタデータ変更を反映"
+                text = "タップで詳細比較・個別選択（ピルで方向切替）"
                 textSize = 12f
                 setTextColor(COLOR_SECONDARY)
                 setPadding(0, (2 * dp).toInt(), 0, 0)
@@ -928,6 +972,8 @@ internal object MusicDriveDiffDialog {
 
             val tvPill = TextView(ctx).apply {
                 textSize = 12f
+                minHeight = (36 * dp).toInt()
+                gravity = Gravity.CENTER
                 setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
                 setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
             }
@@ -942,7 +988,28 @@ internal object MusicDriveDiffDialog {
             }
             card.addView(tvSummary)
 
-            return TagHolder(card, tvPill, tvSummary)
+            val btnDetail = TextView(ctx).apply {
+                text = "詳細を比較・個別選択 ›"
+                textSize = 12.5f
+                setTextColor(accentColor)
+                minHeight = (40 * dp).toInt()
+                gravity = Gravity.CENTER_VERTICAL
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(0x1FFA2D48)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = (10 * dp).toInt()
+                }
+            }
+            card.addView(btnDetail)
+
+            return TagHolder(card, tvSub, tvPill, tvSummary, btnDetail)
         }
 
         private fun createAudioCardHolder(ctx: Context, dp: Float): AudioHolder {
@@ -1163,30 +1230,50 @@ internal object MusicDriveDiffDialog {
             when (val row = items[position]) {
                 is SyncRow.TagDb -> {
                     val h = holder as TagHolder
-                    h.tvSummary.text = row.diff.buildSummaryText()
-                    if (row.apply) {
-                        h.tvPill.text = "スマホへ反映"
-                        h.tvPill.setTextColor(COLOR_SUCCESS)
-                        h.tvPill.background = GradientDrawable().apply {
-                            cornerRadius = 14f * dp
-                            setColor(0x2630D158)
-                        }
-                        h.itemView.alpha = 1f
+                    val plan = row.plan
+                    val diff = row.diff
+                    h.tvSummary.text = diff.buildCompactSummary(plan)
+                    val suggestLabel = if (diff.suggestedAction == TagSyncAction.PHONE_TO_CLOUD) {
+                        "推奨: 端末 → クラウド"
                     } else {
-                        h.tvPill.text = "スキップ"
-                        h.tvPill.setTextColor(COLOR_SECONDARY)
-                        h.tvPill.background = GradientDrawable().apply {
-                            cornerRadius = 14f * dp
-                            setColor(COLOR_ELEVATED)
-                        }
-                        h.itemView.alpha = 0.55f
+                        "推奨: クラウド → 端末"
                     }
-                    h.itemView.setOnClickListener {
-                        row.apply = !row.apply
+                    h.tvSub.text = "$suggestLabel · タップで詳細比較（ピルで方向切替）"
+
+                    val executable = plan.isExecutable(diff)
+                    val (pillText, pillBg, pillFg) = when {
+                        !executable -> Triple("スキップ", COLOR_ELEVATED, COLOR_SECONDARY)
+                        plan.hasPushItems(diff) && plan.hasPullItems(diff) ->
+                            Triple("双方向 ↻", 0x26FF9F0A, COLOR_WARN)
+                        plan.action == TagSyncAction.PHONE_TO_CLOUD || plan.hasPushItems(diff) ->
+                            Triple("端末 → クラウド ↻", 0x28FA2D48, accentColor)
+                        else ->
+                            Triple("クラウド → 端末 ↻", 0x2630D158, COLOR_SUCCESS)
+                    }
+                    h.tvPill.text = pillText
+                    h.tvPill.setTextColor(pillFg)
+                    h.tvPill.background = GradientDrawable().apply {
+                        cornerRadius = 14f * dp
+                        setColor(pillBg)
+                    }
+                    h.itemView.alpha = if (executable) 1f else 0.58f
+
+                    h.tvPill.setOnClickListener {
+                        row.plan = row.plan.copy(action = row.plan.action.next())
                         val pos = h.bindingAdapterPosition
-                        if (pos != RecyclerView.NO_POSITION) notifyItemChanged(pos)
+                        if (pos != RecyclerView.NO_POSITION) {
+                            notifyItemChanged(pos)
+                        }
                         onRowChanged()
                     }
+                    val openDetail = View.OnClickListener {
+                        val pos = h.bindingAdapterPosition
+                        if (pos != RecyclerView.NO_POSITION) {
+                            onOpenTagDetail(row, pos)
+                        }
+                    }
+                    h.btnDetail.setOnClickListener(openDetail)
+                    h.itemView.setOnClickListener(openDetail)
                 }
                 is SyncRow.Audio -> {
                     if (holder is AudioGridHolder) {
@@ -1422,8 +1509,10 @@ internal object MusicDriveDiffDialog {
 
         class TagHolder(
             itemView: View,
+            val tvSub: TextView,
             val tvPill: TextView,
-            val tvSummary: TextView
+            val tvSummary: TextView,
+            val btnDetail: TextView
         ) : RecyclerView.ViewHolder(itemView)
 
         class AudioGridHolder(
