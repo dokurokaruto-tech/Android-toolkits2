@@ -29,11 +29,13 @@ internal data class SyncProgressSnapshot(
  * 総転送量・アイテム単位の進捗 (0..100%) と完了状態をスレッドセーフに集計する。
  */
 internal class SyncTransferTracker(
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onSnapshot: (SyncProgressSnapshot) -> Unit
 ) {
     companion object {
         private const val SPEED_WINDOW_MS = 2_500L
         private const val MIN_EMIT_INTERVAL_MS = 140L
+        private const val TICK_MIN_GAP_MS = 850L
         private const val MAX_VISIBLE_ACTIVE_TASKS = 3
         private const val BYTES_PER_KB = 1024.0
         private const val BYTES_PER_MB = 1024.0 * 1024.0
@@ -69,7 +71,7 @@ internal class SyncTransferTracker(
     private data class Sample(val timeMs: Long, val bytes: Long)
 
     private val lock = Any()
-    private val startedAtMs = System.currentTimeMillis()
+    private val startedAtMs = clockMs()
     private val window = ArrayDeque<Sample>()
     private val activeList = ArrayList<String>()
     private val progressByKey = LinkedHashMap<String, Int>()
@@ -81,6 +83,7 @@ internal class SyncTransferTracker(
     private var phaseTitle: String = "同期を準備中..."
     private var detailMessage: String = ""
     private var lastEmitMs: Long = 0L
+    private var stopped: Boolean = false
 
     fun startPhase(title: String, total: Int, detail: String = "") {
         synchronized(lock) {
@@ -144,7 +147,7 @@ internal class SyncTransferTracker(
             return
         }
         totalBytes.addAndGet(deltaBytes)
-        val now = System.currentTimeMillis()
+        val now = clockMs()
         synchronized(lock) {
             window.addLast(Sample(now, deltaBytes))
             trimWindowLocked(now)
@@ -152,8 +155,28 @@ internal class SyncTransferTracker(
         emitNow(force = false)
     }
 
+    /** バイト転送が無い待機中も経過時間と速度減衰を1秒ごとに UI へ反映する */
+    fun tick() {
+        val now = clockMs()
+        val snap = synchronized(lock) {
+            if (stopped || now - lastEmitMs < TICK_MIN_GAP_MS) {
+                return
+            }
+            lastEmitMs = now
+            trimWindowLocked(now)
+            buildSnapshotLocked(now)
+        }
+        onSnapshot(snap)
+    }
+
+    fun stop() {
+        synchronized(lock) {
+            stopped = true
+        }
+    }
+
     fun currentSnapshot(): SyncProgressSnapshot {
-        val now = System.currentTimeMillis()
+        val now = clockMs()
         synchronized(lock) {
             trimWindowLocked(now)
             return buildSnapshotLocked(now)
@@ -161,8 +184,11 @@ internal class SyncTransferTracker(
     }
 
     private fun emitNow(force: Boolean) {
-        val now = System.currentTimeMillis()
+        val now = clockMs()
         val snap = synchronized(lock) {
+            if (stopped) {
+                return
+            }
             if (!force && now - lastEmitMs < MIN_EMIT_INTERVAL_MS) {
                 return
             }

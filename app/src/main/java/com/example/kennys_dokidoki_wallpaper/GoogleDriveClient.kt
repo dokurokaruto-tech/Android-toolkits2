@@ -46,6 +46,7 @@ object GoogleDriveClient {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 60_000
     private const val BUFFER_SIZE = 16 * 1024
+    private const val UPLOAD_CHUNK_BYTES = 64 * 1024
     private const val MAX_REDIRECTS = 6
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -477,7 +478,8 @@ object GoogleDriveClient {
         folderId: String,
         fileName: String,
         mimeType: String,
-        bytes: ByteArray
+        bytes: ByteArray,
+        onBytesWritten: ((Long) -> Unit)? = null
     ): String = withContext(Dispatchers.IO) {
         val boundary = "ltvault_${java.util.UUID.randomUUID().toString().replace("-", "")}"
         val metaJson = JSONObject().apply {
@@ -508,7 +510,7 @@ object GoogleDriveClient {
         try {
             conn.outputStream.use { out ->
                 out.write(headerBytes)
-                out.write(bytes)
+                writeBytesWithProgress(out, bytes, onBytesWritten)
                 out.write(footerBytes)
                 out.flush()
             }
@@ -530,7 +532,8 @@ object GoogleDriveClient {
         fileId: String,
         fileName: String,
         mimeType: String,
-        bytes: ByteArray
+        bytes: ByteArray,
+        onBytesWritten: ((Long) -> Unit)? = null
     ): String = withContext(Dispatchers.IO) {
         val boundary = "ltvault_${java.util.UUID.randomUUID().toString().replace("-", "")}"
         val metaJson = JSONObject().apply {
@@ -561,7 +564,7 @@ object GoogleDriveClient {
         try {
             conn.outputStream.use { out ->
                 out.write(headerBytes)
-                out.write(bytes)
+                writeBytesWithProgress(out, bytes, onBytesWritten)
                 out.write(footerBytes)
                 out.flush()
             }
@@ -574,6 +577,28 @@ object GoogleDriveClient {
             JSONObject(text).optString("name").ifBlank { fileName }
         } finally {
             conn.disconnect()
+        }
+    }
+
+    /** 64KB チャンク単位で書き込みつつ送信済みバイト数を進捗コールバックへ通知する */
+    internal fun writeBytesWithProgress(
+        out: java.io.OutputStream,
+        bytes: ByteArray,
+        onBytesWritten: ((Long) -> Unit)?
+    ) {
+        if (onBytesWritten == null || bytes.size <= UPLOAD_CHUNK_BYTES) {
+            out.write(bytes)
+            if (bytes.isNotEmpty()) {
+                onBytesWritten?.invoke(bytes.size.toLong())
+            }
+            return
+        }
+        var offset = 0
+        while (offset < bytes.size) {
+            val chunkLen = minOf(UPLOAD_CHUNK_BYTES, bytes.size - offset)
+            out.write(bytes, offset, chunkLen)
+            offset += chunkLen
+            onBytesWritten(chunkLen.toLong())
         }
     }
 
