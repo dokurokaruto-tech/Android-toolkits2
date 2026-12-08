@@ -2,6 +2,7 @@ package com.example.kennys_dokidoki_wallpaper
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -94,6 +95,32 @@ internal object MusicLeadingSilencePolicy {
             return 0L
         }
         return silenceMs
+    }
+
+    /** 編集UIで指定された先頭スキップ時間（ms）を曲長に応じた安全範囲へ収める */
+    fun clampEditableSkipMs(candidateMs: Long, durationMs: Long): Long {
+        val upperBound = if (durationMs > MIN_REMAINING_MS) {
+            durationMs - MIN_REMAINING_MS
+        } else {
+            MAX_SCAN_MS
+        }
+        return candidateMs.coerceIn(0L, upperBound)
+    }
+
+    /** 先頭スキップ秒数を 0.01 秒単位（例: 1.48s）で整形する */
+    fun formatSkipSeconds(ms: Long): String {
+        val safeMs = ms.coerceAtLeast(0L)
+        return String.format(Locale.US, "%.2fs", safeMs / 1000.0)
+    }
+
+    /** 時刻を 0.01 秒単位（例: 1:23.45）で整形する */
+    fun formatTimeHundredths(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        val totalSec = safe / 1000L
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        val hundredths = (safe % 1000L) / 10L
+        return String.format(Locale.US, "%d:%02d.%02d", min, sec, hundredths)
     }
 
     /** 「前の曲」操作時に、現在曲の頭出し（無音後）にするか前の曲へ戻るかを判定する */

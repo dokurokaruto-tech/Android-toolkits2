@@ -31,13 +31,15 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.switchmaterial.SwitchMaterial
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.util.Locale
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * 楽曲単位の統合管理画面（Apple Music 風）。
  * 曲名・アーティスト・アルバム・ジャケット・タグ・Google Drive 上書き同期、
- * および一曲リピート時の任意区間シームレスループ（Jump At → Rewind To）を一画面で管理する。
+ * 先頭無音スキップ時間、および一曲リピート時の任意区間シームレスループ（Jump At → Rewind To）を一画面で管理する。
  */
 class MusicTrackDetailActivity : AppCompatActivity() {
 
@@ -45,8 +47,9 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         private const val EXTRA_TRACK_ID = "extra_music_track_id"
         private const val SEEK_MAX = 1000
         private const val TEST_LEAD_MS = 3_000L
+        private const val MICRO_STEP_MS = 10L
         private const val FINE_STEP_MS = 100L
-        private const val COARSE_STEP_MS = 500L
+        private const val MIN_LOOP_SPAN_MS = 200L
 
         fun createIntent(context: Context, trackId: String): Intent =
             Intent(context, MusicTrackDetailActivity::class.java).apply {
@@ -64,9 +67,17 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         BUSY
     }
 
+    private enum class ChipStyle {
+        NORMAL,
+        ACCENT
+    }
+
     private lateinit var originalTrack: MusicTrack
     private var pendingCoverBytes: ByteArray? = null
     private val selectedTags = LinkedHashMap<String, String>()
+    private var introSkipMs: Long = 0L
+    private var introSkipUserEdited: Boolean = false
+    private var introSkipAnalyzing: Boolean = false
     private var loopEnabled: Boolean = false
     private var loopStartMs: Long = 0L
     private var loopEndMs: Long = 0L
@@ -85,6 +96,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     private lateinit var btnPreviewPlay: ImageButton
     private lateinit var seekPreview: SeekBar
     private lateinit var tvPreviewTime: TextView
+    private lateinit var tvIntroSkipVal: TextView
     private lateinit var tvLoopEndVal: TextView
     private lateinit var tvLoopStartVal: TextView
     private lateinit var layoutBusy: View
@@ -131,6 +143,9 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                 selectedTags[clean.lowercase()] = clean
             }
         }
+        introSkipMs = found.leadingSilenceMs.coerceAtLeast(0L)
+        introSkipUserEdited = false
+        introSkipAnalyzing = found.leadingSilenceMs < 0L
         loopEnabled = found.loopEnabled
         loopStartMs = found.loopStartMs.coerceAtLeast(0L)
         loopEndMs = if (found.loopEndMs > 0L) {
@@ -148,6 +163,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         }
 
         bindInitialData()
+        loadIntroSkipIfNeeded()
         observePlayback()
     }
 
@@ -300,28 +316,11 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         tagCard.addView(tvAutoTags)
         content.addView(tagCard)
 
-        // シームレスループカード (Repeat One)
-        content.addView(sectionHeader("SEAMLESS LOOP (REPEAT ONE)", dp))
+        // 再生タイミング・先頭スキップ・シームレスループカード
+        content.addView(sectionHeader("PLAYBACK & SEAMLESS LOOP", dp))
         val loopCard = cardBox(dp)
-        switchLoop = SwitchMaterial(this).apply {
-            text = "Enable Custom Loop"
-            setTextColor(Color.WHITE)
-            textSize = 14.5f
-            setOnCheckedChangeListener { _, checked ->
-                loopEnabled = checked
-                loopControlsContainer.visibility = if (checked) View.VISIBLE else View.GONE
-            }
-        }
-        loopCard.addView(switchLoop)
 
-        val loopContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, (8 * dp).toInt(), 0, 0)
-        }
-        loopControlsContainer = loopContainer
-        loopCard.addView(loopContainer)
-
-        // 試聴ミニプレイヤー
+        // 試聴ミニプレイヤー（先頭スキップ・ループ両方で共通利用）
         val auditionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -370,15 +369,76 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         tvPreviewTime = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#CAC4D0"))
-            text = "0:00.0 / 0:00.0"
+            text = "0:00.00 / 0:00.00"
         }
         auditionRow.addView(btnPreviewPlay)
         auditionRow.addView(seekPreview)
         auditionRow.addView(tvPreviewTime)
-        loopContainer.addView(auditionRow)
+        loopCard.addView(auditionRow)
+
+        // 先頭無音スキップ（Intro Skip）コントロール
+        tvIntroSkipVal = addTimePointRow(
+            parent = loopCard,
+            label = "Intro Skip (Leading Silence)",
+            accent = accent,
+            dp = dp,
+            onDelta = { delta -> adjustIntroSkip(delta) },
+            onCaptureNow = { captureCurrentForSkip() }
+        )
+
+        val skipActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * dp).toInt()
+                bottomMargin = (12 * dp).toInt()
+            }
+        }
+        val btnTestSkip = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Test Skip"
+            isAllCaps = false
+            setTextColor(accent)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (6 * dp).toInt()
+            }
+            setOnClickListener { testIntroSkip() }
+        }
+        val btnAutoSkip = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Auto Detect"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#CAC4D0"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { autoDetectIntroSkip() }
+        }
+        skipActionsRow.addView(btnTestSkip)
+        skipActionsRow.addView(btnAutoSkip)
+        loopCard.addView(skipActionsRow)
+
+        loopCard.addView(divider(dp))
+
+        switchLoop = SwitchMaterial(this).apply {
+            text = "Enable Custom Loop (Repeat One)"
+            setTextColor(Color.WHITE)
+            textSize = 14.5f
+            setPadding(0, (8 * dp).toInt(), 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                loopEnabled = checked
+                loopControlsContainer.visibility = if (checked) View.VISIBLE else View.GONE
+            }
+        }
+        loopCard.addView(switchLoop)
+
+        val loopContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (4 * dp).toInt(), 0, 0)
+        }
+        loopControlsContainer = loopContainer
+        loopCard.addView(loopContainer)
 
         // Jump At (Loop End) コントロール
-        tvLoopEndVal = addLoopPointRow(
+        tvLoopEndVal = addTimePointRow(
             parent = loopContainer,
             label = "Jump At (Loop End)",
             accent = accent,
@@ -388,7 +448,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         )
 
         // Rewind To (Loop Start) コントロール
-        tvLoopStartVal = addLoopPointRow(
+        tvLoopStartVal = addTimePointRow(
             parent = loopContainer,
             label = "Rewind To (Loop Start)",
             accent = accent,
@@ -548,9 +608,85 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         MusicPlayerController.seekTo(previewStart)
     }
 
+    private fun loadIntroSkipIfNeeded() {
+        if (!introSkipAnalyzing) {
+            return
+        }
+        lifecycleScope.launch {
+            val file = File(originalTrack.localPath)
+            val detected = withContext(Dispatchers.IO) {
+                MusicLeadingSilenceAnalyzer.analyzeFile(file, originalTrack.durationMs)
+            }
+            introSkipAnalyzing = false
+            if (!introSkipUserEdited) {
+                introSkipMs = detected
+                MusicLibraryStore.updateLeadingSilence(
+                    this@MusicTrackDetailActivity,
+                    originalTrack.id,
+                    detected
+                )
+            }
+            refreshLoopLabels()
+        }
+    }
+
+    private fun adjustIntroSkip(deltaMs: Long) {
+        introSkipUserEdited = true
+        introSkipAnalyzing = false
+        introSkipMs = MusicLeadingSilencePolicy.clampEditableSkipMs(
+            candidateMs = introSkipMs + deltaMs,
+            durationMs = resolveTrackDurationMs()
+        )
+        refreshLoopLabels()
+    }
+
+    private fun captureCurrentForSkip() {
+        if (!isAuditioningThisTrack()) {
+            Toast.makeText(this, "Play the song to capture position", Toast.LENGTH_SHORT).show()
+            return
+        }
+        introSkipUserEdited = true
+        introSkipAnalyzing = false
+        val pos = MusicPlayerController.getLivePositionMs()
+        introSkipMs = MusicLeadingSilencePolicy.clampEditableSkipMs(
+            candidateMs = pos,
+            durationMs = resolveTrackDurationMs()
+        )
+        refreshLoopLabels()
+    }
+
+    private fun testIntroSkip() {
+        val latest = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
+            ?: originalTrack
+        if (!isAuditioningThisTrack()) {
+            val previewTrack = latest.copy(leadingSilenceMs = introSkipMs)
+            MusicPlayerController.playQueue(this, listOf(previewTrack), startIndex = 0)
+            return
+        }
+        MusicPlayerController.seekTo(introSkipMs)
+        if (!MusicPlayerController.state.value.isPlaying) {
+            MusicPlayerController.togglePlayPause(this)
+        }
+    }
+
+    private fun autoDetectIntroSkip() {
+        introSkipAnalyzing = true
+        refreshLoopLabels()
+        lifecycleScope.launch {
+            val file = File(originalTrack.localPath)
+            val detected = withContext(Dispatchers.IO) {
+                MusicLeadingSilenceAnalyzer.analyzeFile(file, resolveTrackDurationMs())
+            }
+            introSkipAnalyzing = false
+            introSkipUserEdited = true
+            introSkipMs = detected
+            refreshLoopLabels()
+        }
+    }
+
     private fun adjustLoopStart(deltaMs: Long) {
         val dur = resolveTrackDurationMs().coerceAtLeast(1000L)
-        loopStartMs = (loopStartMs + deltaMs).coerceIn(0L, (loopEndMs - 200L).coerceAtLeast(0L))
+        loopStartMs = (loopStartMs + deltaMs).coerceIn(0L, (loopEndMs - MIN_LOOP_SPAN_MS).coerceAtLeast(0L))
         if (loopEndMs > dur && dur > 0L) {
             loopEndMs = dur
         }
@@ -559,7 +695,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
 
     private fun adjustLoopEnd(deltaMs: Long) {
         val dur = resolveTrackDurationMs().coerceAtLeast(loopStartMs + 500L)
-        loopEndMs = (loopEndMs + deltaMs).coerceIn(loopStartMs + 200L, dur)
+        loopEndMs = (loopEndMs + deltaMs).coerceIn(loopStartMs + MIN_LOOP_SPAN_MS, dur)
         refreshLoopLabels()
     }
 
@@ -570,7 +706,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         }
         val pos = MusicPlayerController.getLivePositionMs()
         loopStartMs = pos
-        if (loopEndMs <= loopStartMs + 200L) {
+        if (loopEndMs <= loopStartMs + MIN_LOOP_SPAN_MS) {
             loopEndMs = resolveTrackDurationMs().coerceAtLeast(loopStartMs + 1000L)
         }
         refreshLoopLabels()
@@ -582,11 +718,16 @@ class MusicTrackDetailActivity : AppCompatActivity() {
             return
         }
         val pos = MusicPlayerController.getLivePositionMs()
-        loopEndMs = pos.coerceAtLeast(loopStartMs + 200L)
+        loopEndMs = pos.coerceAtLeast(loopStartMs + MIN_LOOP_SPAN_MS)
         refreshLoopLabels()
     }
 
     private fun refreshLoopLabels() {
+        tvIntroSkipVal.text = if (introSkipAnalyzing) {
+            "Analyzing..."
+        } else {
+            MusicLeadingSilencePolicy.formatSkipSeconds(introSkipMs)
+        }
         tvLoopEndVal.text = formatMs(loopEndMs)
         tvLoopStartVal.text = formatMs(loopStartMs)
     }
@@ -648,6 +789,11 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                     loopEnabled,
                     loopStartMs,
                     loopEndMs
+                )
+                MusicLibraryStore.updateLeadingSilence(
+                    this@MusicTrackDetailActivity,
+                    trackId,
+                    introSkipMs
                 )
                 MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
 
@@ -787,14 +933,8 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         return originalTrack.durationMs
     }
 
-    private fun formatMs(ms: Long): String {
-        val safe = ms.coerceAtLeast(0L)
-        val totalSec = safe / 1000L
-        val min = totalSec / 60L
-        val sec = totalSec % 60L
-        val tenths = (safe % 1000L) / 100L
-        return String.format(Locale.US, "%d:%02d.%d", min, sec, tenths)
-    }
+    private fun formatMs(ms: Long): String =
+        MusicLeadingSilencePolicy.formatTimeHundredths(ms)
 
     private fun sectionHeader(title: String, dp: Float): TextView = TextView(this).apply {
         text = title
@@ -831,7 +971,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         return et
     }
 
-    private fun addLoopPointRow(
+    private fun addTimePointRow(
         parent: LinearLayout,
         label: String,
         accent: Int,
@@ -851,7 +991,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val tvVal = TextView(this).apply {
-            text = "0:00.0"
+            text = "0:00.00"
             textSize = 15f
             setTextColor(Color.WHITE)
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
@@ -864,16 +1004,17 @@ class MusicTrackDetailActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        fun chipBtn(text: String, highlight: Boolean, onClick: () -> Unit): TextView = TextView(this).apply {
+        fun chipBtn(text: String, style: ChipStyle, onClick: () -> Unit): TextView = TextView(this).apply {
+            val isAccent = style == ChipStyle.ACCENT
             this.text = text
-            textSize = 12f
+            textSize = 11.5f
             gravity = Gravity.CENTER
-            setTextColor(if (highlight) Color.WHITE else Color.parseColor("#E6E1E5"))
+            setTextColor(if (isAccent) Color.WHITE else Color.parseColor("#E6E1E5"))
             background = GradientDrawable().apply {
                 cornerRadius = 8 * dp
-                setColor(if (highlight) accent else 0xFF2B2838.toInt())
+                setColor(if (isAccent) accent else 0xFF2B2838.toInt())
             }
-            setPadding((8 * dp).toInt(), (7 * dp).toInt(), (8 * dp).toInt(), (7 * dp).toInt())
+            setPadding((4 * dp).toInt(), (7 * dp).toInt(), (4 * dp).toInt(), (7 * dp).toInt())
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = (5 * dp).toInt()
             }
@@ -881,11 +1022,11 @@ class MusicTrackDetailActivity : AppCompatActivity() {
             ellipsize = TextUtils.TruncateAt.END
             setOnClickListener { onClick() }
         }
-        btnRow.addView(chipBtn("-0.5s", false) { onDelta(-COARSE_STEP_MS) })
-        btnRow.addView(chipBtn("-0.1s", false) { onDelta(-FINE_STEP_MS) })
-        btnRow.addView(chipBtn("+0.1s", false) { onDelta(FINE_STEP_MS) })
-        btnRow.addView(chipBtn("+0.5s", false) { onDelta(COARSE_STEP_MS) })
-        btnRow.addView(chipBtn("Now", true, onCaptureNow))
+        btnRow.addView(chipBtn("-0.1s", ChipStyle.NORMAL) { onDelta(-FINE_STEP_MS) })
+        btnRow.addView(chipBtn("-0.01s", ChipStyle.NORMAL) { onDelta(-MICRO_STEP_MS) })
+        btnRow.addView(chipBtn("+0.01s", ChipStyle.NORMAL) { onDelta(MICRO_STEP_MS) })
+        btnRow.addView(chipBtn("+0.1s", ChipStyle.NORMAL) { onDelta(FINE_STEP_MS) })
+        btnRow.addView(chipBtn("Now", ChipStyle.ACCENT, onCaptureNow))
         parent.addView(btnRow)
         return tvVal
     }

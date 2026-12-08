@@ -176,6 +176,18 @@ class MusicLeadingSilencePolicyTest {
         assertFalse(MusicLeadingSilencePolicy.shouldLateSkip(currentPosMs = 1_150L, detectedMs = 1_200L))
     }
 
+    @Test
+    fun clampsEditableSkipAndFormatsHundredthsPrecision() {
+        assertEquals(0L, MusicLeadingSilencePolicy.clampEditableSkipMs(-50L, 120_000L))
+        assertEquals(1_460L, MusicLeadingSilencePolicy.clampEditableSkipMs(1_460L, 120_000L))
+        assertEquals(4_000L, MusicLeadingSilencePolicy.clampEditableSkipMs(9_000L, 5_000L))
+
+        assertEquals("0.00s", MusicLeadingSilencePolicy.formatSkipSeconds(0L))
+        assertEquals("1.46s", MusicLeadingSilencePolicy.formatSkipSeconds(1_460L))
+        assertEquals("0:00.01", MusicLeadingSilencePolicy.formatTimeHundredths(10L))
+        assertEquals("2:05.79", MusicLeadingSilencePolicy.formatTimeHundredths(125_790L))
+    }
+
     private fun buildPcm16(
         sampleRate: Int,
         channels: Int,
