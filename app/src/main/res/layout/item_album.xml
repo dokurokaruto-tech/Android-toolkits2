@@ -1,167 +1,191 @@
 <?xml version="1.0" encoding="utf-8"?>
-<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:id="@+id/album_card"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="4dp"
-    android:clickable="true"
-    android:focusable="true"
-    app:cardBackgroundColor="#1C1B1F"
-    app:cardCornerRadius="12dp"
-    app:cardElevation="4dp">
+    android:orientation="vertical"
+    android:gravity="center_horizontal"
+    android:paddingStart="4dp"
+    android:paddingEnd="4dp"
+    android:paddingTop="4dp">
 
-    <androidx.constraintlayout.widget.ConstraintLayout
+    <!-- イーゼルに立てたコレクターズカード本体 -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/album_card"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content">
+        android:layout_height="wrap_content"
+        android:clickable="true"
+        android:focusable="true"
+        app:cardBackgroundColor="@color/pixel_pocket_bg"
+        app:cardCornerRadius="0dp"
+        app:cardElevation="0dp"
+        app:strokeColor="@color/pixel_wood_highlight"
+        app:strokeWidth="2dp">
 
-        <ImageView
-            android:id="@+id/album_thumbnail"
+        <androidx.constraintlayout.widget.ConstraintLayout
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:scaleType="centerCrop"
-            android:contentDescription="@string/app_name"
-            app:layout_constraintDimensionRatio="9:16"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintBottom_toBottomOf="parent" />
-
-        <View
-            android:id="@+id/album_overlay"
-            android:layout_width="match_parent"
-            android:layout_height="120dp"
-            android:background="@drawable/gradient_overlay"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintBottom_toBottomOf="parent" />
-
-        <ImageView
-            android:id="@+id/album_active_icon"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_margin="8dp"
-            android:padding="6dp"
-            android:background="@drawable/rounded_rect_bg_dark"
-            android:src="@drawable/ic_cyber_check"
-            app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintStart_toStartOf="parent" />
-
-        <!-- 右上のインジケーターコンテナ -->
-        <LinearLayout
-            android:id="@+id/layout_top_right_indicators"
-            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:layout_margin="8dp"
-            app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintEnd_toEndOf="parent">
+            android:background="@drawable/bg_pixel_pocket_slot"
+            android:padding="4dp">
 
-            <TextView
-                android:id="@+id/badge_homescreen"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/rounded_rect_bg_dark"
-                android:backgroundTint="#D0BCFF"
-                android:text="ホーム"
-                android:textColor="#1C1B1F"
-                android:textSize="9sp"
-                android:textStyle="bold"
-                android:paddingHorizontal="6dp"
-                android:paddingVertical="2dp"
-                android:layout_marginEnd="4dp"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/badge_chat"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/rounded_rect_bg_dark"
-                android:backgroundTint="#E040FB"
-                android:text="チャット"
-                android:textColor="#E6E1E5"
-                android:textSize="9sp"
-                android:textStyle="bold"
-                android:paddingHorizontal="6dp"
-                android:paddingVertical="2dp"
-                android:layout_marginEnd="4dp"
-                android:visibility="gone" />
-
-            <!-- クロップ済みアイコン -->
             <ImageView
-                android:id="@+id/icon_cropped_album"
-                android:layout_width="24dp"
-                android:layout_height="24dp"
+                android:id="@+id/album_thumbnail"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:scaleType="centerCrop"
+                android:contentDescription="@string/app_name"
+                app:layout_constraintDimensionRatio="9:16"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent" />
+
+            <View
+                android:id="@+id/album_overlay"
+                android:layout_width="match_parent"
+                android:layout_height="112dp"
+                android:background="@drawable/gradient_overlay"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent" />
+
+            <ImageView
+                android:id="@+id/album_active_icon"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_margin="6dp"
                 android:padding="5dp"
-                android:background="@drawable/rounded_rect_bg_dark"
-                android:src="@android:drawable/ic_menu_crop"
-                app:tint="#D0BCFF"
-                android:visibility="gone" />
-        </LinearLayout>
+                android:background="@drawable/bg_pixel_wood_chip"
+                android:src="@drawable/ic_cyber_check"
+                app:tint="@color/pixel_brass_bright"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintStart_toStartOf="parent" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_set_wallpaper"
-            style="@style/Widget.MaterialComponents.Button.TextButton.Icon"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
-            android:padding="0dp"
-            android:backgroundTint="#66000000"
-            app:cornerRadius="32dp"
-            app:icon="@android:drawable/ic_media_play"
-            app:iconSize="48dp"
-            app:iconTint="@android:color/white"
-            app:iconGravity="textStart"
-            app:iconPadding="0dp"
-            app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toEndOf="parent" />
+            <!-- 右上の真鍮・ローズ適用プレート -->
+            <LinearLayout
+                android:id="@+id/layout_top_right_indicators"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:layout_margin="6dp"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintEnd_toEndOf="parent">
 
-        <TextView
-            android:id="@+id/album_name"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginEnd="8dp"
-            android:layout_marginBottom="4dp"
-            android:text="アルバム名"
-            android:textColor="@android:color/white"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:maxLines="2"
-            android:ellipsize="end"
-            app:layout_constraintBottom_toTopOf="@id/album_photo_count"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toEndOf="parent" />
+                <TextView
+                    android:id="@+id/badge_homescreen"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pixel_brass_badge"
+                    android:text="ホーム"
+                    android:textColor="@color/pixel_ink_text"
+                    android:textSize="9sp"
+                    android:textStyle="bold"
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="3dp"
+                    android:layout_marginEnd="4dp"
+                    android:visibility="gone" />
 
-        <TextView
-            android:id="@+id/album_photo_count"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginEnd="36dp"
-            android:layout_marginBottom="8dp"
-            android:text="0 photos"
-            android:textColor="#E6E1E5"
-            android:textSize="11sp"
-            android:maxLines="2"
-            android:ellipsize="end"
-            app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toEndOf="parent" />
+                <TextView
+                    android:id="@+id/badge_chat"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pixel_stamp_btn"
+                    android:text="チャット"
+                    android:textColor="@color/pixel_cream_text"
+                    android:textSize="9sp"
+                    android:textStyle="bold"
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="3dp"
+                    android:layout_marginEnd="4dp"
+                    android:visibility="gone" />
 
-        <!-- ゴミ箱を廃止し、全画像画面と同じ 3点メニュー を右下に配置 -->
-        <ImageView
-            android:id="@+id/btn_more_album"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_margin="8dp"
-            android:padding="4dp"
-            android:background="@drawable/rounded_rect_bg_dark"
-            android:src="@drawable/ic_more_vert"
-            app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintEnd_toEndOf="parent" />
+                <ImageView
+                    android:id="@+id/icon_cropped_album"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:padding="4dp"
+                    android:background="@drawable/bg_pixel_wood_chip"
+                    android:src="@android:drawable/ic_menu_crop"
+                    app:tint="@color/pixel_brass_bright"
+                    android:visibility="gone" />
+            </LinearLayout>
 
-    </androidx.constraintlayout.widget.ConstraintLayout>
-</com.google.android.material.card.MaterialCardView>
+            <!-- 中央の「飾る / 適用」ピクセル木製ボタン -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_set_wallpaper"
+                style="@style/Widget.MaterialComponents.Button.TextButton.Icon"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:padding="0dp"
+                android:backgroundTint="#CC331E15"
+                app:cornerRadius="0dp"
+                app:strokeColor="@color/pixel_brass_gold"
+                app:strokeWidth="2dp"
+                app:icon="@android:drawable/ic_media_play"
+                app:iconSize="36dp"
+                app:iconTint="@color/pixel_brass_bright"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintEnd_toEndOf="parent" />
+
+            <TextView
+                android:id="@+id/album_name"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:layout_marginBottom="3dp"
+                android:text="アルバム名"
+                android:textColor="@color/pixel_cream_text"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:maxLines="2"
+                android:ellipsize="end"
+                app:layout_constraintBottom_toTopOf="@id/album_photo_count"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintEnd_toEndOf="parent" />
+
+            <TextView
+                android:id="@+id/album_photo_count"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="34dp"
+                android:layout_marginBottom="6dp"
+                android:text="0 photos"
+                android:textColor="@color/pixel_parchment_soft"
+                android:textSize="10sp"
+                android:maxLines="2"
+                android:ellipsize="end"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintEnd_toEndOf="parent" />
+
+            <ImageView
+                android:id="@+id/btn_more_album"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_margin="6dp"
+                android:padding="4dp"
+                android:background="@drawable/bg_pixel_wood_chip"
+                android:src="@drawable/ic_more_vert"
+                app:tint="@color/pixel_cream_text"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintEnd_toEndOf="parent" />
+
+        </androidx.constraintlayout.widget.ConstraintLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+    <!-- カードを支える木製スタンド台座 -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="10dp"
+        android:layout_marginStart="8dp"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/bg_pixel_easel_base"
+        android:importantForAccessibility="no" />
+</LinearLayout>

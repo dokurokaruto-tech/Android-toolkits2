@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Warm Cozy Pixel Desk Palette (Papers Please x Collector's Desk) -->
+    <color name="pixel_ink_outline">#150C08</color>
+    <color name="pixel_ink_dark">#24140D</color>
+    <color name="pixel_ink_text">#2B1A12</color>
+
+    <!-- Walnut Wood Desk -->
+    <color name="pixel_wood_deep">#23140E</color>
+    <color name="pixel_wood_dark">#331E15</color>
+    <color name="pixel_wood_mid">#4A2D1F</color>
+    <color name="pixel_wood_light">#69422D</color>
+    <color name="pixel_wood_highlight">#8B5B3E</color>
+
+    <!-- Thick Plum Leather Album (All Images) -->
+    <color name="pixel_leather_deep">#1B0D17</color>
+    <color name="pixel_leather_base">#2C1525</color>
+    <color name="pixel_leather_light">#442139</color>
+    <color name="pixel_leather_stitch">#754362</color>
+    <color name="pixel_pocket_bg">#160B13</color>
+    <color name="pixel_pocket_border">#5A314C</color>
+
+    <!-- Warm Parchment & Cream Text -->
+    <color name="pixel_cream_text">#F7E8D0</color>
+    <color name="pixel_parchment_soft">#D9C1A3</color>
+    <color name="pixel_parchment_muted">#A6896D</color>
+    <color name="pixel_parchment_card">#F2DFC1</color>
+    <color name="pixel_parchment_shadow">#CBB089</color>
+
+    <!-- Brass, Lamp Glow & Wax Stamps -->
+    <color name="pixel_brass_bright">#F5D47A</color>
+    <color name="pixel_brass_gold">#D9A648</color>
+    <color name="pixel_brass_dark">#8C6423</color>
+    <color name="pixel_stamp_crimson">#D6493E</color>
+    <color name="pixel_stamp_crimson_dark">#8F2822</color>
+    <color name="pixel_stamp_sage">#5DB572</color>
+    <color name="pixel_stamp_rose">#E88BA7</color>
+    <color name="pixel_lamp_glow">#FFE59E</color>
+
+    <!-- Corkboard & Sticky Notes (Tags) -->
+    <color name="pixel_cork_dark">#422A1B</color>
+    <color name="pixel_cork_base">#5A3B27</color>
+    <color name="pixel_note_cream">#F4E4C1</color>
+    <color name="pixel_note_honey">#F5D77F</color>
+    <color name="pixel_note_peach">#F2B8A2</color>
+    <color name="pixel_note_sage">#BFE0C3</color>
+    <color name="pixel_note_lavender">#DFC8EB</color>
+
+    <!-- Cozy Night Window -->
+    <color name="pixel_window_sky_top">#10152B</color>
+    <color name="pixel_window_sky_bottom">#1E2445</color>
+    <color name="pixel_curtain_base">#A85A63</color>
+    <color name="pixel_curtain_shadow">#733942</color>
+</resources>

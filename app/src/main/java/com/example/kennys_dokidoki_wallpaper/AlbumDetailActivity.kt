@@ -207,6 +207,27 @@ class AlbumDetailActivity : AppCompatActivity(), SharedPreferences.OnSharedPrefe
         setupSelectionBarButtons()
         FastScrollHelper.attach(recyclerView)
 
+        val binderFrame = findViewById<PixelAlbumBinderFrameView>(R.id.album_detail_binder_frame)
+        PixelFontHelper.applyTree(toolbar, PixelFontRole.BODY_JP)
+        PixelFontHelper.applyTree(selectionActionBar, PixelFontRole.BODY_JP)
+        val syncBinderFolio = {
+            val lm = recyclerView.layoutManager as? GridLayoutManager
+            val firstVisible = lm?.findFirstVisibleItemPosition()?.coerceAtLeast(0) ?: 0
+            val info = PixelDeskThemePolicy.albumPageInfo(firstVisible, imageAdapter.itemCount)
+            binderFrame.updateFolio(info.formatBadge(), title = "SET FOLIO")
+        }
+        recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                syncBinderFolio()
+            }
+        })
+        imageAdapter.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+            override fun onChanged() {
+                syncBinderFolio()
+            }
+        })
+        syncBinderFolio()
+
         settingsPrefs.registerOnSharedPreferenceChangeListener(this)
         
         updateActiveImageHighlight()

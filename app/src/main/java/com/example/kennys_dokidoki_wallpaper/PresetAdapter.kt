@@ -88,14 +88,17 @@ class PresetAdapter(
                 val view = LayoutInflater.from(parent.context).inflate(R.layout.item_prompt_card_header, parent, false)
                 view.findViewById<View>(R.id.btn_category_random).visibility = View.GONE
                 view.findViewById<View>(R.id.tv_category_selection_count).visibility = View.GONE
+                PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
                 HeaderViewHolder(view)
             }
             TYPE_ADD_NEW -> {
                 val view = LayoutInflater.from(parent.context).inflate(R.layout.item_preset_add_new, parent, false)
+                PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
                 AddNewViewHolder(view)
             }
             else -> {
                 val view = LayoutInflater.from(parent.context).inflate(R.layout.item_preset, parent, false)
+                PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
                 PresetViewHolder(view)
             }
         }

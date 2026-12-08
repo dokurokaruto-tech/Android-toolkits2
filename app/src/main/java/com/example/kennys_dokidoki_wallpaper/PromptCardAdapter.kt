@@ -88,14 +88,17 @@ class PromptCardAdapter(
         return when (viewType) {
             TYPE_HEADER -> {
                 val view = LayoutInflater.from(parent.context).inflate(R.layout.item_prompt_card_header, parent, false)
+                PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
                 HeaderViewHolder(view)
             }
             TYPE_ADD_NEW -> {
                 val view = LayoutInflater.from(parent.context).inflate(R.layout.item_prompt_card_add_new, parent, false)
+                PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
                 AddNewViewHolder(view)
             }
             else -> {
                 val view = LayoutInflater.from(parent.context).inflate(R.layout.item_prompt_card, parent, false)
+                PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
                 CardViewHolder(view)
             }
         }

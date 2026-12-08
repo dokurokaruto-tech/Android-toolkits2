@@ -27,6 +27,7 @@ class BaseModelAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_base_model, parent, false)
+        PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
         return Holder(view)
     }
 

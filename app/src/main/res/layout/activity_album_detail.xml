@@ -3,14 +3,14 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0B0F19">
+    android:background="@color/pixel_wood_deep">
 
-    <!-- 複数選択モード用のアクションバー -->
+    <!-- 複数選択モード用のアクションバー（ピクセル木枠） -->
     <LinearLayout
         android:id="@+id/selection_action_bar"
         android:layout_width="match_parent"
         android:layout_height="64dp"
-        android:background="#1C1B1F"
+        android:background="@drawable/bg_pixel_wood_bar"
         android:orientation="horizontal"
         android:padding="8dp"
         android:gravity="center_vertical"
@@ -26,7 +26,7 @@
             android:layout_height="48dp"
             android:src="@android:drawable/ic_menu_close_clear_cancel"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="#E6E1E5" />
+            app:tint="@color/pixel_cream_text" />
 
         <TextView
             android:id="@+id/tv_selection_count"
@@ -34,17 +34,17 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="1 selected"
-            android:textColor="#E6E1E5"
-            android:textSize="18sp"
+            android:textColor="@color/pixel_cream_text"
+            android:textSize="17sp"
             android:textStyle="bold"
-            android:layout_marginStart="16dp" />
+            android:layout_marginStart="12dp" />
 
         <Button
             android:id="@+id/btn_select_all"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="すべて選択"
-            android:textColor="#D0BCFF"
+            android:textColor="@color/pixel_brass_bright"
             android:textStyle="bold"
             android:backgroundTint="#00000000" />
 
@@ -54,7 +54,7 @@
             android:layout_height="48dp"
             android:src="@android:drawable/ic_menu_view"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="#D0BCFF" />
+            app:tint="@color/pixel_brass_bright" />
 
         <ImageButton
             android:id="@+id/btn_selection_tag"
@@ -62,7 +62,7 @@
             android:layout_height="48dp"
             android:src="@android:drawable/ic_menu_edit"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="#D0BCFF" />
+            app:tint="@color/pixel_brass_bright" />
 
         <ImageButton
             android:id="@+id/btn_selection_delete"
@@ -70,31 +70,37 @@
             android:layout_height="48dp"
             android:src="@android:drawable/ic_menu_delete"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="#FF3366" />
+            app:tint="@color/pixel_stamp_crimson" />
     </LinearLayout>
 
     <androidx.appcompat.widget.Toolbar
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
-        android:background="#151A28"
-        app:titleTextColor="#D0BCFF"
+        android:background="@drawable/bg_pixel_wood_bar"
+        app:titleTextColor="@color/pixel_brass_bright"
         app:layout_constraintTop_toBottomOf="@id/selection_action_bar" />
 
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/image_recycler_view"
+    <com.example.kennys_dokidoki_wallpaper.PixelAlbumBinderFrameView
+        android:id="@+id/album_detail_binder_frame"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:padding="4dp"
-        android:clipToPadding="false"
-        android:scrollbars="vertical"
         app:layout_constraintTop_toBottomOf="@id/toolbar"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:fastScrollEnabled="true"
-        app:fastScrollHorizontalThumbDrawable="@drawable/fast_scroll_thumb"
-        app:fastScrollHorizontalTrackDrawable="@drawable/fast_scroll_track"
-        app:fastScrollVerticalThumbDrawable="@drawable/fast_scroll_thumb"
-        app:fastScrollVerticalTrackDrawable="@drawable/fast_scroll_track" />
+        app:layout_constraintBottom_toBottomOf="parent">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/image_recycler_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:padding="4dp"
+            android:clipToPadding="false"
+            android:scrollbars="vertical"
+            app:fastScrollEnabled="true"
+            app:fastScrollHorizontalThumbDrawable="@drawable/fast_scroll_thumb"
+            app:fastScrollHorizontalTrackDrawable="@drawable/fast_scroll_track"
+            app:fastScrollVerticalThumbDrawable="@drawable/fast_scroll_thumb"
+            app:fastScrollVerticalTrackDrawable="@drawable/fast_scroll_track" />
+    </com.example.kennys_dokidoki_wallpaper.PixelAlbumBinderFrameView>
 
     <TextView
         android:id="@+id/folder_load_status"
@@ -102,8 +108,8 @@
         android:layout_height="wrap_content"
         android:padding="12dp"
         android:gravity="center"
-        android:background="#E61C1B1F"
-        android:textColor="#E6E1E5"
+        android:background="@drawable/bg_pixel_wood_bar"
+        android:textColor="@color/pixel_cream_text"
         android:visibility="gone"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"

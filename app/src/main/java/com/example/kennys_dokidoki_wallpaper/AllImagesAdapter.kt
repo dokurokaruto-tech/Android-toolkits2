@@ -114,6 +114,7 @@ class AllImagesAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_image_with_tags, parent, false)
+        PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
         return ViewHolder(view)
     }
 
