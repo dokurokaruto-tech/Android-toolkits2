@@ -787,6 +787,13 @@ object MusicPlayerController {
         if (generation != playGeneration || player !== mp) {
             return
         }
+        val volumeMode = MusicPlaybackFadePolicy.resolveStartMode(PlaybackStartKind.FRESH_TRACK)
+        val startVol = MusicPlaybackFadePolicy.initialVolume(volumeMode)
+        fadeJob?.cancel()
+        fadeJob = null
+        currentVolume = startVol
+        runCatching { mp.setVolume(startVol, startVol) }
+
         val ok = runCatching { mp.start() }.isSuccess
         if (!ok) {
             pauseInternal(immediate = true, abandonFocus = false)
@@ -795,7 +802,9 @@ object MusicPlayerController {
         appContext?.let { ctx ->
             MusicAudioVisualizer.start(ctx, mp.audioSessionId)
         }
-        startFadeIn(mp)
+        if (volumeMode == StartVolumeMode.FADE_IN) {
+            startFadeIn(mp)
+        }
         startTicker()
     }
 
@@ -881,6 +890,11 @@ object MusicPlayerController {
                     durationMs = currentState.durationMs,
                     mode = startMode
                 )
+                fadeJob?.cancel()
+                fadeJob = null
+                val fullVol = MusicPlaybackFadePolicy.FULL_VOLUME
+                currentVolume = fullVol
+                runCatching { mp.setVolume(fullVol, fullVol) }
                 seekPlayerExact(mp, targetMs)
                 runCatching { mp.start() }
                 _state.value = currentState.copy(positionMs = targetMs, isPlaying = true)
@@ -972,13 +986,15 @@ object MusicPlayerController {
         if (requestFocus && !requestAudioFocus()) {
             return
         }
+        val volumeMode = MusicPlaybackFadePolicy.resolveStartMode(PlaybackStartKind.RESUME_PAUSED)
         fadeJob?.cancel()
         fadeJob = null
         val alreadyPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
         if (!alreadyPlaying) {
-            currentVolume = 0f
+            val initVol = MusicPlaybackFadePolicy.initialVolume(volumeMode)
+            currentVolume = initVol
             runCatching {
-                mp.setVolume(0f, 0f)
+                mp.setVolume(initVol, initVol)
                 mp.start()
             }
         }
@@ -988,7 +1004,9 @@ object MusicPlayerController {
         appContext?.let { ctx ->
             MusicAudioVisualizer.start(ctx, mp.audioSessionId)
         }
-        startFadeIn(mp)
+        if (volumeMode == StartVolumeMode.FADE_IN) {
+            startFadeIn(mp)
+        }
     }
 
     private fun startFadeIn(mp: MediaPlayer) {

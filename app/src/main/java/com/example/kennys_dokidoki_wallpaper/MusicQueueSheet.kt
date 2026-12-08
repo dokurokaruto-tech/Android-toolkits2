@@ -247,6 +247,11 @@ internal object MusicQueueSheet {
                     MusicPlayerController.playAtQueueIndex(context, pos)
                 }
             },
+            onItemLongPress = { track ->
+                TrackLongPressHelper.openTrackEditor(context, track) {
+                    dialog.dismiss()
+                }
+            },
             onStartDrag = { holder -> touchHelper.startDrag(holder) }
         )
         recycler.adapter = adapter
@@ -624,6 +629,7 @@ internal object MusicQueueSheet {
     private class QueueAdapter(
         private val accentColor: Int,
         private val onItemClick: (Int) -> Unit,
+        private val onItemLongPress: (MusicTrack) -> Unit,
         private val onStartDrag: (RecyclerView.ViewHolder) -> Unit
     ) : RecyclerView.Adapter<QueueAdapter.Holder>() {
 
@@ -774,9 +780,21 @@ internal object MusicQueueSheet {
                     onItemClick(pos)
                 }
             }
+            val longPressAction: (() -> Unit)? = if (StationaryLongPressPolicy.canOpenTrackEditor(track)) {
+                {
+                    val pos = holder.bindingAdapterPosition
+                    if (pos in items.indices) {
+                        onItemLongPress(items[pos])
+                    }
+                }
+            } else {
+                null
+            }
+            TrackLongPressHelper.bind(holder.itemView, longPressAction)
             holder.ivHandle.setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     onStartDrag(holder)
+                    return@setOnTouchListener true
                 }
                 false
             }

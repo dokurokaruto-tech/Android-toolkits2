@@ -305,7 +305,8 @@ class MusicActivity : AppCompatActivity() {
                 MusicPlayerController.playQueue(this, list, idx, queueLabel = label)
             },
             onMoreClick = { track, anchor -> showTrackMenu(track, anchor) },
-            onStartDrag = { holder -> detailTouchHelper.startDrag(holder) }
+            onStartDrag = { holder -> detailTouchHelper.startDrag(holder) },
+            onTrackLongPress = { track -> openTrackDetail(track) }
         )
 
         detailTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
@@ -376,7 +377,8 @@ class MusicActivity : AppCompatActivity() {
 
         homeTrackAdapter = MusicTrackAdapter(
             onTrackClick = { _, list, idx -> MusicPlayerController.playQueue(this, list, idx, queueLabel = "Downloaded") },
-            onMoreClick = { track, anchor -> showTrackMenu(track, anchor) }
+            onMoreClick = { track, anchor -> showTrackMenu(track, anchor) },
+            onTrackLongPress = { track -> openTrackDetail(track) }
         )
         findViewById<RecyclerView>(R.id.recycler_home_recent_tracks).apply {
             layoutManager = LinearLayoutManager(this@MusicActivity)

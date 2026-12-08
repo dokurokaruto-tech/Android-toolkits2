@@ -123,7 +123,8 @@ internal class MusicPlaylistGridAdapter(
 internal class MusicTrackAdapter(
     private val onTrackClick: (MusicTrack, List<MusicTrack>, Int) -> Unit,
     private val onMoreClick: (MusicTrack, View) -> Unit,
-    private val onStartDrag: ((RecyclerView.ViewHolder) -> Unit)? = null
+    private val onStartDrag: ((RecyclerView.ViewHolder) -> Unit)? = null,
+    private val onTrackLongPress: ((MusicTrack) -> Unit)? = null
 ) : RecyclerView.Adapter<MusicTrackAdapter.Holder>() {
 
     private var items: MutableList<MusicTrack> = mutableListOf()
@@ -192,6 +193,19 @@ internal class MusicTrackAdapter(
                 onTrackClick(items[pos], items.toList(), pos)
             }
         }
+        val longPressAction: (() -> Unit)? = if (
+            onTrackLongPress != null && StationaryLongPressPolicy.canOpenTrackEditor(track)
+        ) {
+            {
+                val pos = holder.bindingAdapterPosition
+                if (pos in items.indices) {
+                    onTrackLongPress.invoke(items[pos])
+                }
+            }
+        } else {
+            null
+        }
+        TrackLongPressHelper.bind(holder.itemView, longPressAction)
         holder.more.setOnClickListener { view ->
             val pos = holder.bindingAdapterPosition
             if (pos in items.indices) {
@@ -205,6 +219,7 @@ internal class MusicTrackAdapter(
             holder.dragHandle.setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     onStartDrag?.invoke(holder)
+                    return@setOnTouchListener true
                 }
                 false
             }
