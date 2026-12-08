@@ -83,7 +83,7 @@ object MusicDownloadManager {
             val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
             val accessToken = if (gasUrl.isNotBlank() && gasToken.isNotBlank()) {
                 runCatching {
-                    GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+                    DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
                 }.getOrNull()
             } else {
                 null

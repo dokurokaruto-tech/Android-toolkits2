@@ -119,6 +119,7 @@ object MusicLibraryStore {
             .putString(KEY_GAS_URL, webAppUrl.trim())
             .putString(KEY_GAS_TOKEN, token.trim())
             .apply()
+        DriveSessionCache.invalidate(app)
         if (persistToExternal) {
             PersistentSyncConfigStore.saveCurrentConfig(app)
         }

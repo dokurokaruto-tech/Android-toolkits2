@@ -133,36 +133,37 @@ internal object MusicTagCloudSync {
             return@withContext null to "Drive Sync Settings (GAS) が未設定です。"
         }
         try {
-            val session = GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken)
-            val diaryMediaFolderId = session.folderIds[VaultMediaCategory.DIARY]
-                ?: return@withContext null to "Drive の user data フォルダを特定できませんでした。"
+            DriveSessionCache.withValidSession(app, gasUrl, gasToken) { session ->
+                val diaryMediaFolderId = session.folderIds[VaultMediaCategory.DIARY]
+                    ?: return@withValidSession null to "Drive の user data フォルダを特定できませんでした。"
 
-            // PC (my hub) 専用の同期ファイル music_tags_pc.json を優先して参照する（スマホの自動バックアップで消えない）
-            val pcInfo = GoogleDriveClient.findMusicLibraryLatestDirect(
-                session.accessToken,
-                diaryMediaFolderId,
-                fileName = PC_SYNC_FILE
-            )
-            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val lastAppliedMs = prefs.getLong(KEY_LAST_APPLIED_PC_MS, 0L)
-
-            val remoteInfo = if (pcInfo != null) {
-                if (pcInfo.modifiedTimeMs > 0L && pcInfo.modifiedTimeMs <= lastAppliedMs) {
-                    return@withContext null to null
-                }
-                pcInfo
-            } else {
-                GoogleDriveClient.findMusicLibraryLatestDirect(
+                // PC (my hub) 専用の同期ファイル music_tags_pc.json を優先して参照する（スマホの自動バックアップで消えない）
+                val pcInfo = GoogleDriveClient.findMusicLibraryLatestDirect(
                     session.accessToken,
                     diaryMediaFolderId,
-                    fileName = "music_library_latest.json"
-                ) ?: return@withContext null to null
-            }
+                    fileName = PC_SYNC_FILE
+                )
+                val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val lastAppliedMs = prefs.getLong(KEY_LAST_APPLIED_PC_MS, 0L)
 
-            val jsonText = GoogleDriveClient.downloadFileTextDirect(session.accessToken, remoteInfo.fileId)
-            val local = MusicLibraryStore.snapshot.value
-            val diff = computeDiff(local, jsonText, remoteInfo.modifiedTimeMs)
-            diff to null
+                val remoteInfo = if (pcInfo != null) {
+                    if (pcInfo.modifiedTimeMs > 0L && pcInfo.modifiedTimeMs <= lastAppliedMs) {
+                        return@withValidSession null to null
+                    }
+                    pcInfo
+                } else {
+                    GoogleDriveClient.findMusicLibraryLatestDirect(
+                        session.accessToken,
+                        diaryMediaFolderId,
+                        fileName = "music_library_latest.json"
+                    ) ?: return@withValidSession null to null
+                }
+
+                val jsonText = GoogleDriveClient.downloadFileTextDirect(session.accessToken, remoteInfo.fileId)
+                val local = MusicLibraryStore.snapshot.value
+                val diff = computeDiff(local, jsonText, remoteInfo.modifiedTimeMs)
+                diff to null
+            }
         } catch (exc: Exception) {
             null to "タグ同期の取得に失敗しました: ${exc.message}"
         }

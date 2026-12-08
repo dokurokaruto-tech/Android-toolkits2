@@ -493,7 +493,7 @@ internal object MusicDriveDiffDialog {
                     val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(context)
                     val accessToken = if (gasUrl.isNotBlank() && gasToken.isNotBlank()) {
                         runCatching {
-                            GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+                            DriveSessionCache.acquire(context, gasUrl, gasToken).accessToken
                         }.getOrNull()
                     } else {
                         null

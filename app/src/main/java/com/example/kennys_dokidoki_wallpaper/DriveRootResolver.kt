@@ -2,7 +2,14 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+
+internal enum class LayoutFetchMode {
+    USE_CACHE,
+    FORCE_REFRESH
+}
 
 internal data class DriveRootLayout(
     val rootFolderId: String,
@@ -21,16 +28,21 @@ internal data class DriveRootLayout(
  * Google Drive のルートフォルダ（例: My digital record）を 1 箇所だけ選択すれば、
  * 配下の音楽 (`LunarTune music data`)・イラスト (`user data/images/media`)・
  * サムネイル (`user data/thumbnails/media`)・設定/スナップショット (`user data/snapshots`) を
- * すべて包括的に解決するリゾルバ。
+ * すべて包括的に解決し、永続キャッシュするリゾルバ。
  */
 internal object DriveRootResolver {
 
     private const val PREFS_NAME = "persistent_storage_prefs"
     private const val KEY_ROOT_ID = "drive_root_folder_id"
     private const val KEY_ROOT_NAME = "drive_root_folder_name"
+    private const val KEY_LAYOUT_ROOT_ID = "drive_resolved_layout_root_id"
     private const val KEY_MUSIC_ID = "drive_resolved_music_id"
+    private const val KEY_MUSIC_NAME = "drive_resolved_music_name"
+    private const val KEY_USER_DATA_ID = "drive_resolved_user_data_id"
     private const val KEY_IMAGES_ID = "drive_resolved_images_media_id"
     private const val KEY_THUMBS_ID = "drive_resolved_thumbs_media_id"
+    private const val KEY_DIARY_ID = "drive_resolved_diary_media_id"
+    private const val KEY_MUSIC_META_ID = "drive_resolved_music_meta_id"
     private const val KEY_SNAPSHOTS_ID = "drive_resolved_snapshots_id"
 
     private const val DIR_MUSIC_EXACT = "lunartune music data"
@@ -62,6 +74,43 @@ internal object DriveRootResolver {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_THUMBS_ID, null)?.takeIf { it.isNotBlank() }
 
+    /** 指定 rootFolderId に対する解決済みレイアウトキャッシュを返す（未解決なら null） */
+    fun getCachedLayout(context: Context, rootFolderId: String): DriveRootLayout? {
+        val cleanRootId = rootFolderId.trim()
+        if (cleanRootId.isEmpty()) {
+            return null
+        }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedRootId = prefs.getString(KEY_LAYOUT_ROOT_ID, "").orEmpty().trim()
+        if (cachedRootId != cleanRootId) {
+            return null
+        }
+        val musicId = prefs.getString(KEY_MUSIC_ID, null)?.takeIf { it.isNotBlank() }
+        val userDataId = prefs.getString(KEY_USER_DATA_ID, null)?.takeIf { it.isNotBlank() }
+        val snapshotsId = prefs.getString(KEY_SNAPSHOTS_ID, null)?.takeIf { it.isNotBlank() }
+        val imagesId = prefs.getString(KEY_IMAGES_ID, null)?.takeIf { it.isNotBlank() }
+        val thumbsId = prefs.getString(KEY_THUMBS_ID, null)?.takeIf { it.isNotBlank() }
+        val diaryId = prefs.getString(KEY_DIARY_ID, null)?.takeIf { it.isNotBlank() }
+        val musicMetaId = prefs.getString(KEY_MUSIC_META_ID, null)?.takeIf { it.isNotBlank() }
+        if (musicId == null && imagesId == null && thumbsId == null && userDataId == null) {
+            return null
+        }
+        val rootName = prefs.getString(KEY_ROOT_NAME, "").orEmpty().trim().ifEmpty { "My digital record" }
+        val musicName = prefs.getString(KEY_MUSIC_NAME, null)?.takeIf { it.isNotBlank() }
+        return DriveRootLayout(
+            rootFolderId = cleanRootId,
+            rootFolderName = rootName,
+            musicFolderId = musicId,
+            musicFolderName = musicName,
+            userDataFolderId = userDataId,
+            snapshotsFolderId = snapshotsId,
+            imagesMediaFolderId = imagesId,
+            thumbsMediaFolderId = thumbsId,
+            diaryMediaFolderId = diaryId,
+            musicMetaFolderId = musicMetaId
+        )
+    }
+
     fun saveRootFolder(
         context: Context,
         rootFolderId: String,
@@ -69,10 +118,16 @@ internal object DriveRootResolver {
         persistToExternal: Boolean = true
     ) {
         val app = context.applicationContext
-        app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putString(KEY_ROOT_ID, rootFolderId.trim())
+        val cleanId = rootFolderId.trim()
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prevLayoutRoot = prefs.getString(KEY_LAYOUT_ROOT_ID, "").orEmpty().trim()
+        val editor = prefs.edit()
+            .putString(KEY_ROOT_ID, cleanId)
             .putString(KEY_ROOT_NAME, rootFolderName.trim().ifEmpty { "My digital record" })
-            .apply()
+        if (prevLayoutRoot != cleanId) {
+            editor.remove(KEY_LAYOUT_ROOT_ID)
+        }
+        editor.apply()
         if (persistToExternal) {
             PersistentSyncConfigStore.saveCurrentConfig(app)
         }
@@ -83,9 +138,14 @@ internal object DriveRootResolver {
         app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_ROOT_ID, layout.rootFolderId)
             .putString(KEY_ROOT_NAME, layout.rootFolderName)
+            .putString(KEY_LAYOUT_ROOT_ID, layout.rootFolderId)
             .putString(KEY_MUSIC_ID, layout.musicFolderId.orEmpty())
+            .putString(KEY_MUSIC_NAME, layout.musicFolderName.orEmpty())
+            .putString(KEY_USER_DATA_ID, layout.userDataFolderId.orEmpty())
             .putString(KEY_IMAGES_ID, layout.imagesMediaFolderId.orEmpty())
             .putString(KEY_THUMBS_ID, layout.thumbsMediaFolderId.orEmpty())
+            .putString(KEY_DIARY_ID, layout.diaryMediaFolderId.orEmpty())
+            .putString(KEY_MUSIC_META_ID, layout.musicMetaFolderId.orEmpty())
             .putString(KEY_SNAPSHOTS_ID, layout.snapshotsFolderId.orEmpty())
             .apply()
         val resolvedMusicId = layout.musicFolderId
@@ -98,6 +158,31 @@ internal object DriveRootResolver {
             )
         }
         PersistentSyncConfigStore.saveCurrentConfig(app)
+    }
+
+    /** キャッシュ済みのフォルダ構成があれば即返し、未キャッシュ時のみ Drive API で解決・保存する */
+    suspend fun resolveLayoutCached(
+        context: Context,
+        accessToken: String,
+        rootFolderId: String,
+        rootFolderName: String = "My digital record",
+        mode: LayoutFetchMode = LayoutFetchMode.USE_CACHE
+    ): DriveRootLayout {
+        val app = context.applicationContext
+        if (mode == LayoutFetchMode.USE_CACHE) {
+            val cached = getCachedLayout(app, rootFolderId)
+            if (cached != null) {
+                return cached
+            }
+        }
+        val resolved = resolveLayout(accessToken, rootFolderId, rootFolderName)
+        if (!resolved.musicFolderId.isNullOrBlank() ||
+            !resolved.imagesMediaFolderId.isNullOrBlank() ||
+            !resolved.userDataFolderId.isNullOrBlank()
+        ) {
+            saveResolvedLayout(app, resolved)
+        }
+        return resolved
     }
 
     internal fun matchMusicSubfolder(subfolders: List<Pair<String, String>>): Pair<String, String>? {
@@ -150,27 +235,17 @@ internal object DriveRootResolver {
             musicMetaId = findByName(udSubs, DIR_MUSIC_META)
 
             val imagesId = findByName(udSubs, DIR_IMAGES)
-            if (imagesId != null) {
-                val imgSubs = runCatching {
-                    GoogleDriveClient.listSubfoldersDirect(accessToken, imagesId)
-                }.getOrDefault(emptyList())
-                imagesMediaId = findByName(imgSubs, DIR_MEDIA) ?: imagesId
-            }
-
             val thumbsId = findByName(udSubs, DIR_THUMBS)
-            if (thumbsId != null) {
-                val thSubs = runCatching {
-                    GoogleDriveClient.listSubfoldersDirect(accessToken, thumbsId)
-                }.getOrDefault(emptyList())
-                thumbsMediaId = findByName(thSubs, DIR_MEDIA) ?: thumbsId
-            }
-
             val diaryId = findByName(udSubs, DIR_DIARY)
-            if (diaryId != null) {
-                val dSubs = runCatching {
-                    GoogleDriveClient.listSubfoldersDirect(accessToken, diaryId)
-                }.getOrDefault(emptyList())
-                diaryMediaId = findByName(dSubs, DIR_MEDIA) ?: diaryId
+
+            // 3つの配下メディアフォルダ探索を並列化して待ち時間を短縮する
+            coroutineScope {
+                val imgDef = async(Dispatchers.IO) { resolveMediaSubfolder(accessToken, imagesId) }
+                val thumbDef = async(Dispatchers.IO) { resolveMediaSubfolder(accessToken, thumbsId) }
+                val diaryDef = async(Dispatchers.IO) { resolveMediaSubfolder(accessToken, diaryId) }
+                imagesMediaId = imgDef.await()
+                thumbsMediaId = thumbDef.await()
+                diaryMediaId = diaryDef.await()
             }
         }
 
@@ -186,6 +261,16 @@ internal object DriveRootResolver {
             diaryMediaFolderId = diaryMediaId,
             musicMetaFolderId = musicMetaId
         )
+    }
+
+    private suspend fun resolveMediaSubfolder(accessToken: String, parentId: String?): String? {
+        if (parentId == null) {
+            return null
+        }
+        val subs = runCatching {
+            GoogleDriveClient.listSubfoldersDirect(accessToken, parentId)
+        }.getOrDefault(emptyList())
+        return findByName(subs, DIR_MEDIA) ?: parentId
     }
 
     private fun findByName(subs: List<Pair<String, String>>, target: String): String? {

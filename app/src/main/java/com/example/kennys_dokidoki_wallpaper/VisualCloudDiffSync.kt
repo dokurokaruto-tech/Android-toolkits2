@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 internal enum class VisualSyncPreset {
@@ -574,26 +575,43 @@ internal object VisualCloudDiffSync {
             )
         }
 
-        onProgress("Google Drive に接続中...")
+        if (DriveSessionCache.peekValid(app, url, token) == null) {
+            onProgress("Google Drive に接続中...")
+        }
         val rawSession = runCatching {
-            GoogleDriveClient.requestDirectUploadSession(url, token)
+            DriveSessionCache.acquire(app, url, token)
         }.getOrNull()
 
-        // 統合ルートフォルダ (My digital record) が設定済みなら配下の user data/images/media 等を優先解決
+        // 統合ルートフォルダ (My digital record) が設定済みなら配下の user data/images/media 等をキャッシュ優先で解決
         val directSession = if (rawSession != null) {
             val configuredRoot = DriveRootResolver.getRootFolder(app)
             if (configuredRoot != null) {
-                val layout = DriveRootResolver.resolveLayout(
-                    rawSession.accessToken,
-                    configuredRoot.first,
-                    configuredRoot.second
-                )
-                DriveRootResolver.saveResolvedLayout(app, layout)
-                val mergedFolders = LinkedHashMap(rawSession.folderIds)
+                var activeSession = rawSession
+                val layout = try {
+                    DriveRootResolver.resolveLayoutCached(
+                        app,
+                        activeSession.accessToken,
+                        configuredRoot.first,
+                        configuredRoot.second
+                    )
+                } catch (exc: IOException) {
+                    if (!DriveSessionCachePolicy.isAuthError(exc.message)) {
+                        throw exc
+                    }
+                    DriveSessionCache.invalidate(app)
+                    activeSession = DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                    DriveRootResolver.resolveLayoutCached(
+                        app,
+                        activeSession.accessToken,
+                        configuredRoot.first,
+                        configuredRoot.second
+                    )
+                }
+                val mergedFolders = LinkedHashMap(activeSession.folderIds)
                 layout.imagesMediaFolderId?.let { mergedFolders[VaultMediaCategory.IMAGES] = it }
                 layout.thumbsMediaFolderId?.let { mergedFolders[VaultMediaCategory.THUMBNAILS] = it }
                 layout.diaryMediaFolderId?.let { mergedFolders[VaultMediaCategory.DIARY] = it }
-                rawSession.copy(folderIds = mergedFolders)
+                activeSession.copy(folderIds = mergedFolders)
             } else {
                 rawSession
             }
@@ -604,10 +622,10 @@ internal object VisualCloudDiffSync {
         onProgress("クラウドのイラスト・チャット・タグ一覧を検査中...")
         val (remoteImagesWithThumbs, remoteThumbs, cloudSnapshotJson) = coroutineScope {
             val imgDef = async(Dispatchers.IO) {
-                listCategoryMediaWithThumbs(url, token, directSession, VaultMediaCategory.IMAGES)
+                listCategoryMediaWithThumbs(app, url, token, directSession, VaultMediaCategory.IMAGES)
             }
             val thumbDef = async(Dispatchers.IO) {
-                listCategoryMedia(url, token, directSession, VaultMediaCategory.THUMBNAILS)
+                listCategoryMedia(app, url, token, directSession, VaultMediaCategory.THUMBNAILS)
             }
             val snapDef = async(Dispatchers.IO) {
                 runCatching { GoogleDriveClient.downloadBackupJson(url, token) }.getOrNull()
@@ -916,7 +934,7 @@ internal object VisualCloudDiffSync {
         // 2. クラウドのみイラストの 6並列ダイレクトダウンロードとタグ付き増分取り込み
         if (cloudOnlyToDownload.isNotEmpty()) {
             val accessToken = runCatching {
-                GoogleDriveClient.requestDirectUploadSession(url, token).accessToken
+                DriveSessionCache.acquire(app, url, token).accessToken
             }.getOrNull()
             val destDir = PersistentStorageResolver.visualImagesDir(app)
             val semaphore = Semaphore(DOWNLOAD_PARALLELISM)
@@ -1199,6 +1217,7 @@ internal object VisualCloudDiffSync {
     }
 
     private suspend fun listCategoryMediaWithThumbs(
+        app: Context,
         url: String,
         token: String,
         direct: DriveDirectSession?,
@@ -1206,9 +1225,21 @@ internal object VisualCloudDiffSync {
     ): Map<String, Pair<String, String?>> {
         val folderId = direct?.folderIds?.get(category)
         if (direct != null && !folderId.isNullOrBlank()) {
-            val directList = runCatching {
+            val directList = try {
                 GoogleDriveClient.listFolderMediaWithThumbsDirect(direct.accessToken, folderId)
-            }.getOrNull()
+            } catch (exc: IOException) {
+                if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                    DriveSessionCache.invalidate(app)
+                    runCatching {
+                        val refreshed = DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                        GoogleDriveClient.listFolderMediaWithThumbsDirect(refreshed.accessToken, folderId)
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
             if (directList != null) {
                 return directList
             }
@@ -1219,6 +1250,7 @@ internal object VisualCloudDiffSync {
     }
 
     private suspend fun listCategoryMedia(
+        app: Context,
         url: String,
         token: String,
         direct: DriveDirectSession?,
@@ -1226,9 +1258,21 @@ internal object VisualCloudDiffSync {
     ): Map<String, String> {
         val folderId = direct?.folderIds?.get(category)
         if (direct != null && !folderId.isNullOrBlank()) {
-            val directList = runCatching {
+            val directList = try {
                 GoogleDriveClient.listFolderFilesDirect(direct.accessToken, folderId)
-            }.getOrNull()
+            } catch (exc: IOException) {
+                if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                    DriveSessionCache.invalidate(app)
+                    runCatching {
+                        val refreshed = DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                        GoogleDriveClient.listFolderFilesDirect(refreshed.accessToken, folderId)
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
             if (directList != null) {
                 return directList
             }

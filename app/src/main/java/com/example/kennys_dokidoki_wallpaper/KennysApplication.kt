@@ -27,6 +27,8 @@ class KennysApplication : Application() {
         MusicOnlineSearchService.clearEphemeralCache(this)
         // 共有ストレージに保存された Drive 接続・保存先設定があれば再インストール後も自動復元する
         PersistentSyncConfigStore.restoreIfNeeded(this)
+        // Drive 認証キャッシュが期限切れ／残り僅かな場合のみ裏で1回プリウォームする
+        DriveSessionCache.warmUpInBackground(this)
         // 開いていない間は心拍・監視・RAM画像を全て捨てる省電力思想の入り口。
         AppPowerGovernor.install(this)
     }

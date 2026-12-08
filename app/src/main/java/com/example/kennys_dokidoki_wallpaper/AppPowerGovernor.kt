@@ -63,5 +63,6 @@ internal object AppPowerGovernor {
     private fun enterForeground(application: Application) {
         ImageMemoryGovernor.onAppWaking(application)
         GeneratedLibraryLiveUpdate.onAppWaking()
+        DriveSessionCache.warmUpInBackground(application)
     }
 }

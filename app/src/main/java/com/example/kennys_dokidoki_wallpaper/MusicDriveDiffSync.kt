@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
@@ -470,9 +471,11 @@ internal object MusicDriveDiffSync {
             )
         }
 
-        onProgress("Google Drive 認証中...")
-        val accessToken = runCatching {
-            GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+        if (DriveSessionCache.peekValid(app, gasUrl, gasToken) == null) {
+            onProgress("Google Drive 認証中...")
+        }
+        var accessToken = runCatching {
+            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
         }.getOrElse { exc ->
             return@withContext DiffScanResult(
                 checkedTrackCount = 0,
@@ -481,19 +484,30 @@ internal object MusicDriveDiffSync {
             )
         }
 
-        // 統合ルートフォルダ (My digital record) が設定済みなら配下の LunarTune music data を自動解決
+        // 統合ルートフォルダ (My digital record) が設定済みなら配下の LunarTune music data をキャッシュ優先で解決
         val configuredRoot = DriveRootResolver.getRootFolder(app)
+        var resolvedMusicFolderId: String? = null
         if (configuredRoot != null) {
-            val layout = DriveRootResolver.resolveLayout(accessToken, configuredRoot.first, configuredRoot.second)
-            if (!layout.musicFolderId.isNullOrBlank()) {
-                DriveRootResolver.saveResolvedLayout(app, layout)
+            val layout = try {
+                DriveRootResolver.resolveLayoutCached(app, accessToken, configuredRoot.first, configuredRoot.second)
+            } catch (exc: IOException) {
+                if (!DriveSessionCachePolicy.isAuthError(exc.message)) {
+                    throw exc
+                }
+                DriveSessionCache.invalidate(app)
+                accessToken = DriveSessionCache.acquire(app, gasUrl, gasToken, SessionFetchMode.FORCE_REFRESH).accessToken
+                DriveRootResolver.resolveLayoutCached(app, accessToken, configuredRoot.first, configuredRoot.second)
             }
+            resolvedMusicFolderId = layout.musicFolderId
         }
 
         val snapshot = MusicLibraryStore.snapshot.value
         val localTracks = snapshot.tracks.filter { File(it.localPath).isFile }
         val folderIds = LinkedHashSet<String>()
         snapshot.driveFolders.forEach { folderIds.add(it.folderId) }
+        if (folderIds.isEmpty() && !resolvedMusicFolderId.isNullOrBlank()) {
+            folderIds.add(resolvedMusicFolderId)
+        }
         if (folderIds.isEmpty()) {
             localTracks.mapNotNullTo(folderIds) { it.driveFolderId }
         }
@@ -508,10 +522,26 @@ internal object MusicDriveDiffSync {
 
         onProgress("Drive フォルダのチェックサム一覧を取得中...")
         val remoteById = HashMap<String, DriveFileMeta>()
+        var authRetried = false
         for (fid in folderIds) {
-            val files = runCatching {
+            val files = try {
                 GoogleDriveClient.listFolderFileMetaDirect(accessToken, fid)
-            }.getOrDefault(emptyList())
+            } catch (exc: IOException) {
+                if (!authRetried && DriveSessionCachePolicy.isAuthError(exc.message)) {
+                    authRetried = true
+                    DriveSessionCache.invalidate(app)
+                    accessToken = runCatching {
+                        DriveSessionCache.acquire(app, gasUrl, gasToken, SessionFetchMode.FORCE_REFRESH).accessToken
+                    }.getOrDefault(accessToken)
+                    runCatching {
+                        GoogleDriveClient.listFolderFileMetaDirect(accessToken, fid)
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
             for (f in files) {
                 remoteById[f.id] = f
             }
@@ -985,7 +1015,7 @@ internal object MusicDriveDiffSync {
         if (needDownload.isNotEmpty()) {
             val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
             val accessToken = runCatching {
-                GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+                DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
             }.getOrNull()
             if (!accessToken.isNullOrBlank()) {
                 val stageDir = stageDir(app).apply { mkdirs() }
@@ -1087,9 +1117,11 @@ internal object MusicDriveDiffSync {
         if (gasUrl.isBlank() || gasToken.isBlank()) {
             return@withContext 0 to selected.size
         }
-        onProgress("Google Drive 認証中...")
+        if (DriveSessionCache.peekValid(app, gasUrl, gasToken) == null) {
+            onProgress("Google Drive 認証中...")
+        }
         val accessToken = runCatching {
-            GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
         }.getOrElse {
             return@withContext 0 to selected.size
         }
@@ -1149,9 +1181,11 @@ internal object MusicDriveDiffSync {
         if (gasUrl.isBlank() || gasToken.isBlank()) {
             return@withContext MirrorDriveResult(failed = 1)
         }
-        onProgress("Google Drive 認証中...")
+        if (DriveSessionCache.peekValid(app, gasUrl, gasToken) == null) {
+            onProgress("Google Drive 認証中...")
+        }
         val accessToken = runCatching {
-            GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
         }.getOrElse {
             return@withContext MirrorDriveResult(failed = 1)
         }
@@ -1415,9 +1449,11 @@ internal object MusicDriveDiffSync {
         if (gasUrl.isBlank() || gasToken.isBlank()) {
             return@withContext SyncPlanResult(failed = activeItems.size)
         }
-        onProgress("Google Drive 認証中...")
+        if (DriveSessionCache.peekValid(app, gasUrl, gasToken) == null) {
+            onProgress("Google Drive 認証中...")
+        }
         val accessToken = runCatching {
-            GoogleDriveClient.requestDirectUploadSession(gasUrl, gasToken).accessToken
+            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
         }.getOrElse {
             return@withContext SyncPlanResult(failed = activeItems.size)
         }

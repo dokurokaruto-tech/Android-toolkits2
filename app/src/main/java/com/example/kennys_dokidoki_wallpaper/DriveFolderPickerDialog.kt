@@ -160,7 +160,6 @@ internal object DriveFolderPickerDialog {
         val crumbStack = ArrayDeque<FolderCrumb>().apply {
             addLast(FolderCrumb(ROOT_FOLDER_ID, ROOT_FOLDER_NAME))
         }
-        var cachedAccessToken: String? = null
         var loadJob: Job? = null
 
         var openFolderRef: ((String, String, Boolean) -> Unit)? = null
@@ -238,12 +237,9 @@ internal object DriveFolderPickerDialog {
 
             loadJob = scope.launch {
                 try {
-                    val token = cachedAccessToken ?: GoogleDriveClient.requestDirectUploadSession(
-                        cleanUrl,
-                        cleanToken
-                    ).accessToken.also { cachedAccessToken = it }
-
-                    val children = GoogleDriveClient.listSubfoldersDirect(token, folderId)
+                    val children = DriveSessionCache.withValidSession(context, cleanUrl, cleanToken) { session ->
+                        GoogleDriveClient.listSubfoldersDirect(session.accessToken, folderId)
+                    }
                     loadingBox.visibility = View.GONE
                     folders.clear()
                     folders.addAll(children)

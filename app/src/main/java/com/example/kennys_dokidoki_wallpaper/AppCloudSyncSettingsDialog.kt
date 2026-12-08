@@ -197,7 +197,7 @@ internal object AppCloudSyncSettingsDialog {
 
                 scope.launch {
                     val session = runCatching {
-                        GoogleDriveClient.requestDirectUploadSession(urlNow, tokenNow)
+                        DriveSessionCache.acquire(context, urlNow, tokenNow)
                     }.getOrNull()
                     if (session != null) {
                         resolvedLayout = DriveRootResolver.resolveLayout(

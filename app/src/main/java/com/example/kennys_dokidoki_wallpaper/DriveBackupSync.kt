@@ -113,7 +113,6 @@ internal object DriveBackupSync {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
-    private val sessionMutex = Mutex()
     private val manifestLock = Any()
 
     @Volatile
@@ -127,9 +126,6 @@ internal object DriveBackupSync {
 
     @Volatile
     private var startupPromptShown = false
-
-    @Volatile
-    private var cachedDirectSession: DriveDirectSession? = null
 
     fun consumeStartupPromptTicket(): Boolean {
         if (startupPromptShown) {
@@ -259,7 +255,7 @@ internal object DriveBackupSync {
 
     fun enableAndSyncAfterConfig(context: Context) {
         val app = context.applicationContext
-        cachedDirectSession = null
+        DriveSessionCache.invalidate(app)
         setAutoBackupMode(app, DriveAutoBackupMode.ENABLED)
         scope.launch {
             runCatching { uploadSnapshot(app, BackupTriggerMode.MANUAL_FORCE) }
@@ -306,8 +302,10 @@ internal object DriveBackupSync {
             val (url, token) = requireConfig(app)
             val manifest = ConcurrentHashMap(loadManifest(app))
 
-            onProgress("Google Drive 高速ダイレクト接続を準備中...")
-            val directSession = acquireDirectSession(url, token)
+            if (DriveSessionCache.peekValid(app, url, token) == null) {
+                onProgress("Google Drive 高速ダイレクト接続を準備中...")
+            }
+            val directSession = acquireDirectSession(app, url, token)
             val modeTag = if (directSession != null) "高速6並列" else "互換モード"
 
             onProgress("クラウドの既存メディア一覧を確認中 ($modeTag)...")
@@ -412,7 +410,7 @@ internal object DriveBackupSync {
                 val rec = manifest["$DIARY_IMG_PREFIX$fileName"] ?: continue
                 onProgress("日記写真をクラウドから復元中 (${idx + 1} / ${diaryPhotos.size})...")
                 val dest = DiaryStore.imageFile(app, fileName)
-                if (downloadToExactFile(url, token, rec, dest)) {
+                if (downloadToExactFile(app, url, token, rec, dest)) {
                     downloadedDiary++
                 } else {
                     failed++
@@ -513,7 +511,7 @@ internal object DriveBackupSync {
         token: String
     ): DiaryPullResult {
         return try {
-            val direct = acquireDirectSession(url, token)
+            val direct = acquireDirectSession(app, url, token)
                 ?: return DiaryPullResult(DiaryPullStatus.FAILED)
             val diaryMediaFolderId = direct.folderIds[VaultMediaCategory.DIARY]
                 ?: return DiaryPullResult(DiaryPullStatus.FAILED)
@@ -549,7 +547,7 @@ internal object DriveBackupSync {
                     continue
                 }
                 val rec = manifest["$DIARY_IMG_PREFIX$photoName"] ?: continue
-                downloadToExactFile(url, token, rec, DiaryStore.imageFile(app, photoName))
+                downloadToExactFile(app, url, token, rec, DiaryStore.imageFile(app, photoName))
             }
 
             Log.i(TAG, "Pulled newer diary from Drive ($updatedCount entries, modified=${remote.modifiedTimeMs})")
@@ -668,18 +666,15 @@ internal object DriveBackupSync {
         return BatchStats(uploaded.get(), deduped.get(), failed.get())
     }
 
-    private suspend fun acquireDirectSession(url: String, token: String): DriveDirectSession? {
-        return sessionMutex.withLock {
-            val current = cachedDirectSession
-            if (current != null && !current.isExpired()) {
-                return@withLock current
-            }
-            val fetched = runCatching {
-                GoogleDriveClient.requestDirectUploadSession(url, token)
-            }.getOrNull()
-            cachedDirectSession = fetched
-            fetched
-        }
+    private suspend fun acquireDirectSession(
+        app: Context,
+        url: String,
+        token: String,
+        mode: SessionFetchMode = SessionFetchMode.USE_CACHE
+    ): DriveDirectSession? {
+        return runCatching {
+            DriveSessionCache.acquire(app, url, token, mode)
+        }.getOrNull()
     }
 
     private suspend fun listRemoteMedia(
@@ -703,6 +698,7 @@ internal object DriveBackupSync {
     }
 
     private suspend fun uploadBytesFast(
+        app: Context,
         url: String,
         token: String,
         category: VaultMediaCategory,
@@ -710,7 +706,7 @@ internal object DriveBackupSync {
         mime: String,
         bytes: ByteArray
     ): String {
-        val direct = acquireDirectSession(url, token)
+        val direct = acquireDirectSession(app, url, token)
         val folderId = direct?.folderIds?.get(category)
         if (direct != null && !folderId.isNullOrBlank()) {
             try {
@@ -723,9 +719,9 @@ internal object DriveBackupSync {
                 )
             } catch (e: Exception) {
                 // 401 等でトークン切れならキャッシュ破棄して 1 回だけ再取得リトライ
-                if (e.message?.contains("HTTP 401") == true) {
-                    cachedDirectSession = null
-                    val refreshed = acquireDirectSession(url, token)
+                if (DriveSessionCachePolicy.isAuthError(e.message)) {
+                    DriveSessionCache.invalidate(app)
+                    val refreshed = acquireDirectSession(app, url, token, SessionFetchMode.FORCE_REFRESH)
                     val refreshedFolder = refreshed?.folderIds?.get(category)
                     if (refreshed != null && !refreshedFolder.isNullOrBlank()) {
                         return GoogleDriveClient.uploadFileDirect(
@@ -788,7 +784,7 @@ internal object DriveBackupSync {
             return MediaSyncOutcome.DEDUPLICATED
         }
         return try {
-            val driveId = uploadBytesFast(url, token, VaultMediaCategory.DIARY, cloudName, "application/octet-stream", bytes)
+            val driveId = uploadBytesFast(app, url, token, VaultMediaCategory.DIARY, cloudName, "application/octet-stream", bytes)
             remoteMap[cloudName] = driveId
             manifest[key] = VaultMediaRecord(VaultMediaCategory.DIARY, cloudName, driveId)
             MediaSyncOutcome.UPLOADED
@@ -833,7 +829,7 @@ internal object DriveBackupSync {
 
         return try {
             val mime = guessMime(origName)
-            val driveId = uploadBytesFast(url, token, category, cloudName, mime, bytes)
+            val driveId = uploadBytesFast(app, url, token, category, cloudName, mime, bytes)
             remoteMap[cloudName] = driveId
             manifest[uri.toString()] = VaultMediaRecord(category, cloudName, driveId)
             MediaSyncOutcome.UPLOADED
@@ -844,12 +840,13 @@ internal object DriveBackupSync {
     }
 
     private suspend fun downloadToExactFile(
+        app: Context,
         url: String,
         token: String,
         rec: VaultMediaRecord,
         destFile: File
     ): Boolean {
-        val direct = acquireDirectSession(url, token)
+        val direct = acquireDirectSession(app, url, token)
         if (direct != null && rec.driveFileId.isNotBlank()) {
             val directOk = runCatching {
                 GoogleDriveClient.downloadFileDirect(direct.accessToken, rec.driveFileId, destFile)
@@ -899,7 +896,7 @@ internal object DriveBackupSync {
         if (legacyFile.isFile && legacyFile.length() > 0L) {
             return Uri.fromFile(legacyFile)
         }
-        return if (downloadToExactFile(url, token, rec, destFile)) Uri.fromFile(destFile) else null
+        return if (downloadToExactFile(app, url, token, rec, destFile)) Uri.fromFile(destFile) else null
     }
 
     private suspend fun uploadSnapshot(app: Context, mode: BackupTriggerMode): String =
