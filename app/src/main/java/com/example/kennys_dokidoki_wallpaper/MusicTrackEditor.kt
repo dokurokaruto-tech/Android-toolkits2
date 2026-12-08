@@ -88,13 +88,19 @@ internal object MusicTrackEditor {
         }
 
         val titleChanged = cleanTitle != track.title
+        val nextSilenceMs = if (customMeta != null && customMeta.hasLeadingSilenceTag && customMeta.leadingSilenceMs >= 0L) {
+            customMeta.leadingSilenceMs
+        } else {
+            track.leadingSilenceMs
+        }
         val updated = track.copy(
             title = cleanTitle,
             artist = cleanArtist,
             album = cleanAlbum,
             artPath = nextArtPath,
             thumbPath = nextThumbPath,
-            titleEditedLocally = track.titleEditedLocally || titleChanged
+            titleEditedLocally = track.titleEditedLocally || titleChanged,
+            leadingSilenceMs = nextSilenceMs
         )
         val saved = MusicLibraryStore.upsertTrack(app, updated)
         TrackEditResult(track = saved, embeddedInAudio = embeddedInAudio)

@@ -53,7 +53,16 @@ internal object MusicLocalImporter {
                     fallbackAlbum = "Local Songs"
                 )
                 val fileTitle = fileName.substringBeforeLast('.').trim().ifEmpty { meta.title }
-                val leadingSilenceMs = MusicLeadingSilenceAnalyzer.analyzeFile(destFile, meta.durationMs)
+                val existingCustom = OggVorbisTagWriter.readCustomMeta(destFile)
+                val leadingSilenceMs = if (existingCustom.hasLeadingSilenceTag && existingCustom.leadingSilenceMs >= 0L) {
+                    existingCustom.leadingSilenceMs
+                } else {
+                    val detected = MusicLeadingSilenceAnalyzer.analyzeFile(destFile, meta.durationMs)
+                    if (detected > 0L && ext.equals("ogg", ignoreCase = true)) {
+                        runCatching { OggVorbisTagWriter.updateIntroSkipTag(destFile, detected) }
+                    }
+                    detected
+                }
                 MusicLibraryStore.upsertTrack(
                     app,
                     MusicTrack(

@@ -20,7 +20,9 @@ data class OggCustomMeta(
     val loopEndMs: Long = 0L,
     val tags: List<String> = emptyList(),
     val hasLoopTags: Boolean = false,
-    val hasCustomTags: Boolean = false
+    val hasCustomTags: Boolean = false,
+    val leadingSilenceMs: Long = MusicLeadingSilencePolicy.UNANALYZED_MS,
+    val hasLeadingSilenceTag: Boolean = false
 )
 
 /**
@@ -50,6 +52,7 @@ object OggVorbisTagWriter {
     private const val KEY_LOOP_START_MS = "LUNARTUNE_LOOP_START_MS"
     private const val KEY_LOOP_END_MS = "LUNARTUNE_LOOP_END_MS"
     private const val KEY_TAGS = "LUNARTUNE_TAGS"
+    private const val KEY_INTRO_SKIP_MS = "LUNARTUNE_INTRO_SKIP_MS"
     private const val CRC_POLY = 0x04C11DB7
 
     private val crcTable: IntArray = buildCrcTable()
@@ -69,7 +72,7 @@ object OggVorbisTagWriter {
             return OggCustomMeta()
         }
         return runCatching {
-            val pages = parsePages(oggFile.readBytes())
+            val pages = readHeaderPages(oggFile)
             if (pages.size < 2) {
                 return OggCustomMeta()
             }
@@ -86,6 +89,8 @@ object OggVorbisTagWriter {
             var hasLoop = false
             var hasTags = false
             var tags = emptyList<String>()
+            var leadingSilenceMs = MusicLeadingSilencePolicy.UNANALYZED_MS
+            var hasLeadingSilence = false
             for ((k, v) in comments) {
                 when (k.uppercase()) {
                     KEY_LOOP_ENABLED -> {
@@ -104,6 +109,13 @@ object OggVorbisTagWriter {
                         tags = v.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                         hasTags = true
                     }
+                    KEY_INTRO_SKIP_MS -> {
+                        val parsed = v.toLongOrNull()
+                        if (parsed != null && parsed >= 0L) {
+                            leadingSilenceMs = parsed
+                            hasLeadingSilence = true
+                        }
+                    }
                 }
             }
             OggCustomMeta(
@@ -112,9 +124,57 @@ object OggVorbisTagWriter {
                 loopEndMs = loopEnd,
                 tags = tags,
                 hasLoopTags = hasLoop,
-                hasCustomTags = hasTags
+                hasCustomTags = hasTags,
+                leadingSilenceMs = leadingSilenceMs,
+                hasLeadingSilenceTag = hasLeadingSilence
             )
         }.getOrDefault(OggCustomMeta())
+    }
+
+    /**
+     * 既存コメント（曲名・カバー・ループ・タグ等）を一切変更せず、
+     * イントロスキップ時間のみを OGG ヘッダーへ埋め込む。既に同値なら書き換えない。
+     */
+    fun updateIntroSkipTag(oggFile: File, leadingSilenceMs: Long): Boolean {
+        if (!oggFile.isFile || !oggFile.name.endsWith(".ogg", ignoreCase = true)) {
+            return false
+        }
+        val safeMs = leadingSilenceMs.coerceAtLeast(0L)
+        val existingMeta = readCustomMeta(oggFile)
+        if (existingMeta.hasLeadingSilenceTag && existingMeta.leadingSilenceMs == safeMs) {
+            return false
+        }
+
+        val raw = oggFile.readBytes()
+        val pages = parsePages(raw)
+        if (pages.size < 2) {
+            return false
+        }
+        val idPage = pages[0]
+        val isOpus = isOpusHeadPage(idPage)
+        val expectedHeaderCount = if (isOpus) 1 else 2
+        val (headerPackets, audioPageStartIndex) = extractHeaderPackets(pages, expectedHeaderCount)
+        if (headerPackets.size < expectedHeaderCount) {
+            return false
+        }
+
+        val (vendor, existingComments) = parseCommentPacket(headerPackets[0], isOpus)
+        val updatedComments = ArrayList<Pair<String, String>>(existingComments.size + 1)
+        for ((k, v) in existingComments) {
+            if (!k.equals(KEY_INTRO_SKIP_MS, ignoreCase = true)) {
+                updatedComments.add(k to v)
+            }
+        }
+        updatedComments.add(KEY_INTRO_SKIP_MS to safeMs.toString())
+
+        val newCommentPacket = serializeCommentPacket(vendor, updatedComments, isOpus)
+        val rebuiltHeaders = if (isOpus) {
+            listOf(newCommentPacket)
+        } else {
+            listOf(newCommentPacket, headerPackets[1])
+        }
+        writeRebuiltOgg(oggFile, idPage, rebuiltHeaders, pages, audioPageStartIndex)
+        return true
     }
 
     fun updateTags(
@@ -157,6 +217,16 @@ object OggVorbisTagWriter {
         } else {
             listOf(newCommentPacket, headerPackets[1])
         }
+        writeRebuiltOgg(oggFile, idPage, rebuiltHeaders, pages, audioPageStartIndex)
+    }
+
+    private fun writeRebuiltOgg(
+        oggFile: File,
+        idPage: OggPage,
+        rebuiltHeaders: List<ByteArray>,
+        pages: List<OggPage>,
+        audioPageStartIndex: Int
+    ) {
         val newHeaderPages = buildHeaderPages(
             serialNumber = idPage.serialNumber,
             startSequence = 1,
@@ -183,6 +253,65 @@ object OggVorbisTagWriter {
             tmpFile.copyTo(oggFile, overwrite = true)
             tmpFile.delete()
         }
+    }
+
+    /** コメントパケット終端までの OGG ヘッダーページだけを逐次読み込み、音声本体の読込を省く */
+    private fun readHeaderPages(oggFile: File): List<OggPage> {
+        val pages = mutableListOf<OggPage>()
+        oggFile.inputStream().buffered().use { input ->
+            val headerBuf = ByteArray(OGG_HEADER_SIZE)
+            var commentPacketDone = false
+            while (!commentPacketDone) {
+                if (!readExact(input, headerBuf, OGG_HEADER_SIZE)) {
+                    break
+                }
+                if (headerBuf[0] != 'O'.code.toByte() ||
+                    headerBuf[1] != 'g'.code.toByte() ||
+                    headerBuf[2] != 'g'.code.toByte() ||
+                    headerBuf[3] != 'S'.code.toByte()
+                ) {
+                    break
+                }
+                val buf = ByteBuffer.wrap(headerBuf).order(ByteOrder.LITTLE_ENDIAN)
+                val version = buf.get(4).toInt() and 0xFF
+                val headerType = buf.get(5).toInt() and 0xFF
+                val granule = buf.getLong(6)
+                val serial = buf.getInt(14)
+                val sequence = buf.getInt(18)
+                val segCount = buf.get(26).toInt() and 0xFF
+
+                val segments = ByteArray(segCount)
+                if (!readExact(input, segments, segCount)) {
+                    break
+                }
+                var payloadSize = 0
+                for (seg in segments) {
+                    payloadSize += seg.toInt() and 0xFF
+                }
+                val payload = ByteArray(payloadSize)
+                if (!readExact(input, payload, payloadSize)) {
+                    break
+                }
+                val page = OggPage(version, headerType, granule, serial, sequence, segments, payload)
+                pages.add(page)
+                if (pages.size >= 2 && segments.any { (it.toInt() and 0xFF) < MAX_SEGMENT_SIZE }) {
+                    commentPacketDone = true
+                }
+            }
+        }
+        return pages
+    }
+
+    private fun readExact(input: java.io.InputStream, dest: ByteArray, length: Int): Boolean {
+        var offset = 0
+        while (offset < length) {
+            val read = input.read(dest, offset, length - offset)
+            if (read <= 0) {
+                return false
+            }
+            offset += read
+        }
+        return true
     }
 
     private fun parsePages(raw: ByteArray): List<OggPage> {
@@ -276,13 +405,11 @@ object OggVorbisTagWriter {
             if (upper == KEY_PICTURE && coverMode != CoverUpdateMode.KEEP) {
                 continue
             }
-            if (customMeta != null && (
-                upper == KEY_LOOP_ENABLED ||
-                    upper == KEY_LOOP_START_MS ||
-                    upper == KEY_LOOP_END_MS ||
-                    upper == KEY_TAGS
-                )
-            ) {
+            val stripLoop = customMeta != null && customMeta.hasLoopTags &&
+                (upper == KEY_LOOP_ENABLED || upper == KEY_LOOP_START_MS || upper == KEY_LOOP_END_MS)
+            val stripTags = customMeta != null && customMeta.hasCustomTags && upper == KEY_TAGS
+            val stripIntroSkip = customMeta != null && customMeta.hasLeadingSilenceTag && upper == KEY_INTRO_SKIP_MS
+            if (stripLoop || stripTags || stripIntroSkip) {
                 continue
             }
             filtered.add(key to value)
@@ -300,11 +427,16 @@ object OggVorbisTagWriter {
         if (coverMode == CoverUpdateMode.REPLACE && coverJpeg != null && coverJpeg.isNotEmpty()) {
             filtered.add(KEY_PICTURE to encodeFlacPicture(coverJpeg))
         }
-        if (customMeta != null) {
+        if (customMeta != null && customMeta.hasLoopTags) {
             filtered.add(KEY_LOOP_ENABLED to if (customMeta.loopEnabled) "1" else "0")
             filtered.add(KEY_LOOP_START_MS to customMeta.loopStartMs.toString())
             filtered.add(KEY_LOOP_END_MS to customMeta.loopEndMs.toString())
+        }
+        if (customMeta != null && customMeta.hasCustomTags) {
             filtered.add(KEY_TAGS to customMeta.tags.joinToString(","))
+        }
+        if (customMeta != null && customMeta.hasLeadingSilenceTag && customMeta.leadingSilenceMs >= 0L) {
+            filtered.add(KEY_INTRO_SKIP_MS to customMeta.leadingSilenceMs.toString())
         }
 
         return serializeCommentPacket(vendor, filtered, isOpus)

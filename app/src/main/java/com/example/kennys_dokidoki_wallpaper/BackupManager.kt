@@ -156,8 +156,7 @@ object BackupManager {
             root.put("preset_manager", presetData)
 
             // --- Music Library JSON (if present) ---
-            val musicFile = File(PersistentStorageResolver.musicDir(context), "library.json")
-            val musicRaw = AtomicFiles.readUtf8(musicFile)
+            val musicRaw = MusicLibraryStore.exportLibraryJsonOrNull(context)
             if (!musicRaw.isNullOrBlank()) {
                 runCatching { root.put("music_library", JSONObject(musicRaw)) }
             }
@@ -442,7 +441,10 @@ object BackupManager {
                     if (!musicDir.exists()) {
                         musicDir.mkdirs()
                     }
-                    AtomicFiles.writeUtf8(File(musicDir, "library.json"), musicObj.toString())
+                    val json = musicObj.toString()
+                    AtomicFiles.writeUtf8(File(musicDir, "library.json"), json)
+                    AtomicFiles.writeUtf8(File(musicDir, "library.backup.json"), json)
+                    MusicLibraryStore.reloadFromStorage(context)
                 }
             }
 

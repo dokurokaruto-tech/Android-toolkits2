@@ -748,10 +748,15 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         }
 
         val previousTitle = originalTrack.title
+        val originalSkipMs = originalTrack.leadingSilenceMs
+        val introSkipChanged = introSkipUserEdited ||
+            (originalSkipMs < 0L && !introSkipAnalyzing) ||
+            (originalSkipMs >= 0L && introSkipMs != originalSkipMs)
         val audioNeedsRewrite = title != originalTrack.title ||
             artist != originalTrack.artist ||
             album != originalTrack.album ||
-            pendingCoverBytes != null
+            pendingCoverBytes != null ||
+            introSkipChanged
 
         setBusy(UiBusyState.BUSY, "Saving to device...")
         lifecycleScope.launch {
@@ -772,7 +777,9 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                             loopEndMs = loopEndMs,
                             tags = customTags.toList(),
                             hasLoopTags = true,
-                            hasCustomTags = true
+                            hasCustomTags = true,
+                            leadingSilenceMs = introSkipMs,
+                            hasLeadingSilenceTag = true
                         )
                     )
                     trackId = result.track.id
@@ -791,9 +798,10 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                     loopEndMs
                 )
                 MusicLibraryStore.updateLeadingSilence(
-                    this@MusicTrackDetailActivity,
-                    trackId,
-                    introSkipMs
+                    context = this@MusicTrackDetailActivity,
+                    trackId = trackId,
+                    leadingSilenceMs = introSkipMs,
+                    mode = if (introSkipChanged) SilenceUpdateMode.USER_EDIT else SilenceUpdateMode.AUTO_DETECT
                 )
                 MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
 

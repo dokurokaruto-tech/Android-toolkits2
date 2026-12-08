@@ -11,9 +11,15 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
+enum class SilenceUpdateMode {
+    AUTO_DETECT,
+    USER_EDIT
+}
+
 /**
  * 楽曲・プレイリスト・Google Drive フォルダ参照の永続化とインメモリ状態を管理する。
- * `filesDir/music/library.json` へ原子的に書き出し、StateFlow で UI へ即時通知する。
+ * `filesDir/music/library.json` と端末側バックアップ `library.backup.json` へ原子的に書き出し、
+ * StateFlow で UI へ即時通知する。
  */
 object MusicLibraryStore {
 
@@ -22,6 +28,7 @@ object MusicLibraryStore {
     private const val DIR_ART = "art"
     private const val DIR_ART_THUMB = "music_art_thumb"
     private const val FILE_LIBRARY = "library.json"
+    private const val FILE_LIBRARY_BACKUP = "library.backup.json"
     private const val PREFS_DRIVE_SYNC = "music_drive_sync"
     private const val KEY_GAS_URL = "gas_web_app_url"
     private const val KEY_GAS_TOKEN = "gas_secret_token"
@@ -62,6 +69,8 @@ object MusicLibraryStore {
 
     private fun loadFromDiskLocked(app: Context) {
         val raw = AtomicFiles.readUtf8(libraryFile(app))
+            ?.takeIf { it.isNotBlank() }
+            ?: AtomicFiles.readUtf8(libraryBackupFile(app))?.takeIf { it.isNotBlank() }
         val parsed = if (raw != null) parseSnapshot(raw) else MusicLibrarySnapshot()
         val audioDir = File(musicRoot(app), DIR_AUDIO)
         val artDir = File(musicRoot(app), DIR_ART)
@@ -288,14 +297,21 @@ object MusicLibraryStore {
         return track.leadingSilenceMs
     }
 
-    /** 解析済みの先頭無音時間（ms）をローカルライブラリへ静かに永続化する */
-    fun updateLeadingSilence(context: Context, trackId: String, leadingSilenceMs: Long) {
+    /** 先頭無音時間（ms）をローカルライブラリ＆端末バックアップへ永続化する */
+    fun updateLeadingSilence(
+        context: Context,
+        trackId: String,
+        leadingSilenceMs: Long,
+        mode: SilenceUpdateMode = SilenceUpdateMode.AUTO_DETECT
+    ) {
         val safeMs = leadingSilenceMs.coerceAtLeast(0L)
         val current = _snapshot.value.tracks.firstOrNull { it.id == trackId } ?: return
-        if (current.leadingSilenceMs == safeMs) {
+        val changed = current.leadingSilenceMs != safeMs
+        if (!changed && mode == SilenceUpdateMode.AUTO_DETECT) {
             return
         }
-        update(context, triggerAutoBackup = false) { snap ->
+        val triggerCloudAutoBackup = mode == SilenceUpdateMode.USER_EDIT
+        update(context, triggerAutoBackup = triggerCloudAutoBackup) { snap ->
             snap.copy(
                 tracks = snap.tracks.map { track ->
                     if (track.id == trackId) {
@@ -306,6 +322,22 @@ object MusicLibraryStore {
                 }
             )
         }
+        if (mode == SilenceUpdateMode.USER_EDIT || safeMs > 0L) {
+            CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
+        }
+    }
+
+    /** 最新の音楽ライブラリ JSON を返す（メモリ読込済みなら非同期書込待ちを挟まず即時シリアライズ） */
+    fun exportLibraryJsonOrNull(context: Context): String? {
+        val app = context.applicationContext
+        val live = synchronized(lock) {
+            if (loaded) _snapshot.value else null
+        }
+        if (live != null) {
+            return serializeSnapshot(live)
+        }
+        return AtomicFiles.readUtf8(libraryFile(app))?.takeIf { it.isNotBlank() }
+            ?: AtomicFiles.readUtf8(libraryBackupFile(app))?.takeIf { it.isNotBlank() }
     }
 
     private fun resolveMergedSilenceMs(existing: MusicTrack, incoming: MusicTrack): Long {
@@ -706,7 +738,9 @@ object MusicLibraryStore {
             while (true) {
                 val item = pendingPersist.getAndSet(null) ?: break
                 runCatching {
-                    AtomicFiles.writeUtf8(libraryFile(item.first), serializeSnapshot(item.second))
+                    val json = serializeSnapshot(item.second)
+                    AtomicFiles.writeUtf8(libraryFile(item.first), json)
+                    AtomicFiles.writeUtf8(libraryBackupFile(item.first), json)
                 }
             }
         }
@@ -714,6 +748,7 @@ object MusicLibraryStore {
 
     private fun musicRoot(context: Context): File = PersistentStorageResolver.musicDir(context)
     private fun libraryFile(context: Context): File = File(musicRoot(context), FILE_LIBRARY)
+    private fun libraryBackupFile(context: Context): File = File(musicRoot(context), FILE_LIBRARY_BACKUP)
 
     private fun serializeSnapshot(snapshot: MusicLibrarySnapshot): String {
         val root = JSONObject()

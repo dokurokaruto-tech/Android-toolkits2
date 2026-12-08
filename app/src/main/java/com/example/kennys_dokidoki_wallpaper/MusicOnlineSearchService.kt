@@ -277,8 +277,11 @@ internal object MusicOnlineSearchService {
         )
 
         val finalDuration = if (extracted.durationMs > 0L) extracted.durationMs else item.durationMs
-        MusicFileHashCache.recordFileHash(app, destOgg)
         val leadingSilenceMs = MusicLeadingSilenceAnalyzer.analyzeFile(destOgg, finalDuration)
+        if (leadingSilenceMs > 0L) {
+            runCatching { OggVorbisTagWriter.updateIntroSkipTag(destOgg, leadingSilenceMs) }
+        }
+        MusicFileHashCache.recordFileHash(app, destOgg)
 
         val newTrack = MusicTrack(
             id = trackId,

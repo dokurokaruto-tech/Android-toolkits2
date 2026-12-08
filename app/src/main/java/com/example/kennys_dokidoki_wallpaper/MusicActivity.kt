@@ -997,6 +997,7 @@ class MusicActivity : AppCompatActivity() {
             h = 31 * h + t.loopEnabled.hashCode()
             h = 31 * h + t.loopStartMs.hashCode()
             h = 31 * h + t.loopEndMs.hashCode()
+            h = 31 * h + t.leadingSilenceMs.hashCode()
             h = 31 * h + (t.driveFileId?.hashCode() ?: 0)
         }
         return h
