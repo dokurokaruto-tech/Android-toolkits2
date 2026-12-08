@@ -50,7 +50,6 @@ class SelectedCardStripAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val v = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_selected_card_strip, parent, false)
-        PixelFontHelper.applyTree(v, PixelFontRole.BODY_JP)
         return VH(v)
     }
 

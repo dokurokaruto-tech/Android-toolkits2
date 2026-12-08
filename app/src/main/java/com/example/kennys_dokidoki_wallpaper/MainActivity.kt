@@ -70,7 +70,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     private lateinit var fabAdd: FloatingActionButton
     private lateinit var fabAddPromptCategory: FloatingActionButton
     private lateinit var bottomNavVisual: BottomNavigationView
-    private lateinit var pixelDeskUiBinder: PixelDeskUiBinder
     private var syncingBottomNav = false
     private lateinit var selectedStripAdapter: SelectedCardStripAdapter
     private lateinit var selectedStrip: CollapsibleCardStrip
@@ -841,9 +840,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         presetAdapter.updateList(PresetManager.presets)
         promptCardAdapter.updateList(PromptCardManager.promptCards)
         updateSelectedCardStrip()
-        if (::pixelDeskUiBinder.isInitialized) {
-            pixelDeskUiBinder.refreshCurrentTabDecor()
-        }
         syncBuilderRestorePipButton()
         resumePendingCivitaiImport()
         applyPendingBuilderCardSet()
@@ -968,12 +964,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         tvSelectionCount = findViewById(R.id.tv_selection_count)
         allImagesActionBar = findViewById(R.id.all_images_action_bar)
         imageSetsActionBar = findViewById(R.id.image_sets_action_bar)
-        pixelDeskUiBinder = PixelDeskUiBinder(this) { sectionId ->
-            if (sectionId != currentSectionId) {
-                showSection(sectionId)
-            }
-        }
-        pixelDeskUiBinder.attach()
 
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -982,7 +972,10 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         ivVisualCloudIcon = findViewById(R.id.iv_visual_cloud_icon)
         pbVisualCloudLoading = findViewById(R.id.pb_visual_cloud_loading)
         tvVisualCloudBadge = findViewById(R.id.tv_visual_cloud_badge)
-        tvVisualCloudBadge.background = PixelDeskDrawables.stampButton(this)
+        tvVisualCloudBadge.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 10f * resources.displayMetrics.density
+            setColor(Color.parseColor("#FA2D48"))
+        }
         renderVisualCloudBtn(VisualCloudBtnState.IDLE)
         btnVisualCloudSync.setOnClickListener { onVisualCloudSyncClicked() }
         lifecycleScope.launch {
@@ -1146,7 +1139,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         imageSetAdapter = ImageSetAdapter(DataManager.imageSetList)
         recyclerViewSets.layoutManager = GridLayoutManager(this, 2)
         recyclerViewSets.adapter = imageSetAdapter
-        pixelDeskUiBinder.observeSetsAdapter(imageSetAdapter)
         
         val setTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN or ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT, 0
@@ -1977,9 +1969,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             val hasSelection = sorted.isNotEmpty() || PromptCardManager.randomEnabledCategories.isNotEmpty()
             btnGenerateConcatenatedTop.isEnabled = hasSelection
             btnGenerateConcatenatedTop.alpha = if (hasSelection) 1.0f else 0.5f
-        }
-        if (::pixelDeskUiBinder.isInitialized) {
-            pixelDeskUiBinder.refreshCurrentTabDecor()
         }
     }
 
@@ -2967,9 +2956,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             allImagesAdapter.stopSelectionMode()
         }
         syncBottomNav(sectionId)
-        if (::pixelDeskUiBinder.isInitialized) {
-            pixelDeskUiBinder.onSectionChanged(sectionId)
-        }
         recyclerViewAllImages.visibility = View.GONE
         recyclerViewSets.visibility = View.GONE
         recyclerViewTagPrompts.visibility = View.GONE
@@ -3002,15 +2988,12 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                 settingsLayout.visibility = View.VISIBLE
             }
         }
-        if (::pixelDeskUiBinder.isInitialized) {
-            pixelDeskUiBinder.refreshCurrentTabDecor()
-        }
     }
 
-    /** ビジュアル配下の4画面では木製ピクセルドックを使うため旧BottomNavigationViewは非表示に保つ */
+    /** ビジュアル配下の4画面でのみボトムメニューを表示し、選択タブを同期する */
     private fun syncBottomNav(sectionId: Int) {
         val isVisualSection = sectionId in VISUAL_SECTION_IDS
-        bottomNavVisual.visibility = View.GONE
+        bottomNavVisual.visibility = if (isVisualSection) View.VISIBLE else View.GONE
         if (!isVisualSection || bottomNavVisual.selectedItemId == sectionId) {
             return
         }
@@ -3948,7 +3931,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                 tvVisualCloudBadge.visibility = View.GONE
                 ivVisualCloudIcon.visibility = View.VISIBLE
                 ivVisualCloudIcon.setImageResource(R.drawable.ic_music_cloud)
-                ivVisualCloudIcon.setColorFilter(PixelDeskPalette.STAMP_CRIMSON)
+                ivVisualCloudIcon.setColorFilter(Color.parseColor("#FA2D48"))
             }
             VisualCloudBtnState.SCANNING -> {
                 ivVisualCloudIcon.visibility = View.GONE
@@ -3969,7 +3952,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                 tvVisualCloudBadge.visibility = View.GONE
                 ivVisualCloudIcon.visibility = View.VISIBLE
                 ivVisualCloudIcon.setImageResource(R.drawable.ic_md3_check)
-                ivVisualCloudIcon.setColorFilter(PixelDeskPalette.STAMP_SAGE)
+                ivVisualCloudIcon.setColorFilter(Color.parseColor("#30D158"))
                 ivVisualCloudIcon.scaleX = 0.7f
                 ivVisualCloudIcon.scaleY = 0.7f
                 ivVisualCloudIcon.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
@@ -4043,9 +4026,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             imageSetAdapter.notifyDataSetChanged()
             presetAdapter.updateList(PresetManager.presets)
             applyQuickFilter()
-            if (::pixelDeskUiBinder.isInitialized) {
-                pixelDeskUiBinder.refreshCurrentTabDecor()
-            }
         }
     }
 
@@ -4612,16 +4592,13 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             val pinned = ImageListOrdering.pinToFront(sortedList, listOf(home, chat)) { it.uri.toString() }
             allImagesAdapter.updateList(pinned)
             btnQuickSort.text = "クイックソート"
-            btnQuickSort.setTextColor(PixelDeskPalette.BRASS_BRIGHT)
+            btnQuickSort.setTextColor(android.graphics.Color.parseColor("#D0BCFF"))
             tvFilterCount.text = "${pinned.size} 枚"
             updateActiveImageHighlight()
-            if (::pixelDeskUiBinder.isInitialized) {
-                pixelDeskUiBinder.refreshAllImagesHud(pinned.size)
-            }
             return
         }
         btnQuickSort.text = "フィルタ中: $target"
-        btnQuickSort.setTextColor(PixelDeskPalette.LAMP_GLOW)
+        btnQuickSort.setTextColor(android.graphics.Color.parseColor("#FFCC00"))
         val filteredList = if (target.startsWith("[ジャンル] ")) {
             val categoryTags = TagManager.categories.find { it.name == target.substringAfter("[ジャンル] ") }?.tags?.toSet() ?: emptySet()
             DataManager.allImages.filter { entry -> (entry.tags.any { it in categoryTags }) == currentFilterHas }
@@ -4633,9 +4610,6 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         allImagesAdapter.updateList(pinned)
         tvFilterCount.text = "${pinned.size} 枚"
         updateActiveImageHighlight()
-        if (::pixelDeskUiBinder.isInitialized) {
-            pixelDeskUiBinder.refreshAllImagesHud(pinned.size)
-        }
     }
 
     companion object {

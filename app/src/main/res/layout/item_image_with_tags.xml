@@ -3,16 +3,14 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="3dp"
-    app:cardCornerRadius="0dp"
-    app:cardBackgroundColor="@color/pixel_pocket_bg"
-    app:cardElevation="0dp">
+    android:layout_margin="4dp"
+    app:cardCornerRadius="12dp"
+    app:cardBackgroundColor="#1C1B1F"
+    app:cardElevation="3dp">
 
     <androidx.constraintlayout.widget.ConstraintLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/bg_pixel_pocket_slot"
-        android:padding="4dp">
+        android:layout_height="wrap_content">
 
         <ImageView
             android:id="@+id/image_view"
@@ -23,34 +21,23 @@
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintBottom_toBottomOf="parent" />
 
-        <!-- ピクセルカードスリーブの光沢ハイライト（右上角の斜めドット光） -->
-        <View
-            android:layout_width="18dp"
-            android:layout_height="3dp"
-            android:layout_marginTop="4dp"
-            android:layout_marginEnd="4dp"
-            android:background="#44FFF4DC"
-            android:importantForAccessibility="no"
-            app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintEnd_toEndOf="parent" />
-
-        <!-- ハイライト枠 (現在再生中の場合・暖かい真鍮ゴールド枠) -->
+        <!-- ハイライト枠 (現在再生中の場合) -->
         <View
             android:id="@+id/highlight_border"
             android:layout_width="0dp"
             android:layout_height="0dp"
-            android:background="@drawable/bg_pixel_active_frame"
+            android:background="@drawable/bg_highlight_active"
             android:visibility="gone"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent" />
 
-        <!-- タグ帯の暗幕 -->
+        <!-- グラデーション（タグ表示用） -->
         <View
             android:id="@+id/tag_gradient"
             android:layout_width="match_parent"
-            android:layout_height="68dp"
+            android:layout_height="80dp"
             android:background="@drawable/gradient_overlay"
             android:visibility="gone"
             app:layout_constraintBottom_toBottomOf="parent" />
@@ -59,26 +46,26 @@
             android:id="@+id/tags_view"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_margin="4dp"
+            android:layout_margin="6dp"
             android:ellipsize="end"
-            android:maxLines="3"
-            android:textColor="@color/pixel_cream_text"
+            android:maxLines="4"
+            android:textColor="@android:color/white"
             android:textSize="9sp"
+            android:textStyle="bold"
             android:visibility="gone"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toStartOf="@id/btn_more" />
 
-        <!-- アクティブアイコン (左上・ピクセル木枠) -->
+        <!-- アクティブアイコン (左上) -->
         <ImageView
             android:id="@+id/check_active"
             android:layout_width="24dp"
             android:layout_height="24dp"
-            android:layout_margin="4dp"
-            android:padding="4dp"
-            android:background="@drawable/bg_pixel_wood_chip"
+            android:layout_margin="6dp"
+            android:padding="5dp"
+            android:background="@drawable/rounded_rect_bg_dark"
             android:src="@drawable/ic_cyber_check"
-            app:tint="@color/pixel_brass_bright"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintStart_toStartOf="parent" />
 
@@ -87,11 +74,11 @@
             android:id="@+id/icon_cropped"
             android:layout_width="24dp"
             android:layout_height="24dp"
-            android:layout_margin="4dp"
-            android:padding="4dp"
-            android:background="@drawable/bg_pixel_wood_chip"
+            android:layout_margin="6dp"
+            android:padding="5dp"
+            android:background="@drawable/rounded_rect_bg_dark"
             android:src="@android:drawable/ic_menu_crop"
-            app:tint="@color/pixel_brass_bright"
+            app:tint="#D0BCFF"
             android:visibility="gone"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintEnd_toEndOf="parent" />
@@ -101,8 +88,8 @@
             android:id="@+id/active_indicator"
             android:layout_width="40dp"
             android:layout_height="20dp"
-            android:layout_margin="4dp"
-            android:background="@drawable/bg_pixel_brass_badge"
+            android:layout_margin="6dp"
+            android:background="@drawable/rounded_rect_bg_dark"
             android:visibility="gone"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintStart_toStartOf="parent" />
@@ -111,30 +98,29 @@
             android:id="@+id/tv_active_label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_margin="4dp"
-            android:paddingLeft="6dp"
-            android:paddingRight="6dp"
+            android:layout_margin="6dp"
+            android:paddingLeft="8dp"
+            android:paddingRight="8dp"
             android:paddingTop="3dp"
             android:paddingBottom="3dp"
-            android:background="@drawable/bg_pixel_brass_badge"
+            android:background="@drawable/rounded_rect_bg_dark"
             android:text="ホーム"
-            android:textColor="@color/pixel_ink_text"
-            android:textSize="9sp"
+            android:textColor="#D0BCFF"
+            android:textSize="10sp"
             android:textStyle="bold"
             android:visibility="gone"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintStart_toStartOf="parent" />
 
-        <!-- メニューアイコン (右下) -->
+        <!-- メニューアイコン (右下 / ゴミ箱の代わり) -->
         <ImageView
             android:id="@+id/btn_more"
-            android:layout_width="26dp"
-            android:layout_height="26dp"
-            android:layout_margin="4dp"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_margin="6dp"
             android:padding="4dp"
-            android:background="@drawable/bg_pixel_wood_chip"
+            android:background="@drawable/rounded_rect_bg_dark"
             android:src="@drawable/ic_more_vert"
-            app:tint="@color/pixel_cream_text"
             android:clickable="true"
             android:focusable="true"
             app:layout_constraintBottom_toBottomOf="parent"
@@ -156,24 +142,24 @@
             android:id="@+id/saved_image_label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_margin="4dp"
-            android:background="@drawable/bg_pixel_stamp_btn"
+            android:layout_margin="6dp"
+            android:background="@drawable/bg_generated_saved_badge"
             android:paddingHorizontal="6dp"
-            android:paddingVertical="3dp"
+            android:paddingVertical="4dp"
             android:text="@string/generated_saved_badge"
-            android:textColor="@color/pixel_cream_text"
-            android:textSize="9sp"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp"
             android:textStyle="bold"
             android:visibility="gone"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintStart_toStartOf="parent" />
 
-        <!-- 複数選択時のピクセル朱印ハイライト -->
+        <!-- 複数選択時のネオン風ハイライト -->
         <View
             android:id="@+id/selection_overlay"
             android:layout_width="0dp"
             android:layout_height="0dp"
-            android:background="@drawable/bg_pixel_selection_frame"
+            android:background="@drawable/bg_selection_frame"
             android:visibility="gone"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintBottom_toBottomOf="parent"
@@ -183,13 +169,12 @@
         <!-- 複数選択時のチェックマーク -->
         <ImageView
             android:id="@+id/selection_check"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:layout_margin="6dp"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:layout_margin="8dp"
             android:src="@drawable/ic_cyber_check"
-            android:background="@drawable/bg_pixel_stamp_btn"
-            app:tint="@color/pixel_cream_text"
-            android:padding="5dp"
+            android:background="@drawable/rounded_rect_bg_dark"
+            android:padding="4dp"
             android:visibility="gone"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintEnd_toEndOf="parent" />

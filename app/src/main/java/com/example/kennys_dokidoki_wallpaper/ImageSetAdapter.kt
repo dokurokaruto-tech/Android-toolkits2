@@ -37,7 +37,6 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_album, parent, false)
-        PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
         return ViewHolder(view)
     }
 
@@ -138,23 +137,22 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
         holder.badgeHomescreen.visibility = if (canShowHomescreenBadge && set.name == activeAlbumHomescreen) View.VISIBLE else View.GONE
         holder.badgeChat.visibility = if (canShowChatBadge && set.name == activeAlbumChat) View.VISIBLE else View.GONE
 
-        // 選択中のホーム/チャットセットに暖かい真鍮・ローズのピクセル外枠を付ける
+        // 選択中のホーム/チャットセットにMD3のわかりやすい外枠を付ける
         val isHomeActive = canShowHomescreenBadge && set.name == activeAlbumHomescreen
         val isChatActive = canShowChatBadge && set.name == activeAlbumChat
         val cardView = holder.card as? com.google.android.material.card.MaterialCardView
         if (cardView != null) {
             when {
                 isHomeActive -> {
-                    cardView.strokeColor = PixelDeskPalette.BRASS_BRIGHT
+                    cardView.strokeColor = 0xFFD0BCFF.toInt()
                     cardView.strokeWidth = (3 * density).toInt()
                 }
                 isChatActive -> {
-                    cardView.strokeColor = PixelDeskPalette.STAMP_ROSE
+                    cardView.strokeColor = 0xFFEFB8C8.toInt()
                     cardView.strokeWidth = (3 * density).toInt()
                 }
                 else -> {
-                    cardView.strokeColor = PixelDeskPalette.WOOD_HIGHLIGHT
-                    cardView.strokeWidth = (2 * density).toInt()
+                    cardView.strokeWidth = 0
                 }
             }
         }

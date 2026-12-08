@@ -120,11 +120,9 @@ class TagPromptAdapter(
         val inflater = LayoutInflater.from(parent.context)
         return if (viewType == TYPE_HEADER) {
             val view = inflater.inflate(R.layout.item_tag_header, parent, false)
-            PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
             HeaderViewHolder(view)
         } else {
             val view = inflater.inflate(R.layout.item_tag_prompt, parent, false)
-            PixelFontHelper.applyTree(view, PixelFontRole.BODY_JP)
             TagViewHolder(view)
         }
     }
@@ -156,16 +154,6 @@ class TagPromptAdapter(
                 onCategoryClick(item.name)
             }
         } else if (holder is TagViewHolder && item is TagListItem.TagItem) {
-            val context = holder.itemView.context
-            val tone = PixelDeskThemePolicy.tagNoteTone(item.categoryIndex)
-            holder.tagName.background = PixelDeskDrawables.stickyNote(context, tone)
-            holder.tagName.setTextColor(PixelDeskPalette.INK_TEXT)
-            holder.pushPin?.background = PixelPanelDrawable(
-                pixelUnit = PixelDeskDrawables.pixelUnit(context),
-                fillColor = tone.pinColor,
-                highlightColor = PixelDeskPalette.LAMP_GLOW,
-                shadowColor = PixelDeskPalette.INK_OUTLINE
-            )
             val variantCount = TagManager.getTagPromptVariants(item.name).size
             holder.tagName.text = if (variantCount >= 2) {
                 "#${item.name} ［${variantCount}通り］"
@@ -188,6 +176,5 @@ class TagPromptAdapter(
 
     class TagViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val tagName: TextView = view.findViewById(R.id.tv_tag_name)
-        val pushPin: View? = view.findViewById(R.id.tag_push_pin)
     }
 }

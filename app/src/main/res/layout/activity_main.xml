@@ -5,30 +5,21 @@
     android:id="@+id/main"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/pixel_wood_deep"
+    android:background="#0B0B0D"
     tools:context=".MainActivity">
 
-    <!-- 暖かい Papers Please 風ブース窓ヘッダー（全ビジュアル4画面共通） -->
-    <com.example.kennys_dokidoki_wallpaper.PixelDeskBoothHeaderView
-        android:id="@+id/pixel_booth_header"
-        android:layout_width="0dp"
-        android:layout_height="72dp"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent" />
-
-    <!-- 複数選択モード用のアクションバー（木製ブースバー） -->
+    <!-- 複数選択モード用のアクションバー -->
     <LinearLayout
         android:id="@+id/selection_action_bar"
         android:layout_width="match_parent"
-        android:layout_height="58dp"
-        android:background="@drawable/bg_pixel_wood_bar"
+        android:layout_height="60dp"
+        android:background="#111113"
         android:orientation="horizontal"
         android:padding="8dp"
         android:gravity="center_vertical"
         android:visibility="gone"
         android:elevation="8dp"
-        app:layout_constraintTop_toBottomOf="@id/pixel_booth_header"
+        app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
@@ -37,8 +28,8 @@
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:src="@android:drawable/ic_menu_close_clear_cancel"
-            android:background="@drawable/bg_pixel_wood_chip"
-            app:tint="@color/pixel_cream_text" />
+            android:background="?attr/selectableItemBackgroundBorderless"
+            app:tint="#F5F5F7" />
 
         <TextView
             android:id="@+id/tv_selection_count"
@@ -46,51 +37,48 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="1 selected"
-            android:textColor="@color/pixel_brass_bright"
-            android:textSize="15sp"
+            android:textColor="#F5F5F7"
+            android:textSize="17sp"
             android:textStyle="bold"
-            android:layout_marginStart="10dp"
+            android:layout_marginStart="12dp"
             tools:ignore="HardcodedText" />
 
         <Button
             android:id="@+id/btn_select_all"
             android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_height="wrap_content"
             android:text="すべて選択"
-            android:textColor="@color/pixel_brass_bright"
-            android:textSize="12sp"
+            android:textColor="#FA2D48"
             android:textStyle="bold"
             android:backgroundTint="#00000000"
             tools:ignore="HardcodedText" />
 
         <ImageButton
             android:id="@+id/btn_selection_inspect"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="4dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:src="@android:drawable/ic_menu_view"
-            android:background="@drawable/bg_pixel_wood_chip"
-            app:tint="@color/pixel_cream_text" />
+            android:background="?attr/selectableItemBackgroundBorderless"
+            app:tint="#F5F5F7" />
 
         <ImageButton
             android:id="@+id/btn_selection_tag"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="4dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:src="@android:drawable/ic_menu_edit"
-            android:background="@drawable/bg_pixel_wood_chip"
-            app:tint="@color/pixel_brass_bright" />
+            android:background="?attr/selectableItemBackgroundBorderless"
+            app:tint="#FA2D48" />
 
         <ImageButton
             android:id="@+id/btn_selection_delete"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:src="@android:drawable/ic_menu_delete"
-            android:background="@drawable/bg_pixel_stamp_btn"
-            app:tint="@color/pixel_cream_text" />
+            android:background="?attr/selectableItemBackgroundBorderless"
+            app:tint="#FF453A" />
     </LinearLayout>
 
-    <!-- 操作バーのコンテナ（木製ツールレール） -->
+    <!-- 操作バーのコンテナ -->
     <LinearLayout
         android:id="@+id/action_bar_container"
         android:layout_width="match_parent"
@@ -100,18 +88,18 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <!-- 全画像（分厚いアルバム）専用の木製 ledger バー -->
+        <!-- 全画像タブ専用の操作バー（Apple Music 調の落ち着いたヘッダー） -->
         <LinearLayout
             android:id="@+id/all_images_action_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingStart="12dp"
-            android:paddingEnd="10dp"
-            android:paddingTop="7dp"
-            android:paddingBottom="7dp"
-            android:background="@drawable/bg_pixel_wood_bar"
+            android:paddingStart="14dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:background="#0E0E10"
             android:visibility="visible">
 
             <TextView
@@ -120,8 +108,8 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text=""
-                android:textColor="@color/pixel_cream_text"
-                android:textSize="12sp"
+                android:textColor="#F5F5F7"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <Button
@@ -129,65 +117,63 @@
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
                 android:layout_marginEnd="6dp"
-                android:minWidth="0dp"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:background="@drawable/bg_pixel_wood_chip"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
                 android:text="絞り込み"
-                android:textColor="@color/pixel_brass_bright"
-                android:textSize="11.5sp"
+                android:textColor="#FA2D48"
+                android:textSize="12.5sp"
                 android:textAllCaps="false"
-                app:backgroundTint="@null"
+                style="@style/Widget.Material3.Button.TextButton"
                 tools:ignore="HardcodedText" />
 
             <ImageButton
                 android:id="@+id/btn_sort_direction"
                 android:layout_width="34dp"
                 android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pixel_wood_chip"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_persona_item"
                 android:src="@android:drawable/arrow_up_float"
-                app:tint="@color/pixel_cream_text" />
+                app:tint="#F5F5F7" />
 
             <CheckBox
                 android:id="@+id/cb_show_tags"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="タグ"
-                android:textColor="@color/pixel_parchment_soft"
+                android:textColor="#98989D"
                 android:button="@drawable/checkbox_minimal_selector"
-                android:paddingStart="5dp"
-                android:textSize="11sp"
+                android:paddingStart="6dp"
+                android:textSize="11.5sp"
                 android:minHeight="0dp"
                 android:minWidth="0dp"
                 tools:ignore="HardcodedText" />
 
-            <!-- ビジュアル クラウド同期スタンプボタン -->
+            <!-- ビジュアル クラウド同期ボタン（音楽画面と統一した Apple Music ローズアクセント） -->
             <FrameLayout
                 android:id="@+id/btn_visual_cloud_sync"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_pixel_wood_chip"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="8dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:clickable="true"
                 android:contentDescription="Visual Cloud Sync"
                 android:focusable="true">
 
                 <ImageView
                     android:id="@+id/iv_visual_cloud_icon"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
                     android:layout_gravity="center"
                     android:src="@drawable/ic_music_cloud"
-                    app:tint="@color/pixel_stamp_crimson" />
+                    app:tint="#FA2D48" />
 
                 <ProgressBar
                     android:id="@+id/pb_visual_cloud_loading"
                     style="?android:attr/progressBarStyleSmall"
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:layout_gravity="center"
-                    android:indeterminateTint="@color/pixel_brass_bright"
+                    android:indeterminateTint="#FA2D48"
                     android:visibility="gone" />
 
                 <TextView
@@ -197,27 +183,24 @@
                     android:layout_gravity="center"
                     android:gravity="center"
                     android:minWidth="20dp"
-                    android:paddingStart="5dp"
-                    android:paddingEnd="5dp"
-                    android:textColor="@color/pixel_cream_text"
-                    android:textSize="10.5sp"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp"
                     android:textStyle="bold"
                     android:visibility="gone" />
             </FrameLayout>
         </LinearLayout>
 
-        <!-- イメージセット（カード飾り棚）専用の木製バー -->
+        <!-- イメージセットタブ専用の操作バー -->
         <LinearLayout
             android:id="@+id/image_sets_action_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:paddingTop="8dp"
-            android:paddingBottom="8dp"
-            android:background="@drawable/bg_pixel_wood_bar"
+            android:padding="12dp"
+            android:background="#0E0E10"
             android:visibility="gone">
 
             <TextView
@@ -225,92 +208,60 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="カード飾り棚 ・ イメージセット"
-                android:textColor="@color/pixel_brass_bright"
-                android:textSize="14sp"
-                android:textStyle="bold"
-                tools:ignore="HardcodedText" />
+                android:layout_marginStart="8dp"
+                android:text="イメージセット"
+                android:textColor="#F5F5F7"
+                android:textSize="18sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <View
             android:layout_width="match_parent"
-            android:layout_height="2dp"
-            android:background="@color/pixel_ink_outline" />
+            android:layout_height="1dp"
+            android:background="#1F1F23" />
     </LinearLayout>
 
     <FrameLayout
         android:id="@+id/nav_host_content"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        app:layout_constraintBottom_toTopOf="@id/pixel_desk_nav_dock"
+        app:layout_constraintBottom_toTopOf="@id/bottom_nav_visual"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/action_bar_container">
 
-        <!-- イメージセット：上部に窓辺3連カードスタンド＋下部に木製ディスプレイ棚 -->
-        <LinearLayout
-            android:id="@+id/layout_image_sets_desk"
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/recycler_view_sets"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:orientation="vertical"
-            android:background="@color/pixel_wood_deep"
-            android:visibility="gone">
+            android:clipToPadding="false"
+            android:paddingBottom="80dp"
+            android:visibility="gone"
+            android:scrollbars="vertical" />
 
-            <com.example.kennys_dokidoki_wallpaper.PixelCardStandShowcaseView
-                android:id="@+id/card_stand_showcase"
-                android:layout_width="match_parent"
-                android:layout_height="156dp" />
-
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/recycler_view_sets"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:clipToPadding="false"
-                android:paddingStart="6dp"
-                android:paddingEnd="6dp"
-                android:paddingTop="4dp"
-                android:paddingBottom="80dp"
-                android:visibility="gone"
-                android:scrollbars="vertical" />
-        </LinearLayout>
-
-        <!-- 全画像：分厚いプラムレザーのコレクターズ・アルバム枠 -->
-        <com.example.kennys_dokidoki_wallpaper.PixelAlbumBinderFrameView
-            android:id="@+id/album_binder_frame"
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/recycler_view_all_images"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:visibility="visible">
+            android:clipToPadding="false"
+            android:paddingBottom="80dp"
+            android:visibility="visible"
+            android:scrollbars="vertical" />
 
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/recycler_view_all_images"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:clipToPadding="false"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
-                android:paddingTop="4dp"
-                android:paddingBottom="80dp"
-                android:visibility="visible"
-                android:scrollbars="vertical" />
-        </com.example.kennys_dokidoki_wallpaper.PixelAlbumBinderFrameView>
-
-        <!-- タグ：暖かいコルクボード＆付箋・判子棚 -->
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/recycler_view_tag_prompts"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:clipToPadding="false"
-            android:padding="10dp"
+            android:padding="8dp"
             android:paddingBottom="80dp"
             android:visibility="gone" />
 
-        <!-- Prompt-Builder：暖かい工房の作業台コンソール -->
+        <!-- Prompt-Builder 画面 (MD3) -->
         <FrameLayout
             android:id="@+id/layout_builder"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/pixel_wood_deep"
             android:clipChildren="false"
             android:clipToPadding="false"
             android:visibility="gone">
@@ -328,14 +279,13 @@
                 android:clipChildren="false"
                 android:clipToPadding="false"
                 app:cardCornerRadius="0dp"
-                app:cardElevation="0dp"
+                app:cardElevation="3dp"
                 app:strokeWidth="0dp"
-                app:cardBackgroundColor="@color/pixel_wood_dark">
+                app:cardBackgroundColor="?attr/colorSurface">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_pixel_wood_bar"
                     android:clipChildren="false"
                     android:clipToPadding="false"
                     android:orientation="vertical">
@@ -348,63 +298,52 @@
                         android:clipToPadding="false"
                         android:orientation="horizontal"
                         android:gravity="center_vertical"
-                        android:paddingStart="14dp"
+                        android:paddingStart="20dp"
                         android:paddingEnd="8dp"
-                        android:paddingTop="8dp"
-                        android:paddingBottom="6dp">
+                        android:paddingTop="12dp"
+                        android:paddingBottom="4dp">
 
                         <com.google.android.material.textview.MaterialTextView
-                            android:id="@+id/tv_builder_title"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="PROMPT BENCH"
-                            android:textSize="14sp"
-                            android:textStyle="bold"
-                            android:textColor="@color/pixel_brass_bright"
+                            android:text="Prompt Builder"
+                            android:textAppearance="?attr/textAppearanceTitleLarge"
+                            android:textColor="?attr/colorOnSurface"
                             tools:ignore="HardcodedText" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btn_switch_columns"
                             style="@style/Widget.Material3.Button.IconButton"
-                            android:layout_width="42dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="2dp"
-                            android:background="@drawable/bg_pixel_wood_chip"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
                             android:contentDescription="列の切り替え"
-                            app:backgroundTint="@null"
                             app:icon="@drawable/ic_md3_grid_view"
-                            app:iconSize="20dp"
-                            app:iconTint="@color/pixel_cream_text"
+                            app:iconSize="24dp"
+                            app:iconTint="?attr/colorOnSurfaceVariant"
                             tools:ignore="HardcodedText" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btn_restore_pip"
                             style="@style/Widget.Material3.Button.IconButton"
-                            android:layout_width="42dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="2dp"
-                            android:background="@drawable/bg_pixel_wood_chip"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
                             android:contentDescription="PiPを再表示"
-                            app:backgroundTint="@null"
                             app:icon="@drawable/ic_md3_restore_pip"
-                            app:iconSize="20dp"
-                            app:iconTint="@color/pixel_brass_bright"
+                            app:iconSize="24dp"
+                            app:iconTint="?attr/colorOnSurfaceVariant"
                             android:visibility="gone"
                             tools:ignore="HardcodedText" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btn_view_generated"
                             style="@style/Widget.Material3.Button.IconButton"
-                            android:layout_width="42dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="6dp"
-                            android:background="@drawable/bg_pixel_wood_chip"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
                             android:contentDescription="閲覧"
-                            app:backgroundTint="@null"
                             app:icon="@drawable/ic_md3_browse_generated"
-                            app:iconSize="20dp"
-                            app:iconTint="@color/pixel_cream_text"
+                            app:iconSize="24dp"
+                            app:iconTint="?attr/colorOnSurfaceVariant"
                             tools:ignore="HardcodedText" />
 
                         <com.example.kennys_dokidoki_wallpaper.GenerationButtonHost
@@ -418,17 +357,12 @@
                                 android:id="@+id/btn_generate_concatenated_top"
                                 style="@style/Widget.Material3.Button.Icon"
                                 android:layout_width="wrap_content"
-                                android:layout_height="42dp"
+                                android:layout_height="wrap_content"
                                 android:layout_gravity="top|start"
                                 android:text="生成"
-                                android:textColor="@color/pixel_cream_text"
-                                android:textSize="13sp"
-                                app:cornerRadius="0dp"
-                                app:backgroundTint="@color/pixel_stamp_crimson"
-                                app:strokeColor="@color/pixel_brass_bright"
-                                app:strokeWidth="2dp"
+                                android:textColor="?attr/colorOnPrimary"
                                 app:icon="@drawable/ic_md3_auto_awesome"
-                                app:iconTint="@color/pixel_brass_bright"
+                                app:iconTint="?attr/colorOnPrimary"
                                 tools:ignore="HardcodedText" />
                         </com.example.kennys_dokidoki_wallpaper.GenerationButtonHost>
                     </LinearLayout>
@@ -439,7 +373,7 @@
                         android:layout_height="wrap_content"
                         android:orientation="horizontal"
                         android:gravity="center_vertical"
-                        android:paddingStart="10dp"
+                        android:paddingStart="16dp"
                         android:paddingEnd="8dp"
                         android:paddingBottom="8dp">
 
@@ -459,71 +393,63 @@
                                     android:id="@+id/btn_setting_resolution"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="34dp"
+                                    android:layout_height="36dp"
                                     android:minWidth="0dp"
-                                    android:paddingStart="10dp"
-                                    android:paddingEnd="10dp"
+                                    android:paddingStart="14dp"
+                                    android:paddingEnd="14dp"
                                     android:text="720 x 1280"
-                                    android:textColor="@color/pixel_cream_text"
-                                    android:textSize="11sp"
-                                    app:backgroundTint="@color/pixel_wood_mid"
-                                    app:cornerRadius="0dp"
-                                    app:strokeColor="@color/pixel_brass_gold"
-                                    app:strokeWidth="2dp"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textSize="12sp"
+                                    app:cornerRadius="18dp"
+                                    app:strokeColor="?attr/colorOutline"
                                     tools:ignore="HardcodedText" />
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btn_setting_steps"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="34dp"
-                                    android:layout_marginStart="5dp"
+                                    android:layout_height="36dp"
+                                    android:layout_marginStart="6dp"
                                     android:minWidth="0dp"
-                                    android:paddingStart="10dp"
-                                    android:paddingEnd="10dp"
+                                    android:paddingStart="14dp"
+                                    android:paddingEnd="14dp"
                                     android:text="Steps: 20"
-                                    android:textColor="@color/pixel_cream_text"
-                                    android:textSize="11sp"
-                                    app:backgroundTint="@color/pixel_wood_mid"
-                                    app:cornerRadius="0dp"
-                                    app:strokeColor="@color/pixel_brass_gold"
-                                    app:strokeWidth="2dp"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textSize="12sp"
+                                    app:cornerRadius="18dp"
+                                    app:strokeColor="?attr/colorOutline"
                                     tools:ignore="HardcodedText" />
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btn_setting_batch"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="34dp"
-                                    android:layout_marginStart="5dp"
+                                    android:layout_height="36dp"
+                                    android:layout_marginStart="6dp"
                                     android:minWidth="0dp"
-                                    android:paddingStart="10dp"
-                                    android:paddingEnd="10dp"
+                                    android:paddingStart="14dp"
+                                    android:paddingEnd="14dp"
                                     android:text="Batch: 1"
-                                    android:textColor="@color/pixel_cream_text"
-                                    android:textSize="11sp"
-                                    app:backgroundTint="@color/pixel_wood_mid"
-                                    app:cornerRadius="0dp"
-                                    app:strokeColor="@color/pixel_brass_gold"
-                                    app:strokeWidth="2dp"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textSize="12sp"
+                                    app:cornerRadius="18dp"
+                                    app:strokeColor="?attr/colorOutline"
                                     tools:ignore="HardcodedText" />
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btn_setting_sampler"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="34dp"
-                                    android:layout_marginStart="5dp"
+                                    android:layout_height="36dp"
+                                    android:layout_marginStart="6dp"
                                     android:minWidth="0dp"
-                                    android:paddingStart="10dp"
-                                    android:paddingEnd="10dp"
+                                    android:paddingStart="14dp"
+                                    android:paddingEnd="14dp"
                                     android:text="Euler a"
-                                    android:textColor="@color/pixel_cream_text"
-                                    android:textSize="11sp"
-                                    app:backgroundTint="@color/pixel_wood_mid"
-                                    app:cornerRadius="0dp"
-                                    app:strokeColor="@color/pixel_brass_gold"
-                                    app:strokeWidth="2dp"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textSize="12sp"
+                                    app:cornerRadius="18dp"
+                                    app:strokeColor="?attr/colorOutline"
                                     tools:ignore="HardcodedText" />
                             </LinearLayout>
                         </HorizontalScrollView>
@@ -531,13 +457,10 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btn_reset_builder"
                             style="@style/Widget.Material3.Button.IconButton"
-                            android:layout_width="36dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="4dp"
-                            android:background="@drawable/bg_pixel_wood_chip"
-                            app:backgroundTint="@null"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
                             app:icon="@drawable/ic_md3_refresh"
-                            app:iconTint="@color/pixel_parchment_soft" />
+                            app:iconTint="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
@@ -559,9 +482,9 @@
                         android:layout_height="wrap_content"
                         android:orientation="horizontal"
                         android:gravity="center_vertical"
-                        android:paddingStart="14dp"
+                        android:paddingStart="20dp"
                         android:paddingEnd="8dp"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="12dp"
                         app:layout_constraintTop_toTopOf="parent"
                         app:layout_constraintStart_toStartOf="parent"
                         app:layout_constraintEnd_toEndOf="parent">
@@ -570,22 +493,19 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="■ ベースモデル"
-                            android:textSize="13sp"
-                            android:textStyle="bold"
-                            android:textColor="@color/pixel_brass_bright" />
+                            android:text="ベースモデル"
+                            android:textAppearance="?attr/textAppearanceLabelLarge"
+                            android:textColor="?attr/colorPrimary" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btn_refresh_models"
                             style="@style/Widget.Material3.Button.IconButton"
-                            android:layout_width="36dp"
-                            android:layout_height="36dp"
-                            android:background="@drawable/bg_pixel_wood_chip"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
                             android:contentDescription="モデル一覧を更新"
-                            app:backgroundTint="@null"
                             app:icon="@drawable/ic_md3_refresh"
-                            app:iconSize="18dp"
-                            app:iconTint="@color/pixel_parchment_soft"
+                            app:iconSize="20dp"
+                            app:iconTint="?attr/colorOnSurfaceVariant"
                             tools:ignore="HardcodedText" />
                     </LinearLayout>
 
@@ -594,19 +514,18 @@
                         android:layout_width="match_parent"
                         android:layout_height="176dp"
                         android:clipToPadding="false"
-                        android:padding="6dp"
+                        android:padding="8dp"
                         app:layout_constraintTop_toBottomOf="@id/ll_models_header" />
 
                     <com.google.android.material.textview.MaterialTextView
                         android:id="@+id/tv_presets_header"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="■ プリセット"
-                        android:textSize="13sp"
-                        android:textStyle="bold"
-                        android:textColor="@color/pixel_brass_bright"
-                        android:paddingStart="14dp"
-                        android:layout_marginTop="10dp"
+                        android:text="プリセット"
+                        android:textAppearance="?attr/textAppearanceLabelLarge"
+                        android:textColor="?attr/colorPrimary"
+                        android:paddingStart="20dp"
+                        android:layout_marginTop="12dp"
                         app:layout_constraintTop_toBottomOf="@id/recycler_view_models"
                         app:layout_constraintStart_toStartOf="parent" />
 
@@ -615,7 +534,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:clipToPadding="false"
-                        android:padding="6dp"
+                        android:padding="8dp"
                         app:layout_constraintTop_toBottomOf="@id/tv_presets_header" />
 
                     <com.google.android.material.button.MaterialButton
@@ -625,9 +544,9 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:text="分類を追加"
-                        android:textColor="@color/pixel_brass_bright"
+                        android:textColor="?attr/colorPrimary"
                         app:icon="@drawable/ic_md3_add"
-                        app:iconTint="@color/pixel_brass_bright"
+                        app:iconTint="?attr/colorPrimary"
                         app:layout_constraintTop_toBottomOf="@id/recycler_view_presets"
                         app:layout_constraintStart_toStartOf="parent"
                         tools:ignore="HardcodedText" />
@@ -636,12 +555,11 @@
                         android:id="@+id/tv_cards_header"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="■ プロンプトカード"
-                        android:textSize="13sp"
-                        android:textStyle="bold"
-                        android:textColor="@color/pixel_brass_bright"
-                        android:paddingStart="14dp"
-                        android:layout_marginTop="10dp"
+                        android:text="プロンプトカード"
+                        android:textAppearance="?attr/textAppearanceLabelLarge"
+                        android:textColor="?attr/colorPrimary"
+                        android:paddingStart="20dp"
+                        android:layout_marginTop="12dp"
                         app:layout_constraintTop_toBottomOf="@id/btn_add_preset_inline"
                         app:layout_constraintStart_toStartOf="parent" />
 
@@ -650,7 +568,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:clipToPadding="false"
-                        android:padding="6dp"
+                        android:padding="8dp"
                         android:paddingBottom="100dp"
                         app:layout_constraintTop_toBottomOf="@id/tv_cards_header" />
 
@@ -661,9 +579,9 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:text="新しいカテゴリーを追加"
-                        android:textColor="@color/pixel_brass_bright"
+                        android:textColor="?attr/colorPrimary"
                         app:icon="@drawable/ic_md3_add"
-                        app:iconTint="@color/pixel_brass_bright"
+                        app:iconTint="?attr/colorPrimary"
                         app:layout_constraintTop_toBottomOf="@id/recycler_view_prompt_cards"
                         app:layout_constraintStart_toStartOf="parent"
                         tools:ignore="HardcodedText" />
@@ -671,13 +589,12 @@
             </androidx.core.widget.NestedScrollView>
             </LinearLayout>
 
-            <!-- 作業台下部の引き出し式カードトレイ -->
             <com.example.kennys_dokidoki_wallpaper.CollapsibleCardStrip
                 android:id="@+id/layout_selected_strip"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom"
-                android:background="@drawable/bg_pixel_wood_bar"
+                android:background="@android:color/transparent"
                 android:clipChildren="false"
                 android:clipToPadding="false">
 
@@ -698,10 +615,10 @@
                             android:layout_gravity="center">
 
                             <View
-                                android:layout_width="44dp"
-                                android:layout_height="6dp"
+                                android:layout_width="40dp"
+                                android:layout_height="5dp"
                                 android:layout_gravity="center"
-                                android:background="@drawable/bg_pixel_brass_badge" />
+                                android:background="@drawable/bg_grabber" />
                         </FrameLayout>
 
                         <LinearLayout
@@ -710,7 +627,8 @@
                             android:layout_height="wrap_content"
                             android:layout_gravity="center_vertical|end"
                             android:layout_marginEnd="6dp"
-                            android:background="@drawable/bg_pixel_wood_chip"
+                            android:background="@drawable/bg_md3_surface"
+                            android:elevation="6dp"
                             android:gravity="center"
                             android:orientation="horizontal"
                             android:paddingStart="2dp"
@@ -719,23 +637,23 @@
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btn_undo"
                                 style="@style/Widget.Material3.Button.IconButton"
-                                android:layout_width="38dp"
-                                android:layout_height="38dp"
+                                android:layout_width="40dp"
+                                android:layout_height="40dp"
                                 android:contentDescription="元に戻す"
                                 app:icon="@drawable/ic_md3_undo"
-                                app:iconSize="20dp"
-                                app:iconTint="@color/pixel_cream_text"
+                                app:iconSize="22dp"
+                                app:iconTint="?attr/colorOnSurface"
                                 tools:ignore="HardcodedText" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btn_redo"
                                 style="@style/Widget.Material3.Button.IconButton"
-                                android:layout_width="38dp"
-                                android:layout_height="38dp"
+                                android:layout_width="40dp"
+                                android:layout_height="40dp"
                                 android:contentDescription="やり直し"
                                 app:icon="@drawable/ic_md3_redo"
-                                app:iconSize="20dp"
-                                app:iconTint="@color/pixel_cream_text"
+                                app:iconSize="22dp"
+                                app:iconTint="?attr/colorOnSurface"
                                 tools:ignore="HardcodedText" />
                         </LinearLayout>
                     </FrameLayout>
@@ -744,8 +662,6 @@
                         android:id="@+id/recycler_selected_cards"
                         android:layout_width="match_parent"
                         android:layout_height="140dp"
-                        android:paddingStart="6dp"
-                        android:paddingEnd="6dp"
                         android:clipToPadding="false"
                         android:overScrollMode="never"
                         android:scrollbars="horizontal" />
@@ -763,52 +679,44 @@
             tools:ignore="HardcodedText" />
     </FrameLayout>
 
-    <!-- ピクセル朱印スタンプ風「＋」ボタン -->
     <com.google.android.material.floatingactionbutton.FloatingActionButton
         android:id="@+id/fab_add_album"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="14dp"
+        android:layout_marginBottom="16dp"
         android:contentDescription="@string/add_album"
-        app:shapeAppearanceOverlay="@style/ShapeAppearance.Material3.Corner.None"
-        app:layout_constraintBottom_toTopOf="@id/pixel_desk_nav_dock"
+        app:layout_constraintBottom_toTopOf="@id/bottom_nav_visual"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:srcCompat="@android:drawable/ic_input_add"
-        app:backgroundTint="@color/pixel_stamp_crimson"
-        app:tint="@color/pixel_brass_bright" />
+        android:backgroundTint="#FA2D48"
+        app:tint="#FFFFFF" />
 
     <com.google.android.material.floatingactionbutton.FloatingActionButton
         android:id="@+id/fab_add_prompt_category"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="14dp"
+        android:layout_marginBottom="16dp"
         android:visibility="gone"
-        app:shapeAppearanceOverlay="@style/ShapeAppearance.Material3.Corner.None"
-        app:layout_constraintBottom_toTopOf="@id/pixel_desk_nav_dock"
+        app:layout_constraintBottom_toTopOf="@id/bottom_nav_visual"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:srcCompat="@android:drawable/ic_input_add"
-        app:backgroundTint="@color/pixel_stamp_crimson"
-        app:tint="@color/pixel_brass_bright"
+        android:backgroundTint="#FA2D48"
+        app:tint="#FFFFFF"
         android:contentDescription="Civitaiからモデルを取り込む"
         tools:ignore="HardcodedText" />
 
-    <!-- 木製ピクセル・デスク引き出しナビゲーションドック -->
-    <com.example.kennys_dokidoki_wallpaper.PixelDeskNavDockView
-        android:id="@+id/pixel_desk_nav_dock"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent" />
-
-    <!-- 既存参照互換用の非表示 BottomNavigationView -->
     <com.google.android.material.bottomnavigation.BottomNavigationView
         android:id="@+id/bottom_nav_visual"
         android:layout_width="0dp"
-        android:layout_height="0dp"
+        android:layout_height="wrap_content"
+        android:background="@color/music_bottom_bar_bg"
         android:visibility="gone"
+        app:itemActiveIndicatorStyle="@null"
+        app:itemIconTint="@color/music_bottom_nav_tint"
+        app:itemTextColor="@color/music_bottom_nav_tint"
+        app:labelVisibilityMode="labeled"
         app:menu="@menu/menu_visual_bottom_nav"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
