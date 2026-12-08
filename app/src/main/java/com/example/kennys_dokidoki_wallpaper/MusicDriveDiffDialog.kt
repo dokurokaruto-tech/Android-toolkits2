@@ -252,9 +252,31 @@ internal object MusicDriveDiffDialog {
             gravity = Gravity.CENTER
             setLineSpacing(4f * dp, 1f)
         }
+        val btnRetry = TextView(context).apply {
+            text = "再試行"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+            gravity = Gravity.CENTER
+            minHeight = (48 * dp).toInt()
+            minWidth = (148 * dp).toInt()
+            visibility = View.GONE
+            setPadding((24 * dp).toInt(), (12 * dp).toInt(), (24 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 24f * dp
+                setColor(accent)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (18 * dp).toInt()
+            }
+        }
         emptyBox.addView(emptyIconCircle)
         emptyBox.addView(tvEmptyTitle)
         emptyBox.addView(tvEmptyDesc)
+        emptyBox.addView(btnRetry)
         centerBox.addView(emptyBox)
 
         val gridLm = GridLayoutManager(context, currentLayout.spanCount)
@@ -449,11 +471,15 @@ internal object MusicDriveDiffDialog {
             btnRescan.isEnabled = true
 
             if (!scan.errorMessage.isNullOrBlank()) {
+                audioItems = emptyList()
+                rows = mutableListOf()
+                adapter.submit(rows)
                 statsRow.visibility = View.GONE
                 presetScroll.visibility = View.GONE
                 recycler.visibility = View.GONE
                 bottomDock.visibility = View.GONE
                 emptyBox.visibility = View.VISIBLE
+                btnRetry.visibility = View.VISIBLE
                 emptyIconCircle.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(0x22FF453A)
@@ -462,7 +488,7 @@ internal object MusicDriveDiffDialog {
                 ivEmptyIcon.setColorFilter(COLOR_DANGER)
                 tvEmptyTitle.text = "同期チェックに失敗しました"
                 tvEmptyDesc.text = scan.errorMessage
-                tvSubtitle.text = "設定やネットワーク接続を確認してください"
+                tvSubtitle.text = "通信状態や Google Drive 認証を確認して再試行してください"
                 return
             }
 
@@ -482,6 +508,7 @@ internal object MusicDriveDiffDialog {
                 recycler.visibility = View.GONE
                 bottomDock.visibility = View.GONE
                 emptyBox.visibility = View.VISIBLE
+                btnRetry.visibility = View.GONE
                 emptyIconCircle.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(0x2230D158)
@@ -495,6 +522,7 @@ internal object MusicDriveDiffDialog {
             }
 
             emptyBox.visibility = View.GONE
+            btnRetry.visibility = View.GONE
             statsRow.removeAllViews()
             if (tagDiff != null && tagDiff.hasChanges) {
                 statsRow.addView(makeStatChip("タグ / Favorite", accent))
@@ -596,6 +624,7 @@ internal object MusicDriveDiffDialog {
         }
 
         btnRescan.setOnClickListener { runFullScan() }
+        btnRetry.setOnClickListener { runFullScan() }
 
         btnExecute.setOnClickListener {
             val queued = MusicDriveDiffSync.queuedKeys()

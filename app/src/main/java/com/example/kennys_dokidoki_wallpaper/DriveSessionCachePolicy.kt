@@ -24,6 +24,9 @@ internal enum class SessionCacheState {
 internal object DriveSessionCachePolicy {
 
     const val PROACTIVE_REFRESH_MARGIN_MS = 10 * 60 * 1000L
+    const val HARD_EXPIRY_MARGIN_MS = 5 * 60 * 1000L
+    const val REAUTH_REQUIRED_MESSAGE =
+        "Google Drive の再認証が必要です。同期設定（GAS URL・トークン）を確認して再試行してください。"
 
     private const val KEY_FINGERPRINT = "fingerprint"
     private const val KEY_ACCESS_TOKEN = "accessToken"
@@ -56,7 +59,7 @@ internal object DriveSessionCachePolicy {
             return SessionCacheState.EXPIRED
         }
         val remainingMs = stored.session.expiresAtMs - nowMs
-        if (remainingMs <= 0L) {
+        if (remainingMs <= HARD_EXPIRY_MARGIN_MS) {
             return SessionCacheState.EXPIRED
         }
         if (remainingMs <= PROACTIVE_REFRESH_MARGIN_MS) {
@@ -81,7 +84,10 @@ internal object DriveSessionCachePolicy {
         val lower = errorMessage.lowercase()
         return lower.contains("http 401") ||
             lower.contains("invalid_token") ||
-            lower.contains("unauthorized")
+            lower.contains("unauthorized") ||
+            lower.contains("invalid credentials") ||
+            lower.contains("unauthenticated") ||
+            lower.contains("token expired")
     }
 
     fun serialize(stored: StoredSession): String {

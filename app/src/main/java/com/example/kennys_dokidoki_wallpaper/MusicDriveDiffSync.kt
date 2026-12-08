@@ -180,6 +180,7 @@ internal object MusicDriveDiffSync {
     private const val PROGRESS_STEP = 25
     private const val INCREMENTAL_COMMIT_BATCH = 10
     private const val TIMESTAMP_TOLERANCE_MS = 2_000L
+    private const val SUSPICIOUS_EMPTY_LOCAL_THRESHOLD = 10
     private val INVALID_FILENAME_CHARS = Regex("""[\\/:*?"<>|]""")
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -573,6 +574,65 @@ internal object MusicDriveDiffSync {
         }
     }
 
+    internal fun formatDriveErrorMessage(exc: Throwable): String {
+        val msg = exc.message.orEmpty()
+        val lower = msg.lowercase(Locale.ROOT)
+        return when {
+            msg.contains("再認証が必要") || DriveSessionCachePolicy.isAuthError(msg) ->
+                DriveSessionCachePolicy.REAUTH_REQUIRED_MESSAGE
+            exc is java.net.UnknownHostException ||
+                exc is java.net.ConnectException ||
+                lower.contains("unable to resolve host") ||
+                lower.contains("failed to connect") ||
+                lower.contains("network is unreachable") ->
+                "ネットワークに接続できません（Google Drive へ接続できませんでした）。通信状態を確認して再試行してください。"
+            exc is java.net.SocketTimeoutException || lower.contains("timeout") ->
+                "Google Drive への接続がタイムアウトしました。時間をおいて再試行してください。"
+            else ->
+                "Google Drive の一覧取得に失敗しました: ${msg.ifBlank { exc.javaClass.simpleName }}"
+        }
+    }
+
+    internal fun checkSuspiciousEmptyRemote(
+        localTracks: List<MusicTrack>,
+        remoteCount: Int
+    ): String? {
+        if (remoteCount > 0) {
+            return null
+        }
+        val hasSyncedTrack = localTracks.any { !it.driveFileId.isNullOrBlank() }
+        if (localTracks.size >= SUSPICIOUS_EMPTY_LOCAL_THRESHOLD && hasSyncedTrack) {
+            return "Google Drive 側の楽曲が0件として取得されました（端末には同期済み曲を含む ${localTracks.size} 曲が存在します）。誤アップロード防止のため同期を中断しました。フォルダ設定や通信状態を確認して再試行してください。"
+        }
+        return null
+    }
+
+    internal suspend fun fetchRemoteFolderMetas(
+        context: Context,
+        gasUrl: String,
+        gasToken: String,
+        folderIds: Collection<String>,
+        sessionExecutor: suspend (suspend (DriveDirectSession) -> Pair<Map<String, DriveFileMeta>, String>) -> Pair<Map<String, DriveFileMeta>, String> = { block ->
+            DriveSessionCache.withValidSession(context.applicationContext, gasUrl, gasToken, block)
+        },
+        folderLister: suspend (String, String) -> List<DriveFileMeta> = { accessToken, folderId ->
+            GoogleDriveClient.listFolderFileMetaDirect(accessToken, folderId)
+        }
+    ): Result<Pair<Map<String, DriveFileMeta>, String>> {
+        return runCatching {
+            sessionExecutor { session ->
+                val remoteById = HashMap<String, DriveFileMeta>()
+                for (fid in folderIds) {
+                    val files = folderLister(session.accessToken, fid)
+                    for (f in files) {
+                        remoteById[f.id] = f
+                    }
+                }
+                remoteById to session.accessToken
+            }
+        }
+    }
+
     suspend fun scanDiffs(
         context: Context,
         onProgress: (String) -> Unit
@@ -593,29 +653,27 @@ internal object MusicDriveDiffSync {
         if (DriveSessionCache.peekValid(app, gasUrl, gasToken) == null) {
             onProgress("Google Drive 認証中...")
         }
-        var accessToken = runCatching {
-            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
-        }.getOrElse { exc ->
-            return@withContext DiffScanResult(
-                checkedTrackCount = 0,
-                candidates = emptyList(),
-                errorMessage = "Drive 認証に失敗しました: ${exc.message}"
-            )
-        }
 
         // 統合ルートフォルダ (My digital record) が設定済みなら配下の LunarTune music data をキャッシュ優先で解決
         val configuredRoot = DriveRootResolver.getRootFolder(app)
         var resolvedMusicFolderId: String? = null
         if (configuredRoot != null) {
-            val layout = try {
-                DriveRootResolver.resolveLayoutCached(app, accessToken, configuredRoot.first, configuredRoot.second)
-            } catch (exc: IOException) {
-                if (!DriveSessionCachePolicy.isAuthError(exc.message)) {
-                    throw exc
+            val layoutResult = runCatching {
+                DriveSessionCache.withValidSession(app, gasUrl, gasToken) { session ->
+                    DriveRootResolver.resolveLayoutCached(
+                        app,
+                        session.accessToken,
+                        configuredRoot.first,
+                        configuredRoot.second
+                    )
                 }
-                DriveSessionCache.invalidate(app)
-                accessToken = DriveSessionCache.acquire(app, gasUrl, gasToken, SessionFetchMode.FORCE_REFRESH).accessToken
-                DriveRootResolver.resolveLayoutCached(app, accessToken, configuredRoot.first, configuredRoot.second)
+            }
+            val layout = layoutResult.getOrElse { exc ->
+                return@withContext DiffScanResult(
+                    checkedTrackCount = 0,
+                    candidates = emptyList(),
+                    errorMessage = formatDriveErrorMessage(exc)
+                )
             }
             resolvedMusicFolderId = layout.musicFolderId
         }
@@ -640,30 +698,27 @@ internal object MusicDriveDiffSync {
         val primaryFolderId = snapshot.driveFolders.firstOrNull()?.folderId ?: folderIds.first()
 
         onProgress("Drive フォルダのチェックサム一覧を取得中...")
-        val remoteById = HashMap<String, DriveFileMeta>()
-        var authRetried = false
-        for (fid in folderIds) {
-            val files = try {
-                GoogleDriveClient.listFolderFileMetaDirect(accessToken, fid)
-            } catch (exc: IOException) {
-                if (!authRetried && DriveSessionCachePolicy.isAuthError(exc.message)) {
-                    authRetried = true
-                    DriveSessionCache.invalidate(app)
-                    accessToken = runCatching {
-                        DriveSessionCache.acquire(app, gasUrl, gasToken, SessionFetchMode.FORCE_REFRESH).accessToken
-                    }.getOrDefault(accessToken)
-                    runCatching {
-                        GoogleDriveClient.listFolderFileMetaDirect(accessToken, fid)
-                    }.getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
-            } catch (_: Exception) {
-                emptyList()
-            }
-            for (f in files) {
-                remoteById[f.id] = f
-            }
+        val fetchResult = fetchRemoteFolderMetas(
+            context = app,
+            gasUrl = gasUrl,
+            gasToken = gasToken,
+            folderIds = folderIds
+        )
+        val (remoteById, accessToken) = fetchResult.getOrElse { exc ->
+            return@withContext DiffScanResult(
+                checkedTrackCount = 0,
+                candidates = emptyList(),
+                errorMessage = formatDriveErrorMessage(exc)
+            )
+        }
+
+        val emptyGuardError = checkSuspiciousEmptyRemote(localTracks, remoteById.size)
+        if (emptyGuardError != null) {
+            return@withContext DiffScanResult(
+                checkedTrackCount = 0,
+                candidates = emptyList(),
+                errorMessage = emptyGuardError
+            )
         }
 
         MusicFileHashCache.ensureLoaded(app)
@@ -1076,10 +1131,6 @@ internal object MusicDriveDiffSync {
         if (gasUrl.isBlank() || gasToken.isBlank()) {
             return@withContext null
         }
-        val accessToken = runCatching {
-            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
-        }.getOrNull() ?: return@withContext null
-
         val stageDir = stageDir(app).apply { mkdirs() }
         val track = candidate.track
         val remote = candidate.remoteMeta
@@ -1089,7 +1140,9 @@ internal object MusicDriveDiffSync {
         val stagedThumb = File(stageDir, "${track.id}_thumb.jpg")
 
         val downloaded = runCatching {
-            GoogleDriveClient.downloadFileDirect(accessToken, remote.id, stagedAudio)
+            DriveSessionCache.withValidSession(app, gasUrl, gasToken) { session ->
+                GoogleDriveClient.downloadFileDirect(session.accessToken, remote.id, stagedAudio)
+            }
             stagedAudio.isFile && stagedAudio.length() > 0L
         }.getOrDefault(false)
         if (!downloaded) {

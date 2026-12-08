@@ -34,6 +34,11 @@ internal object DriveSessionCache {
     @Volatile
     private var cachedEntry: DriveSessionCachePolicy.StoredSession? = null
 
+    @Volatile
+    internal var sessionFetcher: suspend (String, String) -> DriveDirectSession = { url, tok ->
+        GoogleDriveClient.requestDirectUploadSession(url, tok)
+    }
+
     /** 通信せずに有効なキャッシュ済みセッションを即座に返す（期限切れなら null） */
     fun peekValid(
         context: Context,
@@ -80,13 +85,13 @@ internal object DriveSessionCache {
                 return@withLock lockedEntry.session
             }
 
-            val fresh = GoogleDriveClient.requestDirectUploadSession(webAppUrl, token)
+            val fresh = sessionFetcher(webAppUrl, token)
             saveEntry(app, DriveSessionCachePolicy.StoredSession(fp, fresh))
             fresh
         }
     }
 
-    /** キャッシュ済みセッションで処理を実行し、HTTP 401 時だけ1回再認証してリトライする */
+    /** キャッシュ済みセッションで処理を実行し、HTTP 401 時だけキャッシュ破棄→再取得→1回リトライする */
     suspend fun <T> withValidSession(
         context: Context,
         webAppUrl: String,
@@ -101,8 +106,23 @@ internal object DriveSessionCache {
                 throw exc
             }
             invalidate(context)
-            val refreshed = acquire(context, webAppUrl, token, SessionFetchMode.FORCE_REFRESH)
-            block(refreshed)
+            val refreshed = try {
+                acquire(context, webAppUrl, token, SessionFetchMode.FORCE_REFRESH)
+            } catch (refreshExc: IOException) {
+                if (DriveSessionCachePolicy.isAuthError(refreshExc.message)) {
+                    throw IOException(DriveSessionCachePolicy.REAUTH_REQUIRED_MESSAGE, refreshExc)
+                }
+                throw refreshExc
+            }
+            try {
+                block(refreshed)
+            } catch (retryExc: IOException) {
+                if (DriveSessionCachePolicy.isAuthError(retryExc.message)) {
+                    invalidate(context)
+                    throw IOException(DriveSessionCachePolicy.REAUTH_REQUIRED_MESSAGE, retryExc)
+                }
+                throw retryExc
+            }
         }
     }
 

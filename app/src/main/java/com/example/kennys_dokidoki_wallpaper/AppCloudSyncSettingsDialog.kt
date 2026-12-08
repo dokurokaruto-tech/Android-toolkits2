@@ -18,11 +18,13 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * アプリ全体（音楽・イラスト・タグ・AIチャット・日記・設定）の Google Drive ルートフォルダ
@@ -272,6 +274,80 @@ internal object AppCloudSyncSettingsDialog {
         storageCard.addView(tvStorageSummary)
         storageCard.addView(btnStorage)
         content.addView(storageCard)
+
+        // セクション5: メンテナンス
+        content.addView(sectionTitle(context, dp, "メンテナンス"))
+        val maintCard = createCard(context, dp)
+        val tvMaintSummary = TextView(context).apply {
+            text = "旧バージョンで .ogg ファイル内に書き込まれた無音時間タグ（LUNARTUNE_INTRO_SKIP_MS）のみを削除します。アプリ内（JSON）の無音時間設定は維持されます。"
+            textSize = 12.5f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setLineSpacing(3f * dp, 1f)
+            setPadding(0, 0, 0, (10 * dp).toInt())
+        }
+        val btnCleanOggTags = TextView(context).apply {
+            text = ".ogg ファイル内の無音時間タグを削除"
+            textSize = 14f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            gravity = Gravity.CENTER
+            minHeight = (48 * dp).toInt()
+            setPadding((14 * dp).toInt(), (11 * dp).toInt(), (14 * dp).toInt(), (11 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 11f * dp
+                setColor(COLOR_FIELD)
+                setStroke((1 * dp).toInt().coerceAtLeast(1), COLOR_BORDER)
+            }
+        }
+        var cleanupRunning = false
+        btnCleanOggTags.setOnClickListener {
+            if (cleanupRunning) {
+                return@setOnClickListener
+            }
+            MaterialAlertDialogBuilder(context)
+                .setTitle(".ogg 内の無音時間タグを削除")
+                .setMessage(
+                    "端末内の .ogg ファイルから LUNARTUNE_INTRO_SKIP_MS タグのみを削除します。\n\n" +
+                        "・曲名 / アーティスト / ジャケット / 音声データは保持されます\n" +
+                        "・アプリ内（JSON）の冒頭無音スキップ設定は消えません"
+                )
+                .setNegativeButton("キャンセル", null)
+                .setPositiveButton("削除を実行") { _, _ ->
+                    cleanupRunning = true
+                    btnCleanOggTags.isEnabled = false
+                    btnCleanOggTags.alpha = 0.6f
+                    btnCleanOggTags.text = "タグを確認中..."
+                    scope.launch {
+                        val res = MusicOggTagCleaner.removeIntroSkipTagsFromLibrary(context) { done, total ->
+                            scope.launch(Dispatchers.Main) {
+                                btnCleanOggTags.text = "処理中 ($done / $total)..."
+                            }
+                        }
+                        cleanupRunning = false
+                        btnCleanOggTags.isEnabled = true
+                        btnCleanOggTags.alpha = 1f
+                        btnCleanOggTags.text = ".ogg ファイル内の無音時間タグを削除"
+                        val msg = buildString {
+                            append("対象スキャン: ${res.scannedCount} 曲\n")
+                            append("タグ削除完了: ${res.cleanedCount} 曲\n")
+                            append("タグなし（変更なし）: ${res.skippedCount} 曲")
+                            if (res.failedCount > 0) {
+                                append("\n失敗: ${res.failedCount} 曲")
+                            }
+                            append("\n\nアプリ内の冒頭無音スキップ設定は維持されています。")
+                        }
+                        MaterialAlertDialogBuilder(context)
+                            .setTitle("無音時間タグの削除が完了しました")
+                            .setMessage(msg)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                }
+                .show()
+        }
+        maintCard.addView(tvMaintSummary)
+        maintCard.addView(btnCleanOggTags)
+        content.addView(maintCard)
 
         btnSave.setOnClickListener {
             val url = etUrl.text?.toString().orEmpty().trim()

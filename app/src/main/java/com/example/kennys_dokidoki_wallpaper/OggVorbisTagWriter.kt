@@ -174,6 +174,59 @@ object OggVorbisTagWriter {
         writeRebuiltOgg(oggFile, idPage, rebuiltHeaders, pages, audioPageStartIndex)
     }
 
+    /**
+     * .ogg ファイルからアプリ独自の無音時間タグ（LUNARTUNE_INTRO_SKIP_MS）のみを削除する。
+     * 他の全タグ（TITLE / ARTIST / ALBUM / ジャケット等）と音声ページは一切変更せず保持する。
+     * 対象タグが存在しない場合はファイルへ一切書き込まず false を返す。
+     */
+    fun removeIntroSkipTag(oggFile: File): Boolean {
+        if (!oggFile.isFile || !oggFile.name.endsWith(".ogg", ignoreCase = true)) {
+            return false
+        }
+        val headerPages = readHeaderPages(oggFile)
+        if (headerPages.size < 2) {
+            return false
+        }
+        val isOpusHeader = isOpusHeadPage(headerPages[0])
+        val expectedHeaderCount = if (isOpusHeader) 1 else 2
+        val (quickPackets, _) = extractHeaderPackets(headerPages, expectedHeaderCount)
+        if (quickPackets.isEmpty()) {
+            return false
+        }
+        val (_, quickComments) = parseCommentPacket(quickPackets[0], isOpusHeader)
+        val hasTarget = quickComments.any { it.first.equals(KEY_INTRO_SKIP_MS, ignoreCase = true) }
+        if (!hasTarget) {
+            return false
+        }
+
+        val pages = parsePages(oggFile.readBytes())
+        if (pages.size < 2) {
+            throw IOException("OGG ファイル構造が不正です。")
+        }
+        val idPage = pages[0]
+        val isOpus = isOpusHeadPage(idPage)
+        val fullExpected = if (isOpus) 1 else 2
+        val (headerPackets, audioPageStartIndex) = extractHeaderPackets(pages, fullExpected)
+        if (headerPackets.size < fullExpected) {
+            throw IOException(if (isOpus) "OpusTags ヘッダーが見つかりません。" else "Vorbis ヘッダーが見つかりません。")
+        }
+
+        val (vendor, comments) = parseCommentPacket(headerPackets[0], isOpus)
+        val kept = comments.filterNot { it.first.equals(KEY_INTRO_SKIP_MS, ignoreCase = true) }
+        if (kept.size == comments.size) {
+            return false
+        }
+
+        val newCommentPacket = serializeCommentPacket(vendor, kept, isOpus)
+        val rebuiltHeaders = if (isOpus) {
+            listOf(newCommentPacket)
+        } else {
+            listOf(newCommentPacket, headerPackets[1])
+        }
+        writeRebuiltOgg(oggFile, idPage, rebuiltHeaders, pages, audioPageStartIndex)
+        return true
+    }
+
     private fun writeRebuiltOgg(
         oggFile: File,
         idPage: OggPage,
