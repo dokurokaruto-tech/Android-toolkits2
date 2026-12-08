@@ -642,13 +642,7 @@ class AlbumDetailActivity : AppCompatActivity(), SharedPreferences.OnSharedPrefe
                 apply()
             }
             
-            val intent = Intent(android.app.WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
-                putExtra(
-                    android.app.WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                    android.content.ComponentName(this@AlbumDetailActivity, MyWallpaperService::class.java)
-                )
-            }
-            startActivity(intent)
+            WallpaperSetupCoordinator.openSystemPicker(this@AlbumDetailActivity)
         }
     }
 

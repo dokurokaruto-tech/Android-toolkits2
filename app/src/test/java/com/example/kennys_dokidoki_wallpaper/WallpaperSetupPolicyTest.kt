@@ -48,4 +48,68 @@ class WallpaperSetupPolicyTest {
             )
         )
     }
+
+    @Test
+    fun skipsSetupPromptWhenSystemPickerUnavailable() {
+        assertTrue(
+            WallpaperSetupPolicy.shouldOfferSetup(
+                WallpaperActiveState.INACTIVE,
+                PromptStatus.PENDING,
+                PickerSupport.AVAILABLE
+            )
+        )
+        assertFalse(
+            WallpaperSetupPolicy.shouldOfferSetup(
+                WallpaperActiveState.INACTIVE,
+                PromptStatus.PENDING,
+                PickerSupport.UNAVAILABLE
+            )
+        )
+        assertFalse(
+            WallpaperSetupPolicy.shouldOfferSetup(
+                WallpaperActiveState.ACTIVE,
+                PromptStatus.PENDING,
+                PickerSupport.AVAILABLE
+            )
+        )
+        assertFalse(
+            WallpaperSetupPolicy.shouldOfferSetup(
+                WallpaperActiveState.INACTIVE,
+                PromptStatus.SHOWN,
+                PickerSupport.AVAILABLE
+            )
+        )
+    }
+
+    @Test
+    fun skipsLockHelpWhenUnsupportedOrAlreadyShown() {
+        assertTrue(
+            WallpaperSetupPolicy.shouldOfferLockHelp(
+                ServiceState.DISABLED,
+                PromptStatus.PENDING,
+                PickerSupport.AVAILABLE
+            )
+        )
+        assertFalse(
+            WallpaperSetupPolicy.shouldOfferLockHelp(
+                ServiceState.DISABLED,
+                PromptStatus.PENDING,
+                PickerSupport.UNAVAILABLE
+            )
+        )
+        assertFalse(
+            WallpaperSetupPolicy.shouldOfferLockHelp(
+                ServiceState.ENABLED,
+                PromptStatus.PENDING,
+                PickerSupport.AVAILABLE
+            )
+        )
+        assertFalse(
+            WallpaperSetupPolicy.shouldOfferLockHelp(
+                ServiceState.DISABLED,
+                PromptStatus.SHOWN,
+                PickerSupport.AVAILABLE
+            )
+        )
+    }
 }

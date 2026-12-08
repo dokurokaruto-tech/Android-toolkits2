@@ -250,13 +250,7 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
             notifyDataSetChanged()
 
             // どのusageTypeであっても、真ん中の再生ボタンを押したら絶対に『set wallpaper』の画面が出るようにする
-            val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
-                putExtra(
-                    WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                    ComponentName(it.context, MyWallpaperService::class.java)
-                )
-            }
-            it.context.startActivity(intent)
+            WallpaperSetupCoordinator.openSystemPicker(it.context)
         }
 
         holder.btnMore.setOnClickListener { view ->

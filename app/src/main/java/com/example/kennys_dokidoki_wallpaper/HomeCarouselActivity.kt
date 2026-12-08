@@ -56,9 +56,10 @@ class HomeCarouselActivity : AppCompatActivity() {
         setupCarousel()
         applyOrder(HomeSectionOrder.load(this))
         window.decorView.post {
-            WallpaperSetupCoordinator.offerIfNeeded(this)
-            promptLockAccessibilityIfNeeded()
-            DriveVaultDialog.showStartupPromptIfNeeded(this)
+            WallpaperSetupCoordinator.offerIfNeeded(this) {
+                promptLockAccessibilityIfNeeded()
+                DriveVaultDialog.showStartupPromptIfNeeded(this)
+            }
             lifecycleScope.launch {
                 val pulled = DriveBackupSync.pullNewerDiaryIfNeeded(this@HomeCarouselActivity)
                 if (pulled.status == DiaryPullStatus.UPDATED) {
@@ -73,9 +74,17 @@ class HomeCarouselActivity : AppCompatActivity() {
     }
 
     private fun promptLockAccessibilityIfNeeded() {
-        if (MusicLockOverlayService.isEnabled(this)) {
+        val serviceState = if (MusicLockOverlayService.isEnabled(this)) {
+            ServiceState.ENABLED
+        } else {
+            ServiceState.DISABLED
+        }
+        val promptStatus = if (lockHelpAskedThisSession) PromptStatus.SHOWN else PromptStatus.PENDING
+        val pickerSupport = WallpaperSetupCoordinator.pickerSupport(this)
+        if (!WallpaperSetupPolicy.shouldOfferLockHelp(serviceState, promptStatus, pickerSupport)) {
             return
         }
+        lockHelpAskedThisSession = true
         MaterialAlertDialogBuilder(this)
             .setTitle("ロック画面の音楽操作がオフです")
             .setMessage(
@@ -277,5 +286,8 @@ class HomeCarouselActivity : AppCompatActivity() {
         const val PRESS_SCALE = 0.92f
         const val PRESS_ANIM_MS = 90L
         const val DOT_ANIM_MS = 160L
+
+        @Volatile
+        var lockHelpAskedThisSession = false
     }
 }

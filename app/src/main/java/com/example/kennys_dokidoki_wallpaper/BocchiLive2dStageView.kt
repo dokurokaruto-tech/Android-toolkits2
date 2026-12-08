@@ -75,6 +75,11 @@ class BocchiLive2dStageView @JvmOverloads constructor(
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val nebulaPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var pinkNebulaShader: RadialGradient? = null
+    private var cyanNebulaShader: RadialGradient? = null
+    private var cachedNebulaWidth = 0f
+    private var cachedNebulaHeight = 0f
+    private var cachedPinkAccent = 0
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
@@ -275,20 +280,31 @@ class BocchiLive2dStageView @JvmOverloads constructor(
     private fun drawBackdrop(canvas: Canvas, w: Float, h: Float) {
         canvas.drawRect(0f, 0f, w, h, bgPaint)
 
-        // 左上：ぼっちピンク×選択中セクション色のネビュラ発光
+        val sizeChanged = w != cachedNebulaWidth || h != cachedNebulaHeight
         val pinkRadius = max(w, h) * 0.48f
-        nebulaPaint.shader = RadialGradient(
-            w * 0.26f, h * 0.30f, pinkRadius,
-            withAlpha(accentColor, 95), Color.TRANSPARENT, Shader.TileMode.CLAMP
-        )
+        val cyanRadius = max(w, h) * 0.46f
+
+        // サイズかセクション色が変わった時だけグラデーションを作り直し、毎フレームの確保を避ける
+        if (sizeChanged || pinkNebulaShader == null || accentColor != cachedPinkAccent) {
+            pinkNebulaShader = RadialGradient(
+                w * 0.26f, h * 0.30f, pinkRadius,
+                withAlpha(accentColor, 95), Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+            cachedPinkAccent = accentColor
+        }
+        if (sizeChanged || cyanNebulaShader == null) {
+            cyanNebulaShader = RadialGradient(
+                w * 0.76f, h * 0.28f, cyanRadius,
+                withAlpha(COLOR_NEON_CYAN, 85), Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+            cachedNebulaWidth = w
+            cachedNebulaHeight = h
+        }
+
+        nebulaPaint.shader = pinkNebulaShader
         canvas.drawCircle(w * 0.26f, h * 0.30f, pinkRadius, nebulaPaint)
 
-        // 右上：シアンキューブ色のネビュラ発光
-        val cyanRadius = max(w, h) * 0.46f
-        nebulaPaint.shader = RadialGradient(
-            w * 0.76f, h * 0.28f, cyanRadius,
-            withAlpha(COLOR_NEON_CYAN, 85), Color.TRANSPARENT, Shader.TileMode.CLAMP
-        )
+        nebulaPaint.shader = cyanNebulaShader
         canvas.drawCircle(w * 0.76f, h * 0.28f, cyanRadius, nebulaPaint)
     }
 

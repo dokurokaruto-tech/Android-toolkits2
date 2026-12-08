@@ -22,22 +22,17 @@ android {
     }
 
     signingConfigs {
-        create("shared") {
-            val keystoreFile = rootProject.file("debug.keystore")
-            if (!keystoreFile.isFile) {
-                error("debug.keystore が見つからないぞ。リポジトリ直下に置け。")
-            }
-            storeFile = keystoreFile
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
-            storeType = "PKCS12"
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.getByName("debugConfig")
         }
         release {
             isMinifyEnabled = false
@@ -45,7 +40,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.getByName("debugConfig")
         }
     }
     compileOptions {

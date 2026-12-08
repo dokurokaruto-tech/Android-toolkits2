@@ -191,13 +191,7 @@ class ImagePreviewActivity : AppCompatActivity() {
         }
         editor.apply()
 
-        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
-            putExtra(
-                WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                ComponentName(this@ImagePreviewActivity, MyWallpaperService::class.java)
-            )
-        }
-        startActivity(intent)
+        WallpaperSetupCoordinator.openSystemPicker(this@ImagePreviewActivity)
     }
 
     private fun launchCropForCurrent() {

@@ -63,6 +63,12 @@ object LiteRtInferenceEngine {
             modelState = ModelState.LOADED
             Log.d(TAG, "LiteRTモデルロード成功！GPUエンジンが点火したわよ: ${modelFile.name}")
             null
+        } catch (e: LinkageError) {
+            modelState = ModelState.ERROR
+            loadedModelName = null
+            val err = "[LITERT_ABI_ERR] この端末のCPU環境ではLiteRT推論ライブラリを利用できません (${e.message ?: "LinkageError"})。"
+            Log.e(TAG, err, e)
+            err
         } catch (e: Exception) {
             modelState = ModelState.ERROR
             loadedModelName = null
@@ -99,6 +105,9 @@ object LiteRtInferenceEngine {
             Log.d(TAG, "LiteRT リアルタイム推論開始: $prompt")
             // ストリーミング推論（非同期）を実行！
             inference.generateResponseAsync(prompt)
+        } catch (e: LinkageError) {
+            Log.e(TAG, "LiteRTネイティブライブラリエラー", e)
+            onError("この端末のCPU環境ではLiteRT推論を利用できません: ${e.message}")
         } catch (e: Exception) {
             Log.e(TAG, "LiteRT推論エラー", e)
             onError("LiteRT推論中にエラーが発生したわ: ${e.message}")

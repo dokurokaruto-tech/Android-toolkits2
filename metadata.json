@@ -1,0 +1,8 @@
+{
+  "name": "Kenny's wallpaper toolkits",
+  "description": "Live wallpaper, image library, prompt builder, music player, and diary Android toolkit.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

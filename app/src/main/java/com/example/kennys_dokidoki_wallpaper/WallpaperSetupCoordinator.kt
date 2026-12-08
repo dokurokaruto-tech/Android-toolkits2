@@ -1,11 +1,12 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.app.Activity
-import android.app.WallpaperManager
 import android.app.WallpaperInfo
+import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -13,22 +14,46 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /** 起動時にライブ壁紙へ誘導する。勝手に切り替える権限は通常ない。 */
 object WallpaperSetupCoordinator {
+    private const val POSITIVE_BTN_COLOR = 0xFFD0BCFF.toInt()
+
     @Volatile
     private var askedThisSession = false
 
-    fun offerIfNeeded(activity: Activity) {
-        if (activity.isFinishing || activity.isDestroyed) return
-        val active = isOurWallpaperActive(activity)
-        if (!WallpaperSetupPolicy.shouldPrompt(alreadyActive = active, askedThisSession = askedThisSession)) {
+    fun offerIfNeeded(activity: Activity, onFinished: () -> Unit = {}) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            return
+        }
+        val activeState = if (isOurWallpaperActive(activity)) {
+            WallpaperActiveState.ACTIVE
+        } else {
+            WallpaperActiveState.INACTIVE
+        }
+        val promptStatus = if (askedThisSession) PromptStatus.SHOWN else PromptStatus.PENDING
+        val picker = pickerSupport(activity)
+        if (!WallpaperSetupPolicy.shouldOfferSetup(activeState, promptStatus, picker)) {
+            onFinished()
             return
         }
         if (tryEnableSilently(activity) && isOurWallpaperActive(activity)) {
             askedThisSession = true
             Toast.makeText(activity, "ライブ壁紙に設定した。", Toast.LENGTH_SHORT).show()
+            onFinished()
             return
         }
         askedThisSession = true
-        showPrompt(activity)
+        showPrompt(activity, onFinished)
+    }
+
+    fun pickerSupport(context: Context): PickerSupport {
+        val pm = context.packageManager
+        if (!pm.hasSystemFeature(PackageManager.FEATURE_LIVE_WALLPAPER)) {
+            return PickerSupport.UNAVAILABLE
+        }
+        return if (resolvePickerIntent(context) != null) {
+            PickerSupport.AVAILABLE
+        } else {
+            PickerSupport.UNAVAILABLE
+        }
     }
 
     fun isOurWallpaperActive(context: Context): Boolean {
@@ -42,13 +67,38 @@ object WallpaperSetupCoordinator {
     }
 
     fun openSystemPicker(context: Context) {
-        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+        val intent = resolvePickerIntent(context)
+        if (intent == null) {
+            Toast.makeText(context, WallpaperSetupPolicy.UNSUPPORTED_PICKER_MSG, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val launched = runCatching {
+            if (context !is Activity) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.isSuccess
+        if (!launched) {
+            Toast.makeText(context, WallpaperSetupPolicy.UNSUPPORTED_PICKER_MSG, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun resolvePickerIntent(context: Context): Intent? {
+        val pm = context.packageManager
+        val direct = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
             putExtra(
                 WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
                 ComponentName(context, MyWallpaperService::class.java)
             )
         }
-        context.startActivity(intent)
+        if (direct.resolveActivity(pm) != null) {
+            return direct
+        }
+        val chooser = Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)
+        if (chooser.resolveActivity(pm) != null) {
+            return chooser
+        }
+        return null
     }
 
     private fun homeWallpaperInfo(context: Context): WallpaperInfo? {
@@ -61,7 +111,9 @@ object WallpaperSetupCoordinator {
             try {
                 val method = manager.javaClass.getMethod("getWallpaperInfo", Int::class.javaPrimitiveType)
                 val flagged = method.invoke(manager, WallpaperManager.FLAG_SYSTEM) as? WallpaperInfo
-                if (flagged != null) return flagged
+                if (flagged != null) {
+                    return flagged
+                }
             } catch (_: Exception) {
             }
         }
@@ -83,7 +135,7 @@ object WallpaperSetupCoordinator {
         }
     }
 
-    private fun showPrompt(activity: Activity) {
+    private fun showPrompt(activity: Activity, onFinished: () -> Unit) {
         val md3 = Md3PopupDialog.wrap(activity)
         val dialog = MaterialAlertDialogBuilder(
             md3,
@@ -96,8 +148,13 @@ object WallpaperSetupCoordinator {
                 openSystemPicker(activity)
             }
             .create()
+        dialog.setOnDismissListener {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                onFinished()
+            }
+        }
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            ?.setTextColor(0xFFD0BCFF.toInt())
+            ?.setTextColor(POSITIVE_BTN_COLOR)
     }
 }

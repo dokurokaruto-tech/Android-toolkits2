@@ -3,11 +3,13 @@ package com.example.kennys_dokidoki_wallpaper
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import java.util.ArrayList
@@ -59,7 +61,17 @@ class GenerationService : Service() {
             acquire(10 * 60 * 1000L) // 最大10分間（適宜延長されるわ）
         }
 
-        startForeground(NOTIFICATION_ID, buildNotification("錬成を開始するわよ！っ！"))
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification("錬成を開始するわよ！っ！"),
+            fgsType
+        )
         
         // 進捗を監視して通知を更新するわ
         serviceScope.launch {

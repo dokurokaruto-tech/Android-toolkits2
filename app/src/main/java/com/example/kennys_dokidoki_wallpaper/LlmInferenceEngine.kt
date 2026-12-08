@@ -110,6 +110,9 @@ object LlmInferenceEngine {
                 modelState = ModelState.ERROR
                 "[ERR_05] Llamatikロード拒否。このモデルはLiteRT用かもしれないわ。拡張子を .litertlm に変えてみて！"
             }
+        } catch (e: LinkageError) {
+            modelState = ModelState.ERROR
+            "[ERR_05] この端末のCPU環境ではローカルLLMライブラリを利用できません: ${e.message}"
         } catch (e: Exception) {
             modelState = ModelState.ERROR
             "[ERR_05] 例外: ${e.message}"
@@ -165,6 +168,8 @@ object LlmInferenceEngine {
                 override fun onComplete() = onComplete()
                 override fun onError(message: String) = onError(message)
             })
+        } catch (e: LinkageError) {
+            withContext(Dispatchers.Main) { onError("この端末のCPU環境ではローカルLLM推論を利用できません: ${e.message}") }
         } catch (e: Exception) {
             withContext(Dispatchers.Main) { onError("推論エラー: ${e.message}") }
         }
