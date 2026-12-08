@@ -270,6 +270,7 @@ class MusicTagBidirectionalSyncTest {
             artPath = "/local/old_art.jpg",
             thumbPath = "/local/old_thumb.jpg",
             driveFolderId = "f1",
+            isFavorite = true,
             tags = listOf("chill", "favorite"),
             loopEnabled = true,
             loopStartMs = 3_000L,
@@ -284,22 +285,11 @@ class MusicTagBidirectionalSyncTest {
             artPath = "/local/new_art.jpg",
             thumbPath = "/local/new_thumb.jpg"
         )
-        val staleCustom = OggCustomMeta(
-            loopEnabled = false,
-            loopStartMs = 0L,
-            loopEndMs = 0L,
-            tags = listOf("old_tag"),
-            hasLoopTags = true,
-            hasCustomTags = true,
-            leadingSilenceMs = 0L,
-            hasLeadingSilenceTag = true
-        )
 
         val merged = MusicDriveDiffSync.mergeAppliedAudioTrack(
             localTrack = localTrack,
             refreshed = staleExtracted,
-            remoteCustom = staleCustom,
-            remoteFileTitle = "Song",
+            remoteFileTitle = "Song (Remaster)",
             resolvedDurationMs = 152_000L,
             analyzedFallbackSilenceMs = 0L
         )
@@ -307,11 +297,13 @@ class MusicTagBidirectionalSyncTest {
         assertEquals("Cleansed Artist", merged.artist)
         assertEquals("Cleansed Album", merged.album)
         assertEquals(listOf("chill", "favorite"), merged.tags)
+        assertTrue(merged.isFavorite)
         assertTrue(merged.loopEnabled)
         assertEquals(3_000L, merged.loopStartMs)
         assertEquals(45_000L, merged.loopEndMs)
         assertEquals(520L, merged.leadingSilenceMs)
-        // Jacket and duration still update from the newly synced audio file.
+        // Jacket, duration, and file-derived title still update from the newly synced audio file.
+        assertEquals("Song (Remaster)", merged.title)
         assertEquals("/local/new_art.jpg", merged.artPath)
         assertEquals("/local/new_thumb.jpg", merged.thumbPath)
         assertEquals(152_000L, merged.durationMs)

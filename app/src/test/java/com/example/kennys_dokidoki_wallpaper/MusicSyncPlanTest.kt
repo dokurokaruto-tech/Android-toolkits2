@@ -81,13 +81,13 @@ class MusicSyncPlanTest {
     }
 
     @Test
-    fun buildChangeReasonsIncludesLoopTimeAndCustomTags() {
+    fun buildChangeReasonsExcludesJsonManagedMetadataAndShowsFileBodyDiffs() {
         val localTrack = MusicTrack(
             id = "t1",
             driveFileId = "d1",
             title = "Song",
-            artist = "Artist",
-            album = "",
+            artist = "Cleansed Artist",
+            album = "Cleansed Album",
             durationMs = 180_000L,
             localPath = "/tmp/t1.ogg",
             artPath = null,
@@ -95,34 +95,39 @@ class MusicSyncPlanTest {
             loopEnabled = true,
             loopStartMs = 12_500L,
             loopEndMs = 105_000L,
-            tags = listOf("Game")
+            tags = listOf("beatmania IIDX", "Game"),
+            leadingSilenceMs = 980L
         )
-        val remoteMeta = ExtractedTrackMeta("Song", "Artist", "", 180_000L, null, null)
-        val remoteCustom = OggCustomMeta(
-            loopEnabled = false,
-            loopStartMs = 0L,
-            loopEndMs = 0L,
-            tags = emptyList(),
-            hasLoopTags = true,
-            hasCustomTags = true
+        val remoteMeta = ExtractedTrackMeta(
+            title = "Song",
+            artist = "Old OGG Artist",
+            album = "Old OGG Album",
+            durationMs = 185_000L,
+            artPath = null,
+            thumbPath = null
         )
         val reasons = MusicDriveDiffSync.buildChangeReasons(
             localTrack = localTrack,
             remoteMeta = remoteMeta,
-            remoteCustom = remoteCustom,
             localArtW = 600,
             localArtH = 600,
-            remoteArtW = 600,
-            remoteArtH = 600,
-            coverChanged = false,
-            localBytes = 1000L,
-            remoteBytes = 1000L,
+            remoteArtW = 1200,
+            remoteArtH = 1200,
+            coverChanged = true,
+            localBytes = 5_000_000L,
+            remoteBytes = 5_020_480L,
             localModifiedMs = 2_000_000L,
             remoteModifiedMs = 1_000_000L
         )
-        assertTrue(reasons.any { it.contains("ループ時間") && it.contains("0:12.5") })
-        assertTrue(reasons.any { it.contains("カスタムタグ") && it.contains("#Game") })
+        assertFalse("Must not show loop diff in OGG sync", reasons.any { it.contains("ループ時間") })
+        assertFalse("Must not show custom tags diff in OGG sync", reasons.any { it.contains("カスタムタグ") })
+        assertFalse("Must not show intro skip diff in OGG sync", reasons.any { it.contains("イントロスキップ") })
+        assertFalse("Must not show artist diff in OGG sync", reasons.any { it.contains("アーティスト") })
+        assertFalse("Must not show album diff in OGG sync", reasons.any { it.contains("アルバム") })
         assertTrue(reasons.any { it.contains("この端末が新しい") })
+        assertTrue(reasons.any { it.contains("ジャケット高画質化") })
+        assertTrue(reasons.any { it.contains("再生時間") && it.contains("3:00") && it.contains("3:05") })
+        assertTrue(reasons.any { it.contains("ファイルサイズ差分") })
     }
 
     @Test
