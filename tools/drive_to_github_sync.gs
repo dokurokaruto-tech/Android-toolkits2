@@ -1,10 +1,11 @@
 /**
- * Google Drive (LunarTerminal) -> GitHub 自動プッシュ用 Google Apps Script（高速差分版）
+ * Google Drive (LunarTerminal) -> GitHub 自動プッシュ用 Google Apps Script（超高速検索版）
  *
  * 【仕組み】
- * - 初回は「直近24時間に更新されたファイル」、2回目以降は「前回同期以降に更新されたファイル」だけを高速抽出。
+ * - フォルダ全件走査をやめ、DriveApp.searchFiles(modifiedDate > ...) の1回検索で
+ *   「直近に変更されたファイルだけ」を数秒で抽出し、親フォルダを辿って LunarTerminal 配下を特定します。
  * - テキストファイルは改行コード (CRLF/LF) を正規化したうえで Git blob SHA-1 を完全比較し、
- *   本当に変わったファイルだけを GitHub Git Data API で「1つのコミット」にまとめて push。
+ *   本当に変わったファイルだけを GitHub Git Data API で「1つのコミット」にまとめて push します。
  * - push された瞬間に GitHub Actions (.github/workflows/build-apk.yml) が自動起動し、
  *   最新 APK が GitHub Releases に公開されます。
  *
@@ -28,7 +29,8 @@ const IGNORED_DIRS = new Set([
   "build",
   "captures",
   "node_modules",
-  "downloads"
+  "downloads",
+  "backups"
 ]);
 
 const IGNORED_FILES = new Set([
@@ -54,10 +56,10 @@ const TEXT_EXTENSIONS = [
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5MB超の巨大ファイルはスキップ
 const INITIAL_LOOKBACK_MS = 24 * 60 * 60 * 1000; // 初回は直近24時間の更新ファイルのみ対象
-const TIME_BUDGET_MS = 240 * 1000; // 4分ガード（GASの6分タイムアウト前に安全終了）
+const TIME_BUDGET_MS = 60 * 1000; // 60秒ガード（アプリ側の90秒タイムアウト内に確実に返答）
 
 /**
- * 定期トリガー / 手動実行のメイン関数（高速差分スキャン）
+ * 定期トリガー / 手動実行のメイン関数（超高速差分スキャン）
  */
 function syncDriveToGitHub() {
   return runSyncInternal_(false);
@@ -145,12 +147,23 @@ function runSyncInternal_(lookback7Days) {
 
     const nowMs = Date.now();
     const lastSyncMs = Number(props.getProperty("LAST_SYNC_MS") || "0");
-    // 初回は直近24時間、2回目以降は前回同期の2分前から走査（全件スキャンによる6分タイムアウトを防止）
+    // 初回は直近24時間、2回目以降は前回同期の2分前（最大7日前）から検索
     const cutoffMs = lookback7Days
       ? (nowMs - 7 * 24 * 60 * 60 * 1000)
-      : (lastSyncMs > 0 ? Math.max(0, lastSyncMs - 120000) : (nowMs - INITIAL_LOOKBACK_MS));
+      : (lastSyncMs > 0
+          ? Math.max(nowMs - 7 * 24 * 60 * 60 * 1000, lastSyncMs - 120000)
+          : (nowMs - INITIAL_LOOKBACK_MS));
 
-    // 1. GitHub の最新コミットと全ファイルツリーを取得
+    // 1. DriveApp.searchFiles で更新されたファイルだけを一発検索（フォルダ全走査を回避）
+    const candidates = searchRecentRepoFiles_(rootFolderId, cutoffMs, startedMs);
+
+    if (candidates.length === 0) {
+      props.setProperty("LAST_SYNC_MS", String(nowMs));
+      const elapsed = ((Date.now() - startedMs) / 1000).toFixed(1);
+      return { ok: true, message: "変更候補はありません（最新状態です / " + elapsed + "秒）。", changedFiles: [] };
+    }
+
+    // 2. 変更候補が見つかったときだけ GitHub の最新ツリーを取得
     const refData = ghRequest_(token, "GET", "/repos/" + owner + "/" + repo + "/git/ref/heads/" + branch);
     const latestCommitSha = refData.object.sha;
     const commitData = ghRequest_(token, "GET", "/repos/" + owner + "/" + repo + "/git/commits/" + latestCommitSha);
@@ -165,16 +178,6 @@ function runSyncInternal_(lookback7Days) {
           remoteShaByPath[entry.path] = entry.sha;
         }
       }
-    }
-
-    // 2. Drive フォルダを走査して直近更新ファイルだけを収集
-    const rootFolder = DriveApp.getFolderById(rootFolderId);
-    const candidates = [];
-    collectDriveCandidates_(rootFolder, "", cutoffMs, candidates);
-
-    if (candidates.length === 0) {
-      props.setProperty("LAST_SYNC_MS", String(nowMs));
-      return { ok: true, message: "変更候補はありません（最新状態です）。", changedFiles: [] };
     }
 
     // 更新日時が新しい順に並べる
@@ -216,7 +219,8 @@ function runSyncInternal_(lookback7Days) {
 
     if (treeEntries.length === 0) {
       props.setProperty("LAST_SYNC_MS", String(nowMs));
-      return { ok: true, message: "GitHub 側と内容が完全一致しているためコミット不要でした。", changedFiles: [] };
+      const elapsed = ((Date.now() - startedMs) / 1000).toFixed(1);
+      return { ok: true, message: "GitHub 側と内容が完全一致しているためコミット不要でした（" + elapsed + "秒）。", changedFiles: [] };
     }
 
     // 4. 新しい Tree → Commit → Branch Ref を 1 回のコミットで原子的に更新
@@ -243,7 +247,8 @@ function runSyncInternal_(lookback7Days) {
     });
 
     props.setProperty("LAST_SYNC_MS", String(nowMs));
-    const msg = changedFiles.length + "件のファイルを GitHub (" + branch + ") にプッシュしました（commit: " + newCommit.sha.slice(0, 7) + "）。GitHub Actions が自動でビルドを開始します。";
+    const elapsed = ((Date.now() - startedMs) / 1000).toFixed(1);
+    const msg = changedFiles.length + "件のファイルを GitHub (" + branch + ") にプッシュしました（commit: " + newCommit.sha.slice(0, 7) + " / " + elapsed + "秒）。GitHub Actions が自動でビルドを開始します。";
     Logger.log(msg);
     return { ok: true, message: msg, commitSha: newCommit.sha, changedFiles: changedFiles };
   } catch (err) {
@@ -255,13 +260,27 @@ function runSyncInternal_(lookback7Days) {
   }
 }
 
-function collectDriveCandidates_(folder, prefix, cutoffMs, outList) {
-  const files = folder.getFiles();
+/**
+ * DriveApp.searchFiles で cutoffMs 以降に更新されたファイルだけを1回検索し、
+ * 親フォルダをキャッシュ付きで辿って rootFolderId 配下のファイルだけを返す。
+ */
+function searchRecentRepoFiles_(rootFolderId, cutoffMs, startedMs) {
+  const cutoffIso = new Date(cutoffMs).toISOString();
+  const query = "modifiedDate > '" + cutoffIso + "' and trashed = false";
+  const files = DriveApp.searchFiles(query);
+
+  const folderCache = {};
+  folderCache[rootFolderId] = { inside: true, relPath: "" };
+
+  const outList = [];
+  const seenPaths = {};
+
   while (files.hasNext()) {
-    const file = files.next();
-    if (file.isTrashed()) {
-      continue;
+    if (Date.now() - startedMs > TIME_BUDGET_MS) {
+      Logger.log("Search time budget reached; collected " + outList.length + " files.");
+      break;
     }
+    const file = files.next();
     const name = file.getName();
     if (shouldIgnoreFile_(name)) {
       continue;
@@ -270,32 +289,69 @@ function collectDriveCandidates_(folder, prefix, cutoffMs, outList) {
     if (mime && mime.indexOf("application/vnd.google-apps.") === 0) {
       continue;
     }
+
+    const relPath = resolveFileRepoPath_(file, name, rootFolderId, folderCache);
+    if (!relPath) {
+      continue;
+    }
     if (file.getSize() > MAX_FILE_BYTES) {
       continue;
     }
-    const updatedMs = file.getLastUpdated().getTime();
-    if (cutoffMs === 0 || updatedMs >= cutoffMs) {
-      outList.push({
-        path: prefix ? (prefix + "/" + name) : name,
-        file: file,
-        updatedMs: updatedMs
-      });
+    if (seenPaths[relPath]) {
+      continue;
+    }
+    seenPaths[relPath] = true;
+
+    outList.push({
+      path: relPath,
+      file: file,
+      updatedMs: file.getLastUpdated().getTime()
+    });
+  }
+
+  return outList;
+}
+
+function resolveFileRepoPath_(file, fileName, rootFolderId, folderCache) {
+  const parents = file.getParents();
+  while (parents.hasNext()) {
+    const parent = parents.next();
+    const info = resolveFolderInfo_(parent, rootFolderId, folderCache, 0);
+    if (info.inside) {
+      return info.relPath ? (info.relPath + "/" + fileName) : fileName;
+    }
+  }
+  return null;
+}
+
+function resolveFolderInfo_(folder, rootFolderId, folderCache, depth) {
+  const id = folder.getId();
+  if (folderCache[id] !== undefined) {
+    return folderCache[id];
+  }
+  if (depth > 20 || folder.isTrashed()) {
+    folderCache[id] = { inside: false, relPath: "" };
+    return folderCache[id];
+  }
+  const dirName = folder.getName();
+  if (IGNORED_DIRS.has(dirName)) {
+    folderCache[id] = { inside: false, relPath: "" };
+    return folderCache[id];
+  }
+
+  const parents = folder.getParents();
+  while (parents.hasNext()) {
+    const p = parents.next();
+    const pInfo = resolveFolderInfo_(p, rootFolderId, folderCache, depth + 1);
+    if (pInfo.inside) {
+      const relPath = pInfo.relPath ? (pInfo.relPath + "/" + dirName) : dirName;
+      folderCache[id] = { inside: true, relPath: relPath };
+      return folderCache[id];
     }
   }
 
-  const subfolders = folder.getFolders();
-  while (subfolders.hasNext()) {
-    const sub = subfolders.next();
-    if (sub.isTrashed()) {
-      continue;
-    }
-    const dirName = sub.getName();
-    if (IGNORED_DIRS.has(dirName)) {
-      continue;
-    }
-    const nextPrefix = prefix ? (prefix + "/" + dirName) : dirName;
-    collectDriveCandidates_(sub, nextPrefix, cutoffMs, outList);
-  }
+  folderCache[id] = { inside: false, relPath: "" };
+  return folderCache[id];
 }
 
 function shouldIgnoreFile_(name) {
