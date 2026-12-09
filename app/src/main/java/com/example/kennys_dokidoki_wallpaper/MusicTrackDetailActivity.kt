@@ -81,6 +81,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     private var introSkipMs: Long = 0L
     private var introSkipUserEdited: Boolean = false
     private var introSkipAnalyzing: Boolean = false
+    private var pausedMainPlayerForCue: Boolean = false
     private var loopEnabled: Boolean = false
     private var loopStartMs: Long = 0L
     private var loopEndMs: Long = 0L
@@ -782,11 +783,15 @@ class MusicTrackDetailActivity : AppCompatActivity() {
 
     private fun testIntroSkip() {
         if (instantCuePlayer.canTrigger(introSkipMs)) {
+            if (MusicPlayerController.state.value.isPlaying) {
+                pausedMainPlayerForCue = true
+            }
             MusicPlayerController.pauseImmediately()
             if (instantCuePlayer.trigger(introSkipMs)) {
                 return
             }
         }
+        pausedMainPlayerForCue = false
         val latest = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
             ?: originalTrack
         val previewTrack = latest.copy(leadingSilenceMs = introSkipMs)
@@ -985,6 +990,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
             album != originalTrack.album ||
             pendingCoverBytes != null
 
+        instantCuePlayer.stop()
         setBusy(UiBusyState.BUSY, "Saving to device...")
         lifecycleScope.launch {
             try {
@@ -1010,13 +1016,24 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                     loopStartMs,
                     loopEndMs
                 )
-                MusicLibraryStore.updateLeadingSilence(
-                    context = this@MusicTrackDetailActivity,
-                    trackId = trackId,
-                    leadingSilenceMs = introSkipMs,
-                    mode = if (introSkipChanged) SilenceUpdateMode.USER_EDIT else SilenceUpdateMode.AUTO_DETECT
-                )
+                if (introSkipChanged || originalSkipMs >= 0L) {
+                    MusicLibraryStore.updateLeadingSilence(
+                        context = this@MusicTrackDetailActivity,
+                        trackId = trackId,
+                        leadingSilenceMs = introSkipMs,
+                        mode = if (introSkipChanged) SilenceUpdateMode.USER_EDIT else SilenceUpdateMode.AUTO_DETECT
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    MusicLibraryStore.flushPersistNow()
+                }
                 MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
+                if (pausedMainPlayerForCue) {
+                    pausedMainPlayerForCue = false
+                    if (!MusicPlayerController.state.value.isPlaying) {
+                        MusicPlayerController.togglePlayPause(applicationContext)
+                    }
+                }
 
                 val needDriveSync = mode == SaveMode.LOCAL_AND_DRIVE &&
                     (pendingCoverBytes != null || title != previousTitle)

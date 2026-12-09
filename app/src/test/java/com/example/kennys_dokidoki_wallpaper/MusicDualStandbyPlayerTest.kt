@@ -249,6 +249,45 @@ class MusicDualStandbyPlayerTest {
         }
     }
 
+    @Test
+    fun syncLibrary_updatesLeadingSilenceWithoutStoppingPlaybackAndRefreshesStandby() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_sync_silence_${System.nanoTime()}").apply { mkdirs() }
+        val f1 = File(tmpDir, "s1.ogg").apply { writeBytes(ByteArray(1024) { 0x11 }) }
+        val f2 = File(tmpDir, "s2.ogg").apply { writeBytes(ByteArray(1024) { 0x22 }) }
+        val t1 = track("s1", f1).copy(leadingSilenceMs = 100L)
+        val t2 = track("s2", f2).copy(leadingSilenceMs = 200L)
+        try {
+            MusicPlayerController.playQueue(context, listOf(t1, t2), startIndex = 0)
+            awaitActiveTrack("s1")
+
+            val exoField = MusicPlayerController::class.java.getDeclaredField("exoPlayer")
+                .apply { isAccessible = true }
+            val slotField = MusicPlayerController::class.java.getDeclaredField("activeSlot")
+                .apply { isAccessible = true }
+            val clipSpecField = MusicPlayerController::class.java.getDeclaredField("activeClipSpec")
+                .apply { isAccessible = true }
+            val standbyClipField = MusicPlayerController::class.java.getDeclaredField("standbyClipStartMs")
+                .apply { isAccessible = true }
+
+            val exoBefore = exoField.get(MusicPlayerController) as ExoPlayer
+            assertEquals(true, MusicPlayerController.state.value.isPlaying)
+
+            val updatedT1 = t1.copy(leadingSilenceMs = 1_500L)
+            val updatedT2 = t2.copy(leadingSilenceMs = 2_400L)
+            MusicPlayerController.syncLibrary(listOf(updatedT1, updatedT2))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertSame(exoBefore, exoField.get(MusicPlayerController))
+            assertEquals(true, MusicPlayerController.state.value.isPlaying)
+            assertEquals(1_500L, (slotField.get(MusicPlayerController) as PreparedTrackSlot).leadingSilenceMs)
+            assertEquals(1_500L, (clipSpecField.get(MusicPlayerController) as PlaybackClipSpec).initialSeekUiMs)
+            assertEquals(2_400L, standbyClipField.get(MusicPlayerController))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
     private fun awaitActiveTrack(expectedTrackId: String) {
         val exoField = MusicPlayerController::class.java.getDeclaredField("exoPlayer").apply {
             isAccessible = true

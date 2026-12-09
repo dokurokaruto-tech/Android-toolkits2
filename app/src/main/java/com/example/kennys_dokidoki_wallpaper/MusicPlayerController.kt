@@ -1118,14 +1118,31 @@ object MusicPlayerController {
             )
             val queueIdsChanged = updatedQueue.size != current.queue.size ||
                 updatedQueue.indices.any { updatedQueue[it].id != current.queue[it].id }
+            val queueClipOrSilenceChanged = !queueIdsChanged &&
+                updatedQueue.indices.any { idx ->
+                    val oldT = current.queue[idx]
+                    val newT = updatedQueue[idx]
+                    oldT.leadingSilenceMs != newT.leadingSilenceMs ||
+                        oldT.loopEnabled != newT.loopEnabled ||
+                        oldT.loopStartMs != newT.loopStartMs ||
+                        oldT.loopEndMs != newT.loopEndMs
+                }
             val currentIdChanged = updatedTrack?.id != current.currentTrack?.id
             if (queueIdsChanged || currentIdChanged || newIndex != current.queueIndex) {
                 persistCurrentState()
                 refreshPreloadWindow()
                 exoPlayer?.let { syncUpcomingQueueItem(it) }
+                prepareStandbyNextPlayer()
+                preparePrevStandbyPlayer()
+            } else if (queueClipOrSilenceChanged) {
+                exoPlayer?.let { syncUpcomingQueueItem(it) }
+                prepareStandbyNextPlayer()
+                preparePrevStandbyPlayer()
             }
 
-            // 再生中曲のループ範囲や冒頭無音設定が 0.01s 変更されたら ClippingMediaSource を即再構築する
+            // 再生中曲のループ範囲や冒頭無音設定が変更されたら反映する。
+            // ただし MediaSource 構成自体が変わらない場合（通常再生での冒頭無音秒数変更など）は
+            // 再 prepare() で再生を一瞬止めず、spec と slot のみ無停止更新する。
             val exo = exoPlayer
             val slot = activeSlot
             if (curTrack != null &&
@@ -1135,18 +1152,35 @@ object MusicPlayerController {
                 slot != null &&
                 slot.trackId == updatedTrack.id
             ) {
+                val updatedSlot = if (slot.leadingSilenceMs != updatedTrack.leadingSilenceMs) {
+                    slot.copy(leadingSilenceMs = updatedTrack.leadingSilenceMs).also {
+                        activeSlot = it
+                        MusicTrackMemoryPool.registerActive(it)
+                    }
+                } else {
+                    slot
+                }
+                val fullDur = activeFullDurationMs.coerceAtLeast(updatedTrack.durationMs)
+                val newSpec = MusicPlaybackClipPolicy.resolveSpec(
+                    track = updatedTrack,
+                    playbackMode = _state.value.playbackMode,
+                    fullDurationMs = fullDur
+                )
                 val clipParamsChanged = curTrack.loopEnabled != updatedTrack.loopEnabled ||
                     curTrack.loopStartMs != updatedTrack.loopStartMs ||
                     curTrack.loopEndMs != updatedTrack.loopEndMs ||
-                    curTrack.leadingSilenceMs != updatedTrack.leadingSilenceMs
-                if (clipParamsChanged) {
-                    val fullDur = activeFullDurationMs.coerceAtLeast(updatedTrack.durationMs)
-                    val newSpec = MusicPlaybackClipPolicy.resolveSpec(
-                        track = updatedTrack,
-                        playbackMode = _state.value.playbackMode,
-                        fullDurationMs = fullDur
-                    )
-                    if (newSpec != activeClipSpec) {
+                    curTrack.leadingSilenceMs != updatedTrack.leadingSilenceMs ||
+                    slot.leadingSilenceMs != updatedTrack.leadingSilenceMs ||
+                    newSpec != activeClipSpec
+                if (clipParamsChanged && newSpec != activeClipSpec) {
+                    val sourceStructureChanged = activeClipSpec.kind != newSpec.kind ||
+                        activeClipSpec.clipStartMs != newSpec.clipStartMs ||
+                        activeClipSpec.clipEndMs != newSpec.clipEndMs ||
+                        activeClipSpec.introStartMs != newSpec.introStartMs ||
+                        activeClipSpec.loopBehavior != newSpec.loopBehavior
+                    if (!sourceStructureChanged) {
+                        activeClipSpec = newSpec
+                    } else {
                         val liveUiPos = getLivePositionMs()
                         val resumeUiMs = MusicPlaybackClipPolicy.resolveResumeUiMs(
                             oldSpec = activeClipSpec,
@@ -1156,7 +1190,7 @@ object MusicPlayerController {
                         )
                         reconfigureActiveSource(
                             exo = exo,
-                            slot = slot,
+                            slot = updatedSlot,
                             newSpec = newSpec,
                             targetUiMs = resumeUiMs,
                             shouldPlay = _state.value.isPlaying,
