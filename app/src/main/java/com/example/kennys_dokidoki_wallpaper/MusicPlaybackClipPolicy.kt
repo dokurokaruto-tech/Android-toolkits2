@@ -23,21 +23,41 @@ internal enum class PlayerLoopBehavior {
     REPEAT_ONE
 }
 
+internal enum class ClipPassPhase {
+    MAIN,
+    INTRO_PASS
+}
+
 internal data class PlaybackClipSpec(
     val kind: PlaybackClipKind,
     val clipStartMs: Long,
     val clipEndMs: Long?,
     val initialSeekUiMs: Long,
-    val loopBehavior: PlayerLoopBehavior
+    val loopBehavior: PlayerLoopBehavior,
+    val introStartMs: Long = clipStartMs
 ) {
     val isClipped: Boolean
         get() = kind != PlaybackClipKind.FULL
+
+    val hasIntroPass: Boolean
+        get() = kind == PlaybackClipKind.CUSTOM_AB_LOOP && introStartMs < clipStartMs
+
+    val introStartUs: Long
+        get() = introStartMs.coerceAtLeast(0L) * US_PER_MS
 
     val clipStartUs: Long
         get() = clipStartMs.coerceAtLeast(0L) * US_PER_MS
 
     val clipEndUs: Long?
         get() = clipEndMs?.let { it.coerceAtLeast(clipStartMs) * US_PER_MS }
+
+    fun activeStartMs(phase: ClipPassPhase): Long {
+        return if (phase == ClipPassPhase.INTRO_PASS && hasIntroPass) {
+            introStartMs
+        } else {
+            clipStartMs
+        }
+    }
 
     companion object {
         private const val US_PER_MS = 1_000L
@@ -57,6 +77,11 @@ internal object MusicPlaybackClipPolicy {
         fullDurationMs: Long
     ): PlaybackClipSpec {
         val safeDur = fullDurationMs.coerceAtLeast(track.durationMs).coerceAtLeast(0L)
+        val silenceStartMs = MusicLeadingSilencePolicy.resolveStartMs(
+            track = track,
+            durationMs = safeDur,
+            mode = TrackStartMode.NORMAL
+        )
         if (playbackMode == PlaybackMode.REPEAT_ONE && track.hasValidCustomLoop()) {
             val startMs = track.loopStartMs.coerceAtLeast(0L)
             val rawEndMs = track.loopEndMs
@@ -66,21 +91,19 @@ internal object MusicPlaybackClipPolicy {
                 rawEndMs
             }
             if (clampedEndMs > startMs + MIN_LOOP_SPAN_MS) {
+                // 1周目は曲の先頭（冒頭無音スキップ位置、ただし loopStartMs を超えない）から再生し、2周目以降に [loopStartMs, loopEndMs] をループする
+                val introStartMs = silenceStartMs.coerceIn(0L, startMs)
                 return PlaybackClipSpec(
                     kind = PlaybackClipKind.CUSTOM_AB_LOOP,
                     clipStartMs = startMs,
                     clipEndMs = clampedEndMs,
-                    initialSeekUiMs = startMs,
-                    loopBehavior = PlayerLoopBehavior.REPEAT_ONE
+                    initialSeekUiMs = introStartMs,
+                    loopBehavior = PlayerLoopBehavior.REPEAT_ONE,
+                    introStartMs = introStartMs
                 )
             }
         }
 
-        val silenceStartMs = MusicLeadingSilencePolicy.resolveStartMs(
-            track = track,
-            durationMs = safeDur,
-            mode = TrackStartMode.NORMAL
-        )
         if (playbackMode == PlaybackMode.REPEAT_ONE) {
             if (silenceStartMs > 0L) {
                 return PlaybackClipSpec(
@@ -109,54 +132,67 @@ internal object MusicPlaybackClipPolicy {
         )
     }
 
+    /** 目標 UI 位置に対してイントロ付き1周目（INTRO_PASS）で開始すべきか判定する */
+    fun resolvePhase(spec: PlaybackClipSpec, targetUiMs: Long): ClipPassPhase {
+        if (spec.hasIntroPass && targetUiMs < spec.clipStartMs) {
+            return ClipPassPhase.INTRO_PASS
+        }
+        return ClipPassPhase.MAIN
+    }
+
     /** ExoPlayer の内部再生位置（クリップ相対 ms）を曲全体の UI 位置（0..fullDurationMs）へ変換する */
     fun toUiPositionMs(
         spec: PlaybackClipSpec,
         playerPositionMs: Long,
-        fullDurationMs: Long
+        fullDurationMs: Long,
+        phase: ClipPassPhase = ClipPassPhase.MAIN
     ): Long {
+        val baseStartMs = spec.activeStartMs(phase)
         val safePlayerPos = playerPositionMs.coerceAtLeast(0L)
-        val rawUi = spec.clipStartMs + safePlayerPos
+        val rawUi = baseStartMs + safePlayerPos
         val upperBound = when {
             spec.clipEndMs != null -> spec.clipEndMs
             fullDurationMs > 0L -> fullDurationMs
             else -> Long.MAX_VALUE
         }
-        return rawUi.coerceIn(spec.clipStartMs, upperBound.coerceAtLeast(spec.clipStartMs))
+        return rawUi.coerceIn(baseStartMs, upperBound.coerceAtLeast(baseStartMs))
     }
 
     /** UI シークバー上の目標位置（曲全体 ms）を ExoPlayer 内部のシーク位置（ms）へ変換する */
     fun toPlayerSeekMs(
         spec: PlaybackClipSpec,
         targetUiMs: Long,
-        fullDurationMs: Long
+        fullDurationMs: Long,
+        phase: ClipPassPhase = ClipPassPhase.MAIN
     ): Long {
         val safeTarget = targetUiMs.coerceAtLeast(0L)
         if (!spec.isClipped) {
             val upper = if (fullDurationMs > 0L) fullDurationMs else safeTarget
             return safeTarget.coerceIn(0L, upper)
         }
+        val baseStartMs = spec.activeStartMs(phase)
         val maxUi = when {
-            spec.clipEndMs != null -> (spec.clipEndMs - LOOP_END_SEEK_MARGIN_MS).coerceAtLeast(spec.clipStartMs)
-            fullDurationMs > spec.clipStartMs -> fullDurationMs
+            spec.clipEndMs != null -> (spec.clipEndMs - LOOP_END_SEEK_MARGIN_MS).coerceAtLeast(baseStartMs)
+            fullDurationMs > baseStartMs -> fullDurationMs
             else -> Long.MAX_VALUE
         }
-        val clampedUi = safeTarget.coerceIn(spec.clipStartMs, maxUi)
-        return (clampedUi - spec.clipStartMs).coerceAtLeast(0L)
+        val clampedUi = safeTarget.coerceIn(baseStartMs, maxUi)
+        return (clampedUi - baseStartMs).coerceAtLeast(0L)
     }
 
     /** UI 位置を現在のクリップ仕様で正規化した表示位置へ丸める */
     fun clampUiSeekMs(
         spec: PlaybackClipSpec,
         targetUiMs: Long,
-        fullDurationMs: Long
+        fullDurationMs: Long,
+        phase: ClipPassPhase = ClipPassPhase.MAIN
     ): Long {
-        return spec.clipStartMs + toPlayerSeekMs(spec, targetUiMs, fullDurationMs)
+        return spec.activeStartMs(phase) + toPlayerSeekMs(spec, targetUiMs, fullDurationMs, phase)
     }
 
     /**
      * ループ設定の 0.01s 変更やモード切替時に、新しいクリップ仕様で再生を再開すべき UI 位置を決定する。
-     * 現在位置が新ループ範囲内ならそのまま継続し、終了点だけ微調整した場合は終了点手前から即試聴する。
+     * 現在位置が新ループ範囲（イントロ含む）内ならそのまま継続し、終了点だけ微調整した場合は終了点手前から即試聴する。
      */
     fun resolveResumeUiMs(
         oldSpec: PlaybackClipSpec,
@@ -165,6 +201,7 @@ internal object MusicPlaybackClipPolicy {
         fullDurationMs: Long
     ): Long {
         if (newSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP && newSpec.clipEndMs != null) {
+            val intro = newSpec.introStartMs
             val start = newSpec.clipStartMs
             val end = newSpec.clipEndMs
             val endOnlyAdjusted = oldSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
@@ -173,8 +210,11 @@ internal object MusicPlaybackClipPolicy {
             if (endOnlyAdjusted && currentUiPosMs >= end) {
                 return (end - LOOP_AUDITION_LEAD_MS).coerceIn(start, (end - LOOP_END_SEEK_MARGIN_MS).coerceAtLeast(start))
             }
-            if (currentUiPosMs in start until end) {
+            if (currentUiPosMs in intro until end) {
                 return currentUiPosMs
+            }
+            if (currentUiPosMs < intro) {
+                return intro
             }
             return start
         }

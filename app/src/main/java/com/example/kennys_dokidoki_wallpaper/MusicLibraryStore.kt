@@ -194,6 +194,7 @@ object MusicLibraryStore {
 
     fun upsertTrack(context: Context, track: MusicTrack): MusicTrack {
         var saved = track
+        var requiresManualSync = true
         update(context) { current ->
             val existing = current.tracks.firstOrNull {
                 it.id == track.id || (track.driveFileId != null && it.driveFileId == track.driveFileId)
@@ -201,6 +202,10 @@ object MusicLibraryStore {
             val merged = if (existing != null) {
                 val mergedTags = if (track.tags.isNotEmpty()) track.tags else existing.tags
                 val artPathChanged = track.artPath != existing.artPath
+                requiresManualSync = track.localPath != existing.localPath ||
+                    artPathChanged ||
+                    track.title != existing.title ||
+                    (track.artDriveFileId == null && existing.artDriveFileId != null)
                 track.copy(
                     id = existing.id,
                     isFavorite = existing.isFavorite,
@@ -216,13 +221,18 @@ object MusicLibraryStore {
                     artMd5 = if (artPathChanged) track.artMd5 else (track.artMd5 ?: existing.artMd5)
                 )
             } else {
+                requiresManualSync = true
                 track
             }
             saved = merged
             val rest = current.tracks.filterNot { it.id == merged.id }
             current.copy(tracks = listOf(merged) + rest)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:${saved.id}")
+        if (requiresManualSync) {
+            CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:${saved.id}")
+        } else {
+            CloudDirtyTracker.markAutoBackupDirty(context, "track:${saved.id}")
+        }
         return saved
     }
 
@@ -321,7 +331,7 @@ object MusicLibraryStore {
                 }
             )
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
+        CloudDirtyTracker.markAutoBackupDirty(context, "loop:$trackId")
     }
 
     fun leadingSilenceOf(trackId: String): Long {
@@ -355,7 +365,7 @@ object MusicLibraryStore {
             )
         }
         if (mode == SilenceUpdateMode.USER_EDIT) {
-            CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
+            CloudDirtyTracker.markAutoBackupDirty(context, "silence:$trackId")
         }
     }
 
@@ -414,7 +424,7 @@ object MusicLibraryStore {
             }
             current.copy(favoriteTags = nextFavs, tagPool = nextPool)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag:${clean.lowercase()}")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tag:${clean.lowercase()}")
         return nowFavorite
     }
 
@@ -427,7 +437,7 @@ object MusicLibraryStore {
             val nextPool = (current.tagPool + cleaned).distinctBy { it.lowercase() }
             current.copy(favoriteListTags = cleaned, tagPool = nextPool)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tags:favorite_list")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tags:favorite_list")
     }
 
     /** Library の「Favorite List」に対してタグを追加・削除する（お気に入り星は変更しない） */
@@ -453,7 +463,7 @@ object MusicLibraryStore {
             }
             current.copy(favoriteListTags = nextList, tagPool = nextPool)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag:${clean.lowercase()}")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tag:${clean.lowercase()}")
         return nowInList
     }
 
@@ -468,7 +478,7 @@ object MusicLibraryStore {
             nextOrders[key] = orderedTrackIds.distinct()
             current.copy(tagTrackOrders = nextOrders)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag_order:$key")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tag_order:$key")
     }
 
     /** タグ（Favorite List）のカスタムジャケットを設定・解除（null）する */
@@ -486,7 +496,7 @@ object MusicLibraryStore {
             }
             current.copy(tagCustomCovers = nextCovers)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag_cover:$key")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tag_cover:$key")
     }
 
     fun setFavoriteTags(context: Context, tags: List<String>) {
@@ -497,7 +507,7 @@ object MusicLibraryStore {
             val nextPool = (current.tagPool + cleaned).distinctBy { it.lowercase() }
             current.copy(favoriteTags = cleaned, tagPool = nextPool)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tags:favorites")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tags:favorites")
     }
 
     fun addTagToPool(context: Context, tag: String) {
@@ -512,7 +522,7 @@ object MusicLibraryStore {
                 current.copy(tagPool = current.tagPool + clean)
             }
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag:${clean.lowercase()}")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tag:${clean.lowercase()}")
     }
 
     /** 指定タグを付与する楽曲セットを一括更新する（ジャケット複数選択用） */
@@ -540,7 +550,7 @@ object MusicLibraryStore {
             }
             current.copy(tracks = updatedTracks, tagPool = nextPool)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "tag:${clean.lowercase()}")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tag:${clean.lowercase()}")
     }
 
     fun toggleFavorite(context: Context, trackId: String) {
@@ -551,7 +561,7 @@ object MusicLibraryStore {
                 }
             )
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
+        CloudDirtyTracker.markAutoBackupDirty(context, "fav:$trackId")
     }
 
     /** 楽曲のユーザー編集タグを更新し、JSON保存および Google Drive 自動同期を予約する */
@@ -564,6 +574,10 @@ object MusicLibraryStore {
             }
         }
         val finalTags = cleaned.values.toList()
+        val existing = _snapshot.value.tracks.firstOrNull { it.id == trackId }
+        if (existing != null && existing.tags == finalTags) {
+            return
+        }
         update(context) { current ->
             current.copy(
                 tracks = current.tracks.map { track ->
@@ -571,7 +585,7 @@ object MusicLibraryStore {
                 }
             )
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
+        CloudDirtyTracker.markAutoBackupDirty(context, "tags:$trackId")
         MusicPlayerController.syncLibrary(_snapshot.value.tracks)
     }
 
@@ -584,7 +598,7 @@ object MusicLibraryStore {
                 }
             )
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "track:$trackId")
+        CloudDirtyTracker.markAutoBackupDirty(context, "bg:$trackId")
         MusicPlayerController.syncLibrary(_snapshot.value.tracks)
     }
 
@@ -637,7 +651,7 @@ object MusicLibraryStore {
         update(context) { current ->
             current.copy(playlists = listOf(created) + current.playlists)
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:${created.id}")
+        CloudDirtyTracker.markAutoBackupDirty(context, "playlist:${created.id}")
         return created
     }
 
@@ -695,7 +709,7 @@ object MusicLibraryStore {
                 }
             )
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:$playlistId")
+        CloudDirtyTracker.markAutoBackupDirty(context, "playlist:$playlistId")
     }
 
     fun removeTrackFromPlaylist(context: Context, playlistId: String, trackId: String) {
@@ -710,7 +724,7 @@ object MusicLibraryStore {
                 }
             )
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:$playlistId")
+        CloudDirtyTracker.markAutoBackupDirty(context, "playlist:$playlistId")
     }
 
     fun renamePlaylist(context: Context, playlistId: String, newName: String) {
@@ -725,14 +739,14 @@ object MusicLibraryStore {
                 }
             )
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:$playlistId")
+        CloudDirtyTracker.markAutoBackupDirty(context, "playlist:$playlistId")
     }
 
     fun deletePlaylist(context: Context, playlistId: String) {
         update(context) { current ->
             current.copy(playlists = current.playlists.filterNot { it.id == playlistId })
         }
-        CloudDirtyTracker.markDirty(context, SyncDomain.MUSIC, "playlist:$playlistId")
+        CloudDirtyTracker.markAutoBackupDirty(context, "playlist:$playlistId")
     }
 
     /** クラウドのタグ・Favorite List 同期結果を安全に反映する（端末固有のローカルパス等は維持） */

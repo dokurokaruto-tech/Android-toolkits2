@@ -503,6 +503,8 @@ internal object MusicDriveDiffDialog {
             rows = builtRows
 
             if (rows.isEmpty()) {
+                clearBadgeIfUpToDate(context, totalChanges = 0)
+                onSyncCompleted?.invoke()
                 statsRow.visibility = View.GONE
                 presetScroll.visibility = View.GONE
                 recycler.visibility = View.GONE
@@ -763,6 +765,9 @@ internal object MusicDriveDiffDialog {
                     if (!summary.isNullOrBlank()) {
                         Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
                     }
+                    if (rows.isEmpty()) {
+                        clearBadgeIfUpToDate(context, totalChanges = 0)
+                    }
                     onSyncCompleted?.invoke()
 
                     if (rows.isEmpty()) {
@@ -801,6 +806,13 @@ internal object MusicDriveDiffDialog {
             renderResult(preloadedScan, preloadedTagDiff)
         } else {
             runFullScan()
+        }
+    }
+
+    /** 同期スキャンの実差分が 0 件なら、クラウド同期ボタンの数字バッジを即座に消去する */
+    internal fun clearBadgeIfUpToDate(context: Context, totalChanges: Int) {
+        if (totalChanges == 0) {
+            CloudDirtyTracker.clearAll(context, SyncDomain.MUSIC)
         }
     }
 

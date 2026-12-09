@@ -161,10 +161,15 @@ class MusicPlaybackClipPolicyTest {
             35_000L,
             MusicPlaybackClipPolicy.resolveResumeUiMs(fullSpec, loopSpec, 35_000L, 180_000L)
         )
-        // Switching into REPEAT_ONE while outside loop starts at loopStart.
+        // Switching into REPEAT_ONE while inside intro keeps current position for smooth intro pass.
+        assertEquals(
+            10_000L,
+            MusicPlaybackClipPolicy.resolveResumeUiMs(fullSpec, loopSpec, 10_000L, 180_000L)
+        )
+        // Switching into REPEAT_ONE while past loopEnd jumps to loopStart.
         assertEquals(
             20_000L,
-            MusicPlaybackClipPolicy.resolveResumeUiMs(fullSpec, loopSpec, 10_000L, 180_000L)
+            MusicPlaybackClipPolicy.resolveResumeUiMs(fullSpec, loopSpec, 80_000L, 180_000L)
         )
         // Switching out of REPEAT_ONE preserves exact current position on full timeline.
         assertEquals(
@@ -277,9 +282,9 @@ class MusicPlaybackClipPolicyTest {
             id = "dual_t1",
             localPath = file1.absolutePath,
             durationMs = 120_000L,
-            leadingSilenceMs = 620L,
+            leadingSilenceMs = 0L,
             loopEnabled = true,
-            loopStartMs = 15_000L,
+            loopStartMs = 0L,
             loopEndMs = 45_000L
         )
         val track2 = sampleTrack(
@@ -296,7 +301,7 @@ class MusicPlaybackClipPolicyTest {
         assertEquals(1, exoNormal.mediaItemCount)
         assertEquals(Player.REPEAT_MODE_OFF, exoNormal.repeatMode)
 
-        // Switch to REPEAT_ONE (CUSTOM_AB_LOOP) -> 2 independent sources + REPEAT_MODE_ALL
+        // Switch to REPEAT_ONE (no intro because loopStartMs == introStartMs) -> 2 independent sources + REPEAT_MODE_ALL
         MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
         shadowOf(Looper.getMainLooper()).idle()
         val exoLoop = readExoPlayer()
@@ -312,7 +317,7 @@ class MusicPlaybackClipPolicyTest {
         assertEquals(Player.REPEAT_MODE_ALL, exoLoop.repeatMode)
 
         // 0.01s micro-edit via syncLibrary keeps 2-item REPEAT_MODE_ALL
-        val nudged = track1.copy(loopStartMs = 15_010L, loopEndMs = 45_010L)
+        val nudged = track1.copy(loopEndMs = 45_010L)
         MusicPlayerController.syncLibrary(listOf(nudged, track2))
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(2, exoLoop.mediaItemCount)
@@ -329,6 +334,79 @@ class MusicPlaybackClipPolicyTest {
         val exoRestored = awaitExoConfigured(expectedCount = 1)
         assertEquals(1, exoRestored.mediaItemCount)
         assertEquals(Player.REPEAT_MODE_OFF, exoRestored.repeatMode)
+    }
+
+    @Test
+    fun customLoop_startsFromIntroDropsIntroOnTransitionAndRebuildsOnIntroSeek() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_intro_loop").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val audioFile = File(tmpDir, "intro_loop.ogg").apply {
+            writeBytes(ByteArray(1024) { 0x55 })
+        }
+        val introTrack = sampleTrack(
+            id = "intro_t1",
+            localPath = audioFile.absolutePath,
+            durationMs = 180_000L,
+            leadingSilenceMs = 740L,
+            loopEnabled = true,
+            loopStartMs = 30_000L,
+            loopEndMs = 90_000L
+        )
+
+        val spec = MusicPlaybackClipPolicy.resolveSpec(introTrack, PlaybackMode.REPEAT_ONE, 180_000L)
+        assertEquals(PlaybackClipKind.CUSTOM_AB_LOOP, spec.kind)
+        assertEquals(740L, spec.initialSeekUiMs)
+        assertEquals(30_000L, spec.clipStartMs)
+        assertEquals(90_000L, spec.clipEndMs)
+
+        // Play queue and switch to REPEAT_ONE before starting fresh playback of introTrack.
+        MusicPlayerController.playQueue(context, listOf(introTrack), startIndex = 0)
+        awaitExoConfigured(expectedCount = 1)
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Restart fresh in REPEAT_ONE -> should start at intro (740ms) with 3-item playlist [intro, loopA, loopB].
+        MusicPlayerController.playAtQueueIndex(context, 0)
+        val exoIntro = awaitExoConfigured(expectedCount = 3)
+        assertEquals(740L, MusicPlayerController.state.value.positionMs)
+        assertEquals(3, exoIntro.mediaItemCount)
+        assertEquals(Player.REPEAT_MODE_ALL, exoIntro.repeatMode)
+        assertEquals("clip_intro", exoIntro.getMediaItemAt(0).mediaId)
+        assertEquals("clip_loop_a", exoIntro.getMediaItemAt(1).mediaId)
+        assertEquals("clip_loop_b", exoIntro.getMediaItemAt(2).mediaId)
+
+        // Simulate seamless ExoPlayer transition from index 0 (intro) to index 1 (loopA).
+        val listenerField = MusicPlayerController::class.java.getDeclaredField("playerListener")
+        listenerField.isAccessible = true
+        val listener = listenerField.get(MusicPlayerController) as Player.Listener
+        listener.onMediaItemTransition(
+            exoIntro.getMediaItemAt(1),
+            Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Index 0 (intro) must be removed so only 2 loop sources remain in REPEAT_MODE_ALL.
+        assertEquals(2, exoIntro.mediaItemCount)
+        assertEquals("clip_loop_a", exoIntro.getMediaItemAt(0).mediaId)
+        assertEquals("clip_loop_b", exoIntro.getMediaItemAt(1).mediaId)
+        assertEquals(Player.REPEAT_MODE_ALL, exoIntro.repeatMode)
+
+        // Seeking inside loop [30s..90s) keeps 2-item playlist.
+        MusicPlayerController.seekTo(50_000L)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(50_000L, MusicPlayerController.state.value.positionMs)
+        assertEquals(2, exoIntro.mediaItemCount)
+
+        // Seeking back into intro (< 30s) rebuilds 3-item intro playlist at 10_000ms.
+        MusicPlayerController.seekTo(10_000L)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(10_000L, MusicPlayerController.state.value.positionMs)
+        assertEquals(3, exoIntro.mediaItemCount)
+        assertEquals("clip_intro", exoIntro.getMediaItemAt(0).mediaId)
+        assertEquals(Player.REPEAT_MODE_ALL, exoIntro.repeatMode)
     }
 
     private fun invokeBuildSource(

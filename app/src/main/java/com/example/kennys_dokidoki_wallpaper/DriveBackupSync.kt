@@ -917,6 +917,7 @@ internal object DriveBackupSync {
             val lastHash = prefs.getString(KEY_LAST_HASH, null)
 
             if (mode == BackupTriggerMode.AUTO_IF_CHANGED && hash == lastHash) {
+                CloudDirtyTracker.clearAutoBackupDirty(app)
                 return@withContext "unchanged"
             }
 
@@ -1076,5 +1077,6 @@ internal object DriveBackupSync {
             .putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis())
             .putString(KEY_LAST_HASH, hash)
             .apply()
+        CloudDirtyTracker.clearAutoBackupDirty(context)
     }
 }

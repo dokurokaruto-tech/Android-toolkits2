@@ -797,6 +797,11 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                     track = latestTrack,
                     previousTitle = previousTitle
                 )
+                CloudDirtyTracker.clearItem(
+                    this@MusicTrackDetailActivity,
+                    SyncDomain.MUSIC,
+                    "track:$trackId"
+                )
                 Toast.makeText(this@MusicTrackDetailActivity, "Drive へ反映しました: $remoteName", Toast.LENGTH_LONG).show()
                 finish()
             } catch (e: Exception) {
