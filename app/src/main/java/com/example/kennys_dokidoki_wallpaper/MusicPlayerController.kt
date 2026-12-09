@@ -1170,12 +1170,18 @@ object MusicPlayerController {
     fun onTrimMemory(level: Int) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             MusicTrackMemoryPool.clearStandby()
+            val cur = _state.value.currentTrack
+            val keepKeys = setOfNotNull(cur?.artPath, cur?.thumbPath)
+            MusicArtworkPreloadCache.evictStandby(keepKeys)
             runOnMain { releaseStandbyPlayer() }
         }
     }
 
     fun onLowMemory() {
         MusicTrackMemoryPool.clearStandby()
+        val cur = _state.value.currentTrack
+        val keepKeys = setOfNotNull(cur?.artPath, cur?.thumbPath)
+        MusicArtworkPreloadCache.evictStandby(keepKeys)
         runOnMain { releaseStandbyPlayer() }
     }
 
@@ -1187,6 +1193,7 @@ object MusicPlayerController {
             unregisterBecomingNoisyReceiver()
             releasePlayer()
             MusicTrackMemoryPool.clearAll()
+            MusicArtworkPreloadCache.clear()
             abandonAudioFocus()
             appContext?.let { MusicPlaybackService.stopIfRunning(it) }
             playHistory.clear()
@@ -1827,9 +1834,19 @@ object MusicPlayerController {
      * 次曲専用の待機 ExoPlayer に次の曲を裏で prepare()＆頭出し完了（一時停止状態）まで準備する。
      * 準備完了後はデコードも音声出力も止まるため、待機中のバッテリー消費はほぼゼロに抑えられる。
      */
+    private fun preloadAdjacentArtwork(state: MusicPlaybackState) {
+        val nextTrack = resolveNextPlayable(state)?.second
+        val prevTrack = resolvePrevPlayable(state)?.second
+        val targets = listOfNotNull(state.currentTrack, nextTrack, prevTrack)
+        if (targets.isNotEmpty()) {
+            MusicArtworkPreloadCache.preloadTracks(targets)
+        }
+    }
+
     private fun prepareStandbyNextPlayer() {
         val ctx = appContext ?: return
         val currentState = _state.value
+        preloadAdjacentArtwork(currentState)
         val (_, nextTrack) = resolveNextPlayable(currentState) ?: run {
             clearStandbyMedia()
             return

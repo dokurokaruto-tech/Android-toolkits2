@@ -12,6 +12,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import java.io.File
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 sealed class MusicWallpaperHit {
     data object None : MusicWallpaperHit()
@@ -144,8 +145,7 @@ internal class MusicWallpaperRenderer {
         }
     }
 
-    private var cachedArtPath: String? = null
-    private var cachedArtBitmap: Bitmap? = null
+    private var lastArtPreRounded: Boolean = false
     private var staticCacheKey: String? = null
     private var staticCacheBitmap: Bitmap? = null
     private var staticCacheTheme: MusicThemeColors? = null
@@ -256,7 +256,12 @@ internal class MusicWallpaperRenderer {
         artRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
 
         val artKey = track?.artPath ?: track?.thumbPath
-        val art = resolveArtBitmap(artKey)
+        val cornerPx = (layout.cornerRadiusDp * (unit / 360f)).coerceAtLeast(0f)
+        val artPx = artSize.roundToInt().coerceIn(64, MAX_ART_DECODE_PX)
+        MusicArtworkPreloadCache.updateTargetGeometry(artPx, cornerPx)
+        val cachedArt = MusicArtworkPreloadCache.getOrLoad(track, artKey, artPx, cornerPx)
+        val art = cachedArt?.bitmap
+        lastArtPreRounded = cachedArt != null
         val baseTheme = MusicColorExtractor.resolve(track, art)
         val theme = if (isFluid) {
             baseTheme.copy(foregroundArgb = 0xFFFFFFFF.toInt(), mutedForegroundArgb = 0xB8FFFFFF.toInt())
@@ -301,7 +306,12 @@ internal class MusicWallpaperRenderer {
         }
 
         val artKey = track?.artPath ?: track?.thumbPath
-        val art = resolveArtBitmap(artKey)
+        val cornerPx = (layout.cornerRadiusDp * (unit / 360f)).coerceAtLeast(0f)
+        val artPx = artSize.roundToInt().coerceIn(64, MAX_ART_DECODE_PX)
+        MusicArtworkPreloadCache.updateTargetGeometry(artPx, cornerPx)
+        val cachedArt = MusicArtworkPreloadCache.getOrLoad(track, artKey, artPx, cornerPx)
+        val art = cachedArt?.bitmap
+        lastArtPreRounded = cachedArt != null
         val baseTheme = MusicColorExtractor.resolve(track, art)
         val theme = if (isFluid) {
             baseTheme.copy(foregroundArgb = 0xFFFFFFFF.toInt(), mutedForegroundArgb = 0xB8FFFFFF.toInt())
@@ -422,9 +432,7 @@ internal class MusicWallpaperRenderer {
     }
 
     fun release() {
-        cachedArtBitmap?.recycle()
-        cachedArtBitmap = null
-        cachedArtPath = null
+        lastArtPreRounded = false
         staticCacheBitmap?.recycle()
         staticCacheBitmap = null
         staticCacheKey = null
@@ -523,12 +531,16 @@ internal class MusicWallpaperRenderer {
             return
         }
 
-        val save = canvas.save()
-        val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
-        canvas.clipPath(clip)
-        val src = centerCropSrc(art.width, art.height)
-        canvas.drawBitmap(art, src, rect, artPaint)
-        canvas.restoreToCount(save)
+        if (lastArtPreRounded) {
+            canvas.drawBitmap(art, null, rect, artPaint)
+        } else {
+            val save = canvas.save()
+            val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+            canvas.clipPath(clip)
+            val src = centerCropSrc(art.width, art.height)
+            canvas.drawBitmap(art, src, rect, artPaint)
+            canvas.restoreToCount(save)
+        }
     }
 
     private fun drawDynamicControls(
@@ -792,36 +804,5 @@ internal class MusicWallpaperRenderer {
         return Rect(left, top, left + edge, top + edge)
     }
 
-    private fun resolveArtBitmap(path: String?): Bitmap? {
-        if (path == cachedArtPath && cachedArtBitmap?.isRecycled == false) {
-            return cachedArtBitmap
-        }
-        // RenderThread が前フレームのジャケット Bitmap を参照している可能性があるため手動 recycle() しない
-        cachedArtBitmap = null
-        cachedArtPath = path
-        if (path.isNullOrBlank()) {
-            return null
-        }
-        val file = File(path)
-        if (!file.isFile) {
-            return null
-        }
-        val decoded = decodeSampled(file)
-        cachedArtBitmap = decoded
-        return decoded
-    }
 
-    private fun decodeSampled(file: File): Bitmap? {
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-            var sample = 1
-            while (maxDim / sample > MAX_ART_DECODE_PX) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-        }.getOrNull()
-    }
 }
