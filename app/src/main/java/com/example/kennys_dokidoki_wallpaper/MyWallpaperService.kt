@@ -166,6 +166,7 @@ class MyWallpaperService : WallpaperService() {
         private var downY = 0f
         private var downTime = 0L
         private var musicDownHandled = false
+        private var musicSeeking = false
         private val TOUCH_TOLERANCE = 50f
         private var lastTapTime = 0L
         
@@ -371,8 +372,9 @@ class MyWallpaperService : WallpaperService() {
                         downY = it.y
                         downTime = System.currentTimeMillis()
                         musicDownHandled = false
+                        musicSeeking = false
 
-                        // 再生/停止・前へ・次への3ボタンは指が触れた瞬間（ACTION_DOWN）に即時発火する
+                        // 再生/停止・前へ・次へ・シークバーは指が触れた瞬間（ACTION_DOWN）に即時発火する
                         if (activeSourceKind == WallpaperSourceKind.MUSIC &&
                             tapCount == 0 &&
                             !isRecentsObstructingMusicTap()
@@ -380,6 +382,7 @@ class MyWallpaperService : WallpaperService() {
                             val hit = musicRenderer.hitTest(downX, downY)
                             if (isInstantDownMusicHit(hit)) {
                                 musicDownHandled = true
+                                musicSeeking = hit is MusicWallpaperHit.Seek
                                 executeMusicHit(hit)
                                 return
                             }
@@ -414,6 +417,12 @@ class MyWallpaperService : WallpaperService() {
                     }
                     MotionEvent.ACTION_MOVE -> {
                         if (musicDownHandled) {
+                            if (musicSeeking) {
+                                val moveHit = musicRenderer.hitTest(it.x, it.y)
+                                if (moveHit is MusicWallpaperHit.Seek) {
+                                    executeMusicHit(moveHit)
+                                }
+                            }
                             return
                         }
                         if (toolFinder != null) {
@@ -433,6 +442,7 @@ class MyWallpaperService : WallpaperService() {
                         longPressRunnable?.let { r -> tapHandler.removeCallbacks(r); longPressRunnable = null }
                         if (musicDownHandled) {
                             musicDownHandled = false
+                            musicSeeking = false
                             tapCount = 0
                             return
                         }
@@ -1859,7 +1869,8 @@ class MyWallpaperService : WallpaperService() {
         private fun isInstantDownMusicHit(hit: MusicWallpaperHit): Boolean {
             return hit == MusicWallpaperHit.PlayPause ||
                 hit == MusicWallpaperHit.Previous ||
-                hit == MusicWallpaperHit.Next
+                hit == MusicWallpaperHit.Next ||
+                hit is MusicWallpaperHit.Seek
         }
 
         private fun handleMusicTap(x: Float, y: Float): Boolean {
