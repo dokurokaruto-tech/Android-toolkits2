@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Kenny\'s wallpaper toolkits</string>
+    <string name="app_name">LunarTerminal</string>
     <string name="settings_double_tap_title">ダブルタップで画像を切り替える</string>
     <string name="add_album">アルバムを追加</string>
     <string name="album_info_format">%1$d枚 %2$s\n(%3$s)</string>

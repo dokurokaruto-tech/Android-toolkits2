@@ -64,7 +64,7 @@ jobs:
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION_NAME}-b${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "apk_name=LunarTune-v${VERSION_NAME}-b${VERSION_CODE}.apk" >> "$GITHUB_OUTPUT"
+          echo "apk_name=LunarTerminal-v${VERSION_NAME}-b${VERSION_CODE}.apk" >> "$GITHUB_OUTPUT"
           echo "Detected version: v${VERSION_NAME} (build ${VERSION_CODE})"
 
       - name: Build Debug APK
@@ -88,7 +88,7 @@ jobs:
           CUSTOM_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
           TAG="${{ steps.version.outputs.tag }}"
-          TITLE="LunarTune v${{ steps.version.outputs.name }} (build ${{ steps.version.outputs.code }})"
+          TITLE="LunarTerminal v${{ steps.version.outputs.name }} (build ${{ steps.version.outputs.code }})"
           APK="${{ steps.version.outputs.apk_name }}"
           COMMIT_MSG=$(git log -1 --pretty=%s)
           NOTES="${CUSTOM_NOTES:-Automated build from commit ${GITHUB_SHA::7}: ${COMMIT_MSG}}"
