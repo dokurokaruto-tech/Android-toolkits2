@@ -4,12 +4,15 @@ plugins {
     alias(libs.plugins.kotlin.android) apply false
 }
 
-// Googleドライブ同期によるファイルロック（Unable to delete directory）を防ぐため、
-// ビルド出力先（build/）だけをローカルSSD側へ退避する。
-val externalBuildRoot = System.getenv("LOCALAPPDATA")
-    ?.takeIf { it.isNotBlank() }
-    ?.let { file("$it/AndroidBuild/${rootProject.name}") }
-    ?: file("${System.getProperty("java.io.tmpdir")}/AndroidBuild/${rootProject.name}")
+// Googleドライブ同期フォルダ（D:\Drive\...）によるファイルロックを防ぐため、
+// プロジェクトと同一ドライブ直下の同期外フォルダ（例: D:\AndroidBuild\...）へビルド出力先を退避する。
+// ※ C:\ と D:\ のように別ドライブにすると AGP の generateDebugUnitTestConfig が相対パス解決に失敗するため同一ルートを使う。
+val projectDriveRoot = rootProject.projectDir.toPath().root?.toFile()
+val externalBuildRoot = if (projectDriveRoot != null) {
+    projectDriveRoot.resolve("AndroidBuild").resolve(rootProject.name)
+} else {
+    file("${System.getProperty("java.io.tmpdir")}/AndroidBuild/${rootProject.name}")
+}
 
 layout.buildDirectory.set(externalBuildRoot.resolve("root"))
 subprojects {
