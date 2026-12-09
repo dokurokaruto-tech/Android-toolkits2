@@ -2,7 +2,9 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.app.Dialog
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -15,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.DrawableRes
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -68,13 +71,38 @@ internal object SettingsHubBuilder {
 
         fun rebuildGrid() {
             scrollBody.removeAllViews()
-            scrollBody.addView(TextView(context).apply {
+            val versionLabel = resolveVersionLabel(context)
+            val titleRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (4 * dp).toInt()
+                }
+            }
+            titleRow.addView(TextView(context).apply {
                 text = "設定"
                 textSize = 30f
                 setTextColor(COLOR_TEXT_PRIMARY)
                 setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
-                setPadding((4 * dp).toInt(), 0, 0, (4 * dp).toInt())
+                setPadding((4 * dp).toInt(), 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
+            titleRow.addView(TextView(context).apply {
+                text = versionLabel
+                textSize = 12f
+                setTextColor(COLOR_TEXT_SECONDARY)
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                background = GradientDrawable().apply {
+                    cornerRadius = 10 * dp
+                    setColor(COLOR_CARD)
+                    setStroke((1f * dp).toInt().coerceAtLeast(1), COLOR_BORDER)
+                }
+                setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+            })
+            scrollBody.addView(titleRow)
             scrollBody.addView(TextView(context).apply {
                 text = "クラウド・保存先・AI・操作をカテゴリごとにまとめています"
                 textSize = 13f
@@ -114,6 +142,37 @@ internal object SettingsHubBuilder {
                 scrollBody.addView(row)
                 idx += 2
             }
+
+            // 下部にもアプリバージョン情報を表示
+            scrollBody.addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = 16 * dp
+                    setColor(COLOR_CARD)
+                    setStroke((1f * dp).toInt().coerceAtLeast(1), COLOR_BORDER)
+                }
+                setPadding((16 * dp).toInt(), (13 * dp).toInt(), (16 * dp).toInt(), (13 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = (4 * dp).toInt()
+                }
+                addView(TextView(context).apply {
+                    text = "アプリバージョン"
+                    textSize = 14f
+                    setTextColor(COLOR_TEXT_PRIMARY)
+                    setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                addView(TextView(context).apply {
+                    text = versionLabel
+                    textSize = 13.5f
+                    setTextColor(COLOR_TEXT_SECONDARY)
+                    setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+                })
+            })
         }
 
         rebuildGrid()
@@ -361,5 +420,21 @@ internal object SettingsHubBuilder {
             })
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun resolveVersionLabel(context: Context): String {
+        return runCatching {
+            val pm = context.packageManager
+            val pkg = context.packageName
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
+            }
+            val name = info.versionName.orEmpty().ifBlank { "1.0" }
+            val code = PackageInfoCompat.getLongVersionCode(info)
+            "v$name (build $code)"
+        }.getOrDefault("v1.0")
     }
 }
