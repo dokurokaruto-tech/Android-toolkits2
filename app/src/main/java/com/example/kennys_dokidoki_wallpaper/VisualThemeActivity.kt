@@ -1,0 +1,501 @@
+package com.example.kennys_dokidoki_wallpaper
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.util.Locale
+
+/**
+ * Drive 同期済みのカスタムビジュアルテーマ（Three.js 3D デスク等）を
+ * 縦画面・フルスクリーン WebView でホストする Activity。
+ *
+ * - ローカルイラストをダウンサンプリングして `https://lunar.local/thumb?i=<idx>` で高速配信
+ * - 常に画面上部に安全な脱出用バー（ホームへ戻る / デフォルト一覧UI / テーマ切替）を配置
+ */
+class VisualThemeActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var topOverlayBar: LinearLayout
+    private lateinit var errorBanner: LinearLayout
+    private lateinit var errorBannerText: TextView
+
+    private var activeThemeId: String = LunarThemeManager.THEME_ID_DEFAULT
+    private var orderedImages: List<ImageEntry> = emptyList()
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        DataManager.loadData(this)
+        TagManager.loadTags(this)
+        refreshOrderedImages()
+
+        activeThemeId = LunarThemeManager.getActiveVisualThemeId(this)
+        if (!LunarThemeManager.hasActiveVisualTheme(this)) {
+            openDefaultVisualAndFinish()
+            return
+        }
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0B0A10"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#0B0A10"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                cacheMode = WebSettings.LOAD_DEFAULT
+                mediaPlaybackRequiresUserGesture = false
+                allowFileAccess = false
+                allowContentAccess = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
+            addJavascriptInterface(VisualJsBridge(), "LunarVisual")
+            webViewClient = createThemeWebViewClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        val msg = consoleMessage.message().orEmpty()
+                        runOnUiThread {
+                            errorBannerText.text = "テーマ実行エラー: ${msg.take(120)}"
+                            errorBanner.visibility = View.VISIBLE
+                        }
+                    }
+                    return super.onConsoleMessage(consoleMessage)
+                }
+            }
+        }
+        root.addView(webView)
+
+        // 常時アクセス可能なネイティブ安全バー（戻る / 一覧UI / テーマ）
+        topOverlayBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(6))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        }
+
+        topOverlayBar.addView(createOverlayPill("‹ ホーム") { finish() })
+        topOverlayBar.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        topOverlayBar.addView(createOverlayPill("一覧UI") { openDefaultVisual() }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+        })
+        topOverlayBar.addView(createOverlayPill("テーマ") { openThemePicker() })
+        root.addView(topOverlayBar)
+
+        // 万が一テーマJSが落ちた場合のフォールバックバナー
+        errorBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#E62A1216"))
+                setStroke(dp(1), Color.parseColor("#FA2D48"))
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            ).apply {
+                topMargin = dp(64)
+                marginStart = dp(14)
+                marginEnd = dp(14)
+            }
+        }
+        errorBannerText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#FFD6DC"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        errorBanner.addView(errorBannerText)
+        errorBanner.addView(TextView(this).apply {
+            text = "標準UIへ"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#FA2D48"))
+            }
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { openDefaultVisualAndFinish() }
+        })
+        root.addView(errorBanner)
+
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(topOverlayBar) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(dp(12) + bars.left, dp(8) + bars.top, dp(12) + bars.right, dp(6))
+            (errorBanner.layoutParams as FrameLayout.LayoutParams).topMargin = bars.top + dp(58)
+            insets
+        }
+
+        loadActiveTheme()
+    }
+
+    private fun loadActiveTheme() {
+        errorBanner.visibility = View.GONE
+        activeThemeId = LunarThemeManager.getActiveVisualThemeId(this)
+        if (!LunarThemeManager.hasActiveVisualTheme(this)) {
+            openDefaultVisualAndFinish()
+            return
+        }
+        webView.loadUrl("https://lunar.local/theme/index.html")
+    }
+
+    private fun refreshOrderedImages() {
+        val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val isSortAscending = prefs.getBoolean("sort_ascending", true)
+        val list = DataManager.allImages.toMutableList()
+        if (!isSortAscending) {
+            list.reverse()
+        }
+        DataManager.pinCurrentWallpaperFirst(this, list)
+        orderedImages = list
+    }
+
+    private fun createThemeWebViewClient(): WebViewClient {
+        return object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url ?: return null
+                if (uri.host != "lunar.local") {
+                    return null
+                }
+                val path = uri.path.orEmpty()
+                return when {
+                    path.startsWith("/theme/") -> serveThemeFile(path.removePrefix("/theme/"))
+                    path == "/thumb" -> serveImageThumb(uri)
+                    path == "/set-cover" -> serveSetCover(uri)
+                    else -> emptyNotFound()
+                }
+            }
+        }
+    }
+
+    private fun serveThemeFile(relativePath: String): WebResourceResponse {
+        val cleanRel = relativePath.trimStart('/').ifEmpty { "index.html" }
+        if (cleanRel.contains("..")) return emptyNotFound()
+        val themeDir = LunarThemeManager.getVisualThemeDir(this, activeThemeId)
+        val file = File(themeDir, cleanRel)
+        if (!file.isFile) return emptyNotFound()
+
+        val mime = when (file.extension.lowercase(Locale.US)) {
+            "html", "htm" -> "text/html"
+            "js", "mjs" -> "application/javascript"
+            "css" -> "text/css"
+            "json" -> "application/json"
+            "svg" -> "image/svg+xml"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            else -> "application/octet-stream"
+        }
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "no-cache"
+        )
+        return WebResourceResponse(mime, "UTF-8", 200, "OK", headers, FileInputStream(file))
+    }
+
+    private fun serveImageThumb(uri: Uri): WebResourceResponse {
+        val index = uri.getQueryParameter("i")?.toIntOrNull() ?: return emptyNotFound()
+        val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 512).coerceIn(128, 1024)
+        val entry = orderedImages.getOrNull(index) ?: return emptyNotFound()
+        return decodeUriToJpegResponse(entry.displayUri, maxSize)
+    }
+
+    private fun serveSetCover(uri: Uri): WebResourceResponse {
+        val setName = uri.getQueryParameter("name").orEmpty()
+        val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 384).coerceIn(128, 768)
+        val set = DataManager.imageSetList.firstOrNull { it.name == setName } ?: return emptyNotFound()
+        val firstMatch = set.filterImages(orderedImages).firstOrNull() ?: return emptyNotFound()
+        return decodeUriToJpegResponse(firstMatch.displayUri, maxSize)
+    }
+
+    private fun decodeUriToJpegResponse(imageUri: Uri, maxDim: Int): WebResourceResponse {
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            openImageStream(imageUri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return emptyNotFound()
+
+            var sample = 1
+            while (srcW / sample > maxDim * 2 || srcH / sample > maxDim * 2) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val decoded = openImageStream(imageUri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return emptyNotFound()
+
+            val finalBitmap = if (decoded.width > maxDim || decoded.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, w, h, true)
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            } else {
+                decoded
+            }
+
+            val baos = ByteArrayOutputStream()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+            finalBitmap.recycle()
+            val bytes = baos.toByteArray()
+            val headers = mapOf(
+                "Access-Control-Allow-Origin" to "*",
+                "Cache-Control" to "max-age=60"
+            )
+            WebResourceResponse("image/jpeg", null, 200, "OK", headers, ByteArrayInputStream(bytes))
+        } catch (_: Exception) {
+            emptyNotFound()
+        }
+    }
+
+    private fun openImageStream(uri: Uri) = when (uri.scheme?.lowercase(Locale.US)) {
+        "file" -> uri.path?.let { File(it) }?.takeIf { it.isFile }?.let { FileInputStream(it) }
+        else -> contentResolver.openInputStream(uri)
+    }
+
+    private fun emptyNotFound(): WebResourceResponse {
+        return WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            404,
+            "Not Found",
+            mapOf("Access-Control-Allow-Origin" to "*"),
+            ByteArrayInputStream(ByteArray(0))
+        )
+    }
+
+    private fun createOverlayPill(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#F5F5F7"))
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#AA14141A"))
+                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+            }
+            setPadding(dp(13), dp(7), dp(13), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun openDefaultVisual() {
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .putExtra(HomeSection.EXTRA_KEY, HomeSection.VISUAL.name)
+        )
+    }
+
+    private fun openDefaultVisualAndFinish() {
+        openDefaultVisual()
+        finish()
+    }
+
+    private fun openThemePicker() {
+        LunarThemeManager.showThemePickerDialog(this) {
+            if (LunarThemeManager.hasActiveVisualTheme(this)) {
+                loadActiveTheme()
+            } else {
+                openDefaultVisualAndFinish()
+            }
+        }
+    }
+
+    private fun dp(v: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    override fun onResume() {
+        super.onResume()
+        refreshOrderedImages()
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
+    }
+
+    override fun onPause() {
+        if (::webView.isInitialized) {
+            webView.onPause()
+            webView.pauseTimers()
+        }
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (::webView.isInitialized) {
+            webView.stopLoading()
+            webView.removeJavascriptInterface("LunarVisual")
+            webView.destroy()
+        }
+        super.onDestroy()
+    }
+
+    private inner class VisualJsBridge {
+
+        @JavascriptInterface
+        fun getVisualDataJson(): String {
+            refreshOrderedImages()
+            val root = JSONObject()
+            val themeMeta = LunarThemeManager.getActiveThemeMeta(this@VisualThemeActivity)
+            root.put("themeId", activeThemeId)
+            root.put("themeName", themeMeta?.name ?: activeThemeId)
+            root.put("totalImages", orderedImages.size)
+
+            val activeWallpaperUri = DataManager.getActiveWallpaperImage(this@VisualThemeActivity, false)?.uri?.toString()
+            val activeIndex = orderedImages.indexOfFirst { it.uri.toString() == activeWallpaperUri }.coerceAtLeast(0)
+            root.put("activeWallpaperIndex", if (orderedImages.isEmpty()) -1 else activeIndex)
+
+            val imagesArr = JSONArray()
+            val limit = minOf(orderedImages.size, 150)
+            for (i in 0 until limit) {
+                val entry = orderedImages[i]
+                val obj = JSONObject()
+                obj.put("index", i)
+                obj.put("thumbUrl", "https://lunar.local/thumb?i=$i&max=480")
+                obj.put("description", entry.description.orEmpty())
+                obj.put("isActive", entry.isActive)
+                val tagsArr = JSONArray()
+                entry.tags.sorted().forEach { tagsArr.put(it) }
+                obj.put("tags", tagsArr)
+                imagesArr.put(obj)
+            }
+            root.put("images", imagesArr)
+
+            val setsArr = JSONArray()
+            DataManager.imageSetList.forEach { set ->
+                val matched = set.filterImages(orderedImages)
+                val setObj = JSONObject()
+                setObj.put("name", set.name)
+                setObj.put("count", matched.size)
+                setObj.put("isActive", set.isActive)
+                setObj.put("usage", set.usage.name)
+                setObj.put("coverUrl", "https://lunar.local/set-cover?name=${Uri.encode(set.name)}&max=384")
+                val tagArr = JSONArray()
+                set.targetTags.sorted().forEach { tagArr.put(it) }
+                setObj.put("tags", tagArr)
+                val sampleIdxArr = JSONArray()
+                matched.take(24).forEach { m ->
+                    val idx = orderedImages.indexOfFirst { it.uri == m.uri }
+                    if (idx >= 0) sampleIdxArr.put(idx)
+                }
+                setObj.put("sampleIndices", sampleIdxArr)
+                setsArr.put(setObj)
+            }
+            root.put("sets", setsArr)
+            root.put("pins", runCatching { JSONObject(LunarThemeManager.getDeskPinsJson(this@VisualThemeActivity)) }.getOrDefault(JSONObject()))
+            return root.toString()
+        }
+
+        @JavascriptInterface
+        fun saveDeskPin(slotKey: String, imageIndex: Int) {
+            LunarThemeManager.saveDeskPin(this@VisualThemeActivity, slotKey, imageIndex)
+        }
+
+        @JavascriptInterface
+        fun openImagePreview(albumName: String, startIndex: Int) {
+            runOnUiThread {
+                val intent = Intent(this@VisualThemeActivity, ImagePreviewActivity::class.java).apply {
+                    putExtra("ALBUM_NAME", albumName)
+                    putExtra("START_INDEX", startIndex.coerceAtLeast(0))
+                }
+                startActivity(intent)
+            }
+        }
+
+        @JavascriptInterface
+        fun openDefaultVisual() {
+            runOnUiThread {
+                this@VisualThemeActivity.openDefaultVisual()
+            }
+        }
+
+        @JavascriptInterface
+        fun openThemePicker() {
+            runOnUiThread {
+                this@VisualThemeActivity.openThemePicker()
+            }
+        }
+
+        @JavascriptInterface
+        fun showToast(message: String) {
+            runOnUiThread {
+                Toast.makeText(this@VisualThemeActivity, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        @JavascriptInterface
+        fun close() {
+            runOnUiThread { finish() }
+        }
+    }
+}

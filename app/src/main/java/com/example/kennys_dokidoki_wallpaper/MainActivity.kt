@@ -3592,11 +3592,19 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             ),
             SettingsCategorySpec(
                 title = "操作・3D表示",
-                subtitle = "タップ操作・three.js・省電力",
+                subtitle = "テーマ・タップ操作・three.js",
                 iconRes = R.drawable.ic_settings_controls,
                 accentColor = SettingsHubBuilder.ACCENT_CONTROLS,
                 rows = {
                     listOf(
+                        SettingsRowSpec(
+                            "テーマ・UIプリセット",
+                            LunarThemeManager.buildActiveThemeSummary(this)
+                        ) {
+                            LunarThemeManager.showThemePickerDialog(this) {
+                                SettingsHubBuilder.refreshRootView(settingsLayout)
+                            }
+                        },
                         SettingsRowSpec("タップ操作のカスタム設定", "壁紙タップ時のアクションを割り当て") {
                             startActivity(Intent(this, TapSettingsActivity::class.java))
                         },
