@@ -36,12 +36,12 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
 
-# --- パラメータ既定値（日本語を含むためスクリプト本体側で設定する） -------------
+# --- パラメータ既定値 -------------------------------------------------------
 if ([string]::IsNullOrWhiteSpace($RepoDir)) {
     $RepoDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 }
 if ([string]::IsNullOrWhiteSpace($OutZip)) {
-    $OutZip = 'D:\Drive\ソフトウェア\github\Android-toolkits2-src.zip'
+    $OutZip = 'D:\Drive\software\github\Android-toolkits2-src.zip'
 }
 
 # --- 除外ルール ---------------------------------------------------------------
