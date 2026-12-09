@@ -30,7 +30,7 @@ internal object MusicPlaybackStateStore {
 
     private const val DIR_MUSIC = "music"
     private const val FILE_PLAYBACK_STATE = "playback_state.json"
-    private const val DEFAULT_QUEUE_LABEL = "Local Songs"
+    private const val DEFAULT_QUEUE_LABEL = "All Songs"
 
     private const val KEY_QUEUE_IDS = "queueTrackIds"
     private const val KEY_ORIGINAL_QUEUE_IDS = "originalQueueTrackIds"

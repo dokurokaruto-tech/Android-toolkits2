@@ -32,12 +32,15 @@ internal object MusicAudioVisualizer {
     private const val SETTLE_EPSILON = 0.008f
     private const val DB_FLOOR = 6.0
     private const val DB_RANGE = 38.0
+    private const val FFT_STALE_TIMEOUT_MS = 280L
+    private const val FFT_REATTACH_STALE_MS = 700L
 
     private val lock = Any()
     private var visualizer: Visualizer? = null
     private var attachedSessionId: Int = -1
     private var capturing = false
     private var lastSampleMs: Long = 0L
+    private var lastFftUptimeMs: Long = 0L
 
     private val targetBands = FloatArray(BAND_COUNT)
     private val currentBands = FloatArray(BAND_COUNT)
@@ -71,12 +74,27 @@ internal object MusicAudioVisualizer {
             return
         }
         synchronized(lock) {
-            if (visualizer != null && attachedSessionId == audioSessionId) {
-                runCatching { visualizer?.enabled = true }
-                capturing = true
-                lastSampleMs = SystemClock.uptimeMillis()
-                _active.value = true
-                return
+            val now = SystemClock.uptimeMillis()
+            val existing = visualizer
+            if (existing != null && attachedSessionId == audioSessionId) {
+                val stalledWhileCapturing = capturing &&
+                    lastFftUptimeMs > 0L &&
+                    (now - lastFftUptimeMs) > FFT_REATTACH_STALE_MS
+                val reEnabled = !stalledWhileCapturing && runCatching {
+                    if (!existing.enabled) {
+                        existing.enabled = true
+                    }
+                    true
+                }.getOrDefault(false)
+                if (reEnabled) {
+                    if (!capturing) {
+                        lastFftUptimeMs = now
+                    }
+                    capturing = true
+                    lastSampleMs = now
+                    _active.value = true
+                    return
+                }
             }
             releaseHardwareLocked()
             try {
@@ -112,12 +130,19 @@ internal object MusicAudioVisualizer {
                 visualizer = v
                 attachedSessionId = audioSessionId
                 capturing = true
-                lastSampleMs = SystemClock.uptimeMillis()
+                targetBands.fill(0f)
+                val startedAt = SystemClock.uptimeMillis()
+                lastSampleMs = startedAt
+                lastFftUptimeMs = startedAt
                 _active.value = true
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to start audio visualizer: ${e.message}")
                 releaseHardwareLocked()
                 capturing = false
+                targetBands.fill(0f)
+                if (!hasResidualEnergyLocked()) {
+                    _active.value = false
+                }
             }
         }
     }
@@ -176,17 +201,24 @@ internal object MusicAudioVisualizer {
             }
             lastSampleMs = now
 
+            // AudioFlinger のセッション切替や連打で FFT コールバックが一時途切れた場合、
+            // 直前の波形値でバーが空中フリーズするのを防ぐため 280ms 超で 0 へ減衰させる。
+            val fftStale = capturing &&
+                lastFftUptimeMs > 0L &&
+                (now - lastFftUptimeMs) > FFT_STALE_TIMEOUT_MS
+            val effectiveCapturing = capturing && !fftStale
+
             val attackAlpha = 1f - exp(-ATTACK_RATE_PER_SEC * dtSec)
-            val decayRate = if (capturing) PLAY_DECAY_RATE_PER_SEC else PAUSE_DECAY_RATE_PER_SEC
+            val decayRate = if (effectiveCapturing) PLAY_DECAY_RATE_PER_SEC else PAUSE_DECAY_RATE_PER_SEC
             val decayAlpha = 1f - exp(-decayRate * dtSec)
 
             var anyAboveZero = false
             for (i in 0 until count) {
-                val target = if (capturing) targetBands[i] else 0f
+                val target = if (effectiveCapturing) targetBands[i] else 0f
                 val prev = currentBands[i]
                 val alpha = if (target > prev) attackAlpha else decayAlpha
                 var next = prev + (target - prev) * alpha
-                if (!capturing && next < SETTLE_EPSILON) {
+                if (!effectiveCapturing && next < SETTLE_EPSILON) {
                     next = 0f
                 }
                 if (next >= SETTLE_EPSILON) {
@@ -248,6 +280,7 @@ internal object MusicAudioVisualizer {
             if (!capturing) {
                 return
             }
+            lastFftUptimeMs = SystemClock.uptimeMillis()
             ensureBinLutLocked(binCount)
             for (band in 0 until BAND_COUNT) {
                 val startBin = binStarts[band]
@@ -266,6 +299,23 @@ internal object MusicAudioVisualizer {
                 val tilt = 0.85f + 0.30f * (band.toFloat() / BAND_COUNT.toFloat())
                 targetBands[band] = (norm * tilt).coerceIn(0f, 1f)
             }
+        }
+    }
+
+    internal fun seedStateForTest(
+        targetValue: Float,
+        currentValue: Float,
+        lastFftAgeMs: Long,
+        isCapturing: Boolean = true
+    ) {
+        synchronized(lock) {
+            val now = SystemClock.uptimeMillis()
+            capturing = isCapturing
+            targetBands.fill(targetValue)
+            currentBands.fill(currentValue)
+            lastSampleMs = now - 50L
+            lastFftUptimeMs = now - lastFftAgeMs
+            _active.value = isCapturing || currentValue >= SETTLE_EPSILON
         }
     }
 }

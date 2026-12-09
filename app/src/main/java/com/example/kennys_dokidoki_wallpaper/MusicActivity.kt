@@ -300,7 +300,7 @@ class MusicActivity : AppCompatActivity() {
             onTrackClick = { _, list, idx ->
                 val label = when (val screen = detailScreen) {
                     is DetailScreen.Tag -> "#${screen.tagName}"
-                    else -> "Local Songs"
+                    else -> "All Songs"
                 }
                 MusicPlayerController.playQueue(this, list, idx, queueLabel = label)
             },
@@ -959,9 +959,9 @@ class MusicActivity : AppCompatActivity() {
     private fun playDetailTracks(shuffled: Boolean) {
         val snap = MusicLibraryStore.snapshot.value
         val (tracks, label) = when (val screen = detailScreen) {
-            DetailScreen.LocalSongs -> snap.tracks to "Local Songs"
+            DetailScreen.LocalSongs -> snap.tracks to "All Songs"
             is DetailScreen.Tag -> snap.tracksWithTag(screen.tagName) to "#${screen.tagName}"
-            else -> emptyList<MusicTrack>() to "Local Songs"
+            else -> emptyList<MusicTrack>() to "All Songs"
         }
         if (tracks.isEmpty()) {
             return

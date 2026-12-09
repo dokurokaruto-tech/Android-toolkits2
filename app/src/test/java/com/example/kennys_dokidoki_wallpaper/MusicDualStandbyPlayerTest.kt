@@ -2,12 +2,16 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
 import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -17,6 +21,7 @@ import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = KennysApplication::class)
+@OptIn(UnstableApi::class)
 class MusicDualStandbyPlayerTest {
 
     @After
@@ -61,27 +66,115 @@ class MusicDualStandbyPlayerTest {
             val standbyIdField = MusicPlayerController::class.java.getDeclaredField("standbyTrackId").apply {
                 isAccessible = true
             }
-            assertNotNull("Standby ExoPlayer should be pre-warmed for next track", standbyField.get(MusicPlayerController))
+            val prevStandbyField = MusicPlayerController::class.java.getDeclaredField("prevStandbyExoPlayer").apply {
+                isAccessible = true
+            }
+            val prevStandbyIdField = MusicPlayerController::class.java.getDeclaredField("prevStandbyTrackId").apply {
+                isAccessible = true
+            }
+            assertNotNull("Next standby ExoPlayer should be pre-warmed", standbyField.get(MusicPlayerController))
             assertEquals("ds2", standbyIdField.get(MusicPlayerController))
+            assertNotNull("Prev standby ExoPlayer should be pre-warmed", prevStandbyField.get(MusicPlayerController))
+            assertEquals("ds3", prevStandbyIdField.get(MusicPlayerController))
 
-            // Reordering t3 to index 1 updates standby target to ds3
+            // Reordering t3 to index 1 updates next standby target to ds3 and prev standby target to ds2
             MusicPlayerController.moveQueueItem(fromIndex = 2, toIndex = 1)
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals("ds3", standbyIdField.get(MusicPlayerController))
+            assertEquals("ds2", prevStandbyIdField.get(MusicPlayerController))
 
-            // Low memory releases standby player without crashing active playback
+            // Low memory releases both standby players without crashing active playback
             MusicPlayerController.onLowMemory()
             shadowOf(Looper.getMainLooper()).idle()
             assertNull(standbyField.get(MusicPlayerController))
             assertNull(standbyIdField.get(MusicPlayerController))
+            assertNull(prevStandbyField.get(MusicPlayerController))
+            assertNull(prevStandbyIdField.get(MusicPlayerController))
 
             // Stop cleans up cleanly
             MusicPlayerController.stop()
             shadowOf(Looper.getMainLooper()).idle()
             assertNull(standbyField.get(MusicPlayerController))
+            assertNull(prevStandbyField.get(MusicPlayerController))
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+
+    @Test
+    fun tripleStandby_allPlayersShareSingleAudioSessionId() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_shared_sid_${System.nanoTime()}").apply { mkdirs() }
+        val f1 = File(tmpDir, "sid1.ogg").apply { writeBytes(ByteArray(1024) { 0x11 }) }
+        val f2 = File(tmpDir, "sid2.ogg").apply { writeBytes(ByteArray(1024) { 0x22 }) }
+        val f3 = File(tmpDir, "sid3.ogg").apply { writeBytes(ByteArray(1024) { 0x33 }) }
+        val t1 = track("sid1", f1)
+        val t2 = track("sid2", f2)
+        val t3 = track("sid3", f3)
+        try {
+            MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 0)
+            awaitActiveTrack("sid1")
+
+            val exo = MusicPlayerController::class.java.getDeclaredField("exoPlayer")
+                .apply { isAccessible = true }.get(MusicPlayerController) as ExoPlayer
+            val standby = MusicPlayerController::class.java.getDeclaredField("standbyExoPlayer")
+                .apply { isAccessible = true }.get(MusicPlayerController) as ExoPlayer
+            val prevStandby = MusicPlayerController::class.java.getDeclaredField("prevStandbyExoPlayer")
+                .apply { isAccessible = true }.get(MusicPlayerController) as ExoPlayer
+
+            assertEquals(exo.audioSessionId, standby.audioSessionId)
+            assertEquals(exo.audioSessionId, prevStandby.audioSessionId)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sessionPlayerStop_preservesQueueOrderAndAllSongsLabel() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_session_stop_${System.nanoTime()}").apply { mkdirs() }
+        val f1 = File(tmpDir, "st1.ogg").apply { writeBytes(ByteArray(1024) { 0x11 }) }
+        val f2 = File(tmpDir, "st2.ogg").apply { writeBytes(ByteArray(1024) { 0x22 }) }
+        val f3 = File(tmpDir, "st3.ogg").apply { writeBytes(ByteArray(1024) { 0x33 }) }
+        val t1 = track("st1", f1)
+        val t2 = track("st2", f2)
+        val t3 = track("st3", f3)
+        try {
+            MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 1, queueLabel = "All Songs")
+            awaitActiveTrack("st2")
+
+            val exo = MusicPlayerController::class.java.getDeclaredField("exoPlayer")
+                .apply { isAccessible = true }.get(MusicPlayerController) as ExoPlayer
+            val sessionPlayer = MusicSessionPlayer(context, exo)
+            sessionPlayer.stop()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val state = MusicPlayerController.state.value
+            assertFalse("Session stop should pause playback", state.isPlaying)
+            assertEquals("All Songs", state.queueLabel)
+            assertEquals(listOf("st1", "st2", "st3"), state.queue.map { it.id })
+            assertEquals("st2", state.currentTrack?.id)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun audioVisualizer_staleFftDecaysToZeroInsteadOfFreezing() {
+        MusicAudioVisualizer.seedStateForTest(
+            targetValue = 0.85f,
+            currentValue = 0.85f,
+            lastFftAgeMs = 1_000L,
+            isCapturing = true
+        )
+        val out = FloatArray(MusicAudioVisualizer.BAND_COUNT)
+        MusicAudioVisualizer.sampleInto(out)
+        assertTrue(
+            "Stale FFT should decay bars below frozen target (got ${out[0]})",
+            out[0] < 0.85f
+        )
+        MusicAudioVisualizer.release()
     }
 
     private fun awaitActiveTrack(expectedTrackId: String) {

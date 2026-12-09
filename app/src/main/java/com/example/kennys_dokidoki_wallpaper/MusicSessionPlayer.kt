@@ -68,7 +68,8 @@ internal class MusicSessionPlayer(
     }
 
     override fun stop() {
-        MusicPlayerController.stop()
+        // MediaSession / OS / Bluetooth からの停止要求でユーザーのキューや再生リスト名が消えないよう一時停止に留める
+        MusicPlayerController.pauseFromSession()
     }
 
     override fun seekTo(positionMs: Long) {
