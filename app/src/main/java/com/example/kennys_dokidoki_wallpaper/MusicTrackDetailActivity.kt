@@ -82,8 +82,15 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     private var loopStartMs: Long = 0L
     private var loopEndMs: Long = 0L
     private var draggingSeek = false
+    private var waveformTarget: WaveformTarget = WaveformTarget.INTRO_SKIP
+    private var latestPlaybackPosMs: Long = 0L
+    private var waveformAccentColor: Int = Color.parseColor("#FF4F87")
 
     private lateinit var ivArt: ImageView
+    private lateinit var waveformView: MusicWaveformTimelineView
+    private lateinit var tvWaveformZoom: TextView
+    private lateinit var tvWaveformHint: TextView
+    private val waveformTargetChips = LinkedHashMap<WaveformTarget, TextView>()
     private lateinit var ivPlaceholder: ImageView
     private lateinit var etTitle: EditText
     private lateinit var etArtist: EditText
@@ -164,6 +171,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
 
         bindInitialData()
         loadIntroSkipIfNeeded()
+        loadWaveformAsync()
         observePlayback()
     }
 
@@ -376,6 +384,111 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         auditionRow.addView(tvPreviewTime)
         loopCard.addView(auditionRow)
 
+        // ズーム対応・音声波形タイムライン（タップで秒数指定）
+        waveformAccentColor = accent
+        waveformTargetChips.clear()
+        val waveHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (10 * dp).toInt() }
+        }
+        val targetDefs = listOf(
+            WaveformTarget.INTRO_SKIP to "Skip",
+            WaveformTarget.LOOP_START to "Loop A",
+            WaveformTarget.LOOP_END to "Loop B",
+            WaveformTarget.PLAYHEAD to "Seek"
+        )
+        for ((target, label) in targetDefs) {
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 11f
+                setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (5 * dp).toInt() }
+                setOnClickListener {
+                    selectWaveformTarget(target, focusIfZoomed = true)
+                }
+            }
+            waveformTargetChips[target] = chip
+            waveHeaderRow.addView(chip)
+        }
+        waveHeaderRow.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        val btnZoomOut = TextView(this).apply {
+            text = "−"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = 6 * dp
+                setColor(0xFF2B2838.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams((26 * dp).toInt(), (24 * dp).toInt()).apply {
+                marginEnd = (4 * dp).toInt()
+            }
+            setOnClickListener { waveformView.zoomBy(0.5f) }
+        }
+        tvWaveformZoom = TextView(this).apply {
+            text = "1.0x"
+            textSize = 11f
+            setTextColor(Color.parseColor("#CAC4D0"))
+            gravity = Gravity.CENTER
+            setPadding((4 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+            setOnClickListener { waveformView.resetZoom() }
+        }
+        val btnZoomIn = TextView(this).apply {
+            text = "+"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = 6 * dp
+                setColor(0xFF2B2838.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams((26 * dp).toInt(), (24 * dp).toInt()).apply {
+                marginStart = (4 * dp).toInt()
+            }
+            setOnClickListener { waveformView.zoomBy(2f) }
+        }
+        waveHeaderRow.addView(btnZoomOut)
+        waveHeaderRow.addView(tvWaveformZoom)
+        waveHeaderRow.addView(btnZoomIn)
+        loopCard.addView(waveHeaderRow)
+
+        waveformView = MusicWaveformTimelineView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (124 * dp).toInt()
+            ).apply { topMargin = (6 * dp).toInt() }
+            setAccentColor(accent)
+            onTimestampSelected = { target, ms -> applyWaveformTimestamp(target, ms) }
+            onZoomChanged = { factor ->
+                tvWaveformZoom.text = if (factor >= 10f) {
+                    "%.0fx".format(factor)
+                } else {
+                    "%.1fx".format(factor)
+                }
+            }
+        }
+        loopCard.addView(waveformView)
+
+        tvWaveformHint = TextView(this).apply {
+            text = "波形タップで秒数指定・ピンチでズーム（倍率タップで全体表示）"
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#8E8A9B"))
+            setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        loopCard.addView(tvWaveformHint)
+        selectWaveformTarget(WaveformTarget.INTRO_SKIP, focusIfZoomed = false)
+
         // 先頭無音スキップ（Intro Skip）コントロール
         tvIntroSkipVal = addTimePointRow(
             parent = loopCard,
@@ -426,6 +539,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, checked ->
                 loopEnabled = checked
                 loopControlsContainer.visibility = if (checked) View.VISIBLE else View.GONE
+                syncWaveformMarkers()
             }
         }
         loopCard.addView(switchLoop)
@@ -564,6 +678,8 @@ class MusicTrackDetailActivity : AppCompatActivity() {
                 )
                 val dur = if (isThis && st.durationMs > 0L) st.durationMs else originalTrack.durationMs
                 val pos = if (isThis) st.positionMs else 0L
+                latestPlaybackPosMs = pos
+                syncWaveformMarkers(dur)
                 if (!draggingSeek) {
                     tvPreviewTime.text = "${formatMs(pos)} / ${formatMs(dur)}"
                     seekPreview.progress = if (dur > 0L) {
@@ -716,6 +832,105 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         }
         tvLoopEndVal.text = formatMs(loopEndMs)
         tvLoopStartVal.text = formatMs(loopStartMs)
+        syncWaveformMarkers()
+    }
+
+    private fun loadWaveformAsync() {
+        waveformView.setLoading(true)
+        lifecycleScope.launch {
+            val file = File(originalTrack.localPath)
+            val dur = resolveTrackDurationMs()
+            val peaks = MusicWaveformExtractor.extractPeaks(file, dur)
+            waveformView.setWaveform(dur, peaks)
+            syncWaveformMarkers(dur)
+        }
+    }
+
+    private fun selectWaveformTarget(target: WaveformTarget, focusIfZoomed: Boolean) {
+        waveformTarget = target
+        val dp = resources.displayMetrics.density
+        for ((key, chip) in waveformTargetChips) {
+            val selected = key == target
+            val activeBg = when (key) {
+                WaveformTarget.INTRO_SKIP -> 0xFF0277BD.toInt()
+                WaveformTarget.LOOP_START -> 0xFF2E7D32.toInt()
+                WaveformTarget.LOOP_END -> 0xFFD84315.toInt()
+                WaveformTarget.PLAYHEAD -> waveformAccentColor
+            }
+            chip.background = GradientDrawable().apply {
+                cornerRadius = 6 * dp
+                setColor(if (selected) activeBg else 0xFF252330.toInt())
+            }
+            chip.setTextColor(if (selected) Color.WHITE else Color.parseColor("#B5B0C2"))
+            chip.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        }
+        waveformView.setActiveTarget(target)
+        if (focusIfZoomed) {
+            waveformView.focusOnActiveTarget()
+        }
+    }
+
+    private fun applyWaveformTimestamp(target: WaveformTarget, ms: Long) {
+        when (target) {
+            WaveformTarget.PLAYHEAD -> {
+                latestPlaybackPosMs = ms
+                if (isAuditioningThisTrack()) {
+                    MusicPlayerController.seekTo(ms)
+                } else {
+                    val latest = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
+                        ?: originalTrack
+                    MusicPlayerController.auditionFromExactMs(this, latest, ms)
+                }
+                syncWaveformMarkers()
+            }
+            WaveformTarget.INTRO_SKIP -> {
+                introSkipUserEdited = true
+                introSkipAnalyzing = false
+                introSkipMs = MusicLeadingSilencePolicy.clampEditableSkipMs(
+                    candidateMs = ms,
+                    durationMs = resolveTrackDurationMs()
+                )
+                refreshLoopLabels()
+            }
+            WaveformTarget.LOOP_START -> {
+                if (!loopEnabled) {
+                    loopEnabled = true
+                    switchLoop.isChecked = true
+                    loopControlsContainer.visibility = View.VISIBLE
+                }
+                val dur = resolveTrackDurationMs().coerceAtLeast(1000L)
+                loopStartMs = ms.coerceIn(0L, (loopEndMs - MIN_LOOP_SPAN_MS).coerceAtLeast(0L))
+                if (loopEndMs > dur && dur > 0L) {
+                    loopEndMs = dur
+                }
+                refreshLoopLabels()
+            }
+            WaveformTarget.LOOP_END -> {
+                if (!loopEnabled) {
+                    loopEnabled = true
+                    switchLoop.isChecked = true
+                    loopControlsContainer.visibility = View.VISIBLE
+                }
+                val dur = resolveTrackDurationMs().coerceAtLeast(loopStartMs + 500L)
+                loopEndMs = ms.coerceIn(loopStartMs + MIN_LOOP_SPAN_MS, dur)
+                refreshLoopLabels()
+            }
+        }
+    }
+
+    private fun syncWaveformMarkers(durationOverrideMs: Long? = null) {
+        if (!::waveformView.isInitialized) {
+            return
+        }
+        val dur = (durationOverrideMs ?: resolveTrackDurationMs()).coerceAtLeast(1L)
+        waveformView.updateMarkers(
+            durationMs = dur,
+            playheadMs = latestPlaybackPosMs,
+            introSkipMs = introSkipMs,
+            loopEnabled = loopEnabled,
+            loopStartMs = loopStartMs,
+            loopEndMs = loopEndMs
+        )
     }
 
     private fun executeSave(mode: SaveMode) {
