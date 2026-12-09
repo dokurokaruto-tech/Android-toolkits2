@@ -177,6 +177,48 @@ class MusicDualStandbyPlayerTest {
         MusicAudioVisualizer.release()
     }
 
+
+    @Test
+    fun repeatOne_keepsBothStandbyPlayersPreWarmedAndSwapsWithoutRePrepare() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_repeat_one_standby_${System.nanoTime()}").apply { mkdirs() }
+        val f1 = File(tmpDir, "r1.ogg").apply { writeBytes(ByteArray(1024) { 0x11 }) }
+        val f2 = File(tmpDir, "r2.ogg").apply { writeBytes(ByteArray(1024) { 0x22 }) }
+        val f3 = File(tmpDir, "r3.ogg").apply { writeBytes(ByteArray(1024) { 0x33 }) }
+        val t1 = track("r1", f1)
+        val t2 = track("r2", f2)
+        val t3 = track("r3", f3)
+        try {
+            MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 0)
+            awaitActiveTrack("r1")
+
+            MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val standbyField = MusicPlayerController::class.java.getDeclaredField("standbyExoPlayer")
+                .apply { isAccessible = true }
+            val standbyIdField = MusicPlayerController::class.java.getDeclaredField("standbyTrackId")
+                .apply { isAccessible = true }
+            val prevStandbyField = MusicPlayerController::class.java.getDeclaredField("prevStandbyExoPlayer")
+                .apply { isAccessible = true }
+            val prevStandbyIdField = MusicPlayerController::class.java.getDeclaredField("prevStandbyTrackId")
+                .apply { isAccessible = true }
+
+            assertNotNull("Next standby ExoPlayer must stay pre-warmed in REPEAT_ONE", standbyField.get(MusicPlayerController))
+            assertEquals("r2", standbyIdField.get(MusicPlayerController))
+            assertNotNull("Prev standby ExoPlayer must stay pre-warmed in REPEAT_ONE", prevStandbyField.get(MusicPlayerController))
+            assertEquals("r3", prevStandbyIdField.get(MusicPlayerController))
+
+            MusicPlayerController.next(context)
+            awaitActiveTrack("r2")
+            assertEquals(PlaybackMode.REPEAT_ONE, MusicPlayerController.state.value.playbackMode)
+            assertEquals("r3", standbyIdField.get(MusicPlayerController))
+            assertEquals("r1", prevStandbyIdField.get(MusicPlayerController))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
     private fun awaitActiveTrack(expectedTrackId: String) {
         val exoField = MusicPlayerController::class.java.getDeclaredField("exoPlayer").apply {
             isAccessible = true
