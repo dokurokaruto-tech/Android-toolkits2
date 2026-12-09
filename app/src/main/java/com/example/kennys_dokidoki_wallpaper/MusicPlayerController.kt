@@ -51,8 +51,8 @@ object MusicPlayerController {
     private const val FADE_STEP_MS = 6L
     private const val SILENCE_FLUSH_MS = 16L
     private const val INITIAL_ANALYZE_BUDGET_MS = 180L
-    private const val LOCAL_MIN_BUFFER_MS = 15_000
-    private const val LOCAL_MAX_BUFFER_MS = 30_000
+    private const val LOCAL_MIN_BUFFER_MS = 6_000
+    private const val LOCAL_MAX_BUFFER_MS = 12_000
     private const val LOCAL_BUFFER_FOR_PLAYBACK_MS = 100
     private const val LOCAL_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 250
     private const val DUCK_VOLUME = 0.25f
@@ -101,6 +101,11 @@ object MusicPlayerController {
     private val playHistory = ArrayDeque<Int>()
     private var originalQueue: List<MusicTrack> = emptyList()
     private var exoPlayer: ExoPlayer? = null
+    private var standbyExoPlayer: ExoPlayer? = null
+    private var standbyTrackId: String? = null
+    private var standbyClipStartMs: Long = 0L
+    private var standbyFileLength: Long = -1L
+    private var standbyFileModified: Long = -1L
     private var activeSlot: PreparedTrackSlot? = null
     private var activeClipSpec: PlaybackClipSpec = PlaybackClipSpec(
         kind = PlaybackClipKind.FULL,
@@ -1150,11 +1155,13 @@ object MusicPlayerController {
     fun onTrimMemory(level: Int) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             MusicTrackMemoryPool.clearStandby()
+            runOnMain { releaseStandbyPlayer() }
         }
     }
 
     fun onLowMemory() {
         MusicTrackMemoryPool.clearStandby()
+        runOnMain { releaseStandbyPlayer() }
     }
 
     fun stop() {
@@ -1524,6 +1531,7 @@ object MusicPlayerController {
                 startFadeIn(exo)
             }
             startTicker()
+            prepareStandbyNextPlayer()
         } else {
             _state.value = _state.value.copy(isPlaying = false, positionMs = clampedUiMs)
         }
@@ -1613,6 +1621,7 @@ object MusicPlayerController {
             }
             queuedNextTrackId = null
             queuedNextClipStartMs = 0L
+            clearStandbyMedia()
             return
         }
         if (existingNextId == desired.second &&
@@ -1620,12 +1629,14 @@ object MusicPlayerController {
             queuedNextClipStartMs == desired.third &&
             exo.mediaItemCount == 2
         ) {
+            prepareStandbyNextPlayer()
             return
         }
         trimToCurrentItem(exo)
         exo.addMediaSource(desired.first)
         queuedNextTrackId = desired.second
         queuedNextClipStartMs = desired.third
+        prepareStandbyNextPlayer()
     }
 
     /** ExoPlayer が index 1 の予約次曲へ遷移した際（曲末自動遷移・手動高速スキップ共通）、再 prepare なしでアクティブ曲を切り替える */
@@ -1730,9 +1741,7 @@ object MusicPlayerController {
         MusicTrackMemoryPool.schedulePreload(ctx, queue, nextIdx, promotedTrack.id)
     }
 
-    private fun ensureExoPlayer(): ExoPlayer? {
-        exoPlayer?.let { return it }
-        val ctx = appContext ?: return null
+    private fun createConfiguredExoPlayer(ctx: Context): ExoPlayer {
         val media3AudioAttrs = androidx.media3.common.AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -1746,15 +1755,121 @@ object MusicPlayerController {
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        val created = ExoPlayer.Builder(ctx)
+        return ExoPlayer.Builder(ctx)
             .setLooper(Looper.getMainLooper())
             .setLoadControl(loadControl)
             .setAudioAttributes(media3AudioAttrs, false)
             .build()
-        created.setSeekParameters(SeekParameters.EXACT)
+            .apply {
+                setSeekParameters(SeekParameters.EXACT)
+            }
+    }
+
+    private fun ensureExoPlayer(): ExoPlayer? {
+        exoPlayer?.let { return it }
+        val ctx = appContext ?: return null
+        val created = createConfiguredExoPlayer(ctx)
         created.addListener(playerListener)
         exoPlayer = created
         return created
+    }
+
+    /**
+     * 次曲専用の待機 ExoPlayer に次の曲を裏で prepare()＆頭出し完了（一時停止状態）まで準備する。
+     * 準備完了後はデコードも音声出力も止まるため、待機中のバッテリー消費はほぼゼロに抑えられる。
+     */
+    private fun prepareStandbyNextPlayer() {
+        val ctx = appContext ?: return
+        val currentState = _state.value
+        if (currentState.playbackMode == PlaybackMode.REPEAT_ONE ||
+            activeClipSpec.loopBehavior != PlayerLoopBehavior.NONE
+        ) {
+            clearStandbyMedia()
+            return
+        }
+        val (_, nextTrack) = resolveNextPlayable(currentState) ?: run {
+            clearStandbyMedia()
+            return
+        }
+        val file = File(nextTrack.localPath)
+        if (!file.isFile) {
+            clearStandbyMedia()
+            return
+        }
+        val knownSilence = lookupKnownSilenceMs(nextTrack, file)
+        val hydrated = if (knownSilence >= 0L && nextTrack.leadingSilenceMs != knownSilence) {
+            nextTrack.copy(leadingSilenceMs = knownSilence)
+        } else {
+            nextTrack
+        }
+        val clipStartMs = MusicLeadingSilencePolicy.resolveStartMs(
+            track = hydrated,
+            durationMs = hydrated.durationMs,
+            mode = TrackStartMode.NORMAL
+        )
+        val fileLen = file.length()
+        val fileMod = file.lastModified()
+        val existingStandby = standbyExoPlayer
+        if (existingStandby != null &&
+            standbyTrackId == nextTrack.id &&
+            standbyClipStartMs == clipStartMs &&
+            standbyFileLength == fileLen &&
+            standbyFileModified == fileMod &&
+            existingStandby.playbackState != Player.STATE_IDLE &&
+            existingStandby.playbackState != Player.STATE_ENDED
+        ) {
+            return
+        }
+
+        val standby = existingStandby ?: createConfiguredExoPlayer(ctx).also {
+            standbyExoPlayer = it
+        }
+        val source = MusicExoSourceBuilder.buildNextQueueSource(ctx, nextTrack, file, knownSilence)
+        standbyTrackId = nextTrack.id
+        standbyClipStartMs = clipStartMs
+        standbyFileLength = fileLen
+        standbyFileModified = fileMod
+        runCatching {
+            standby.volume = MusicPlaybackFadePolicy.SILENT_VOLUME
+            standby.playWhenReady = false
+            standby.repeatMode = Player.REPEAT_MODE_OFF
+            standby.setMediaSource(source, 0L)
+            standby.prepare()
+        }.onFailure {
+            clearStandbyMedia()
+        }
+    }
+
+    private fun clearStandbyMedia() {
+        standbyTrackId = null
+        standbyClipStartMs = 0L
+        standbyFileLength = -1L
+        standbyFileModified = -1L
+        standbyExoPlayer?.let { standby ->
+            runCatching {
+                standby.volume = MusicPlaybackFadePolicy.SILENT_VOLUME
+                standby.playWhenReady = false
+                standby.stop()
+                standby.clearMediaItems()
+            }
+        }
+    }
+
+    private fun releaseStandbyPlayer() {
+        standbyTrackId = null
+        standbyClipStartMs = 0L
+        standbyFileLength = -1L
+        standbyFileModified = -1L
+        val standby = standbyExoPlayer
+        standbyExoPlayer = null
+        if (standby != null) {
+            runCatching {
+                standby.volume = MusicPlaybackFadePolicy.SILENT_VOLUME
+                standby.playWhenReady = false
+                standby.stop()
+                standby.release()
+            }
+        }
     }
 
     /** 直前まで再生していた曲の RAM スロットが保持ウィンドウ内（距離1）なら待機へ戻す */
@@ -1908,10 +2023,163 @@ object MusicPlayerController {
         } else {
             0
         }
+        if (trigger == AdvanceTrigger.USER_SKIP && trySwapToStandbyNext(nextIndex)) {
+            return
+        }
         if (trigger == AdvanceTrigger.USER_SKIP && tryFastSkipToQueuedNext(nextIndex)) {
             return
         }
         startTrackAt(nextIndex, HistoryMode.RECORD)
+    }
+
+    /**
+     * 案 B: 次曲専用の待機 ExoPlayer が STATE_READY で頭出し完了している場合、
+     * 旧主役を即停止し、待機プレーヤーを新主役へ昇格して playWhenReady=true を叩くだけで即時発音する。
+     */
+    private fun trySwapToStandbyNext(nextIndex: Int): Boolean {
+        val standby = standbyExoPlayer ?: return false
+        val oldExo = exoPlayer ?: return false
+        val ctx = appContext ?: return false
+        val currentState = _state.value
+        val queue = currentState.queue
+        if (currentState.playbackMode == PlaybackMode.REPEAT_ONE ||
+            activeClipSpec.loopBehavior != PlayerLoopBehavior.NONE
+        ) {
+            return false
+        }
+        if (standby.playbackState != Player.STATE_READY) {
+            return false
+        }
+        val targetTrack = queue.getOrNull(nextIndex) ?: return false
+        if (standbyTrackId != targetTrack.id) {
+            return false
+        }
+        val file = File(targetTrack.localPath)
+        if (!file.isFile ||
+            file.length() != standbyFileLength ||
+            file.lastModified() != standbyFileModified
+        ) {
+            return false
+        }
+        val knownSilence = lookupKnownSilenceMs(targetTrack, file)
+        val effectiveSilence = if (knownSilence >= 0L) knownSilence else targetTrack.leadingSilenceMs
+        val promotedTrack = if (effectiveSilence >= 0L && targetTrack.leadingSilenceMs != effectiveSilence) {
+            targetTrack.copy(leadingSilenceMs = effectiveSilence)
+        } else {
+            targetTrack
+        }
+        val expectedClipStart = MusicLeadingSilencePolicy.resolveStartMs(
+            track = promotedTrack,
+            durationMs = promotedTrack.durationMs,
+            mode = TrackStartMode.NORMAL
+        )
+        if (expectedClipStart != standbyClipStartMs) {
+            return false
+        }
+
+        cancelPendingPrepare()
+        cancelLoopEndMsg()
+        fadeJob?.cancel()
+        fadeJob = null
+        if (!requestAudioFocus()) {
+            return true
+        }
+
+        if (currentState.queueIndex in queue.indices && currentState.queueIndex != nextIndex) {
+            playHistory.addLast(currentState.queueIndex)
+            if (playHistory.size > MAX_HISTORY_SIZE) {
+                playHistory.removeFirst()
+            }
+        }
+
+        val appliedClipStart = standbyClipStartMs.coerceAtLeast(0L)
+        standbyTrackId = null
+        standbyClipStartMs = 0L
+        standbyFileLength = -1L
+        standbyFileModified = -1L
+        queuedNextTrackId = null
+        queuedNextClipStartMs = 0L
+
+        // 1. 旧主役を即座に無音停止・リスナー解除して待機枠へ回す
+        runCatching {
+            oldExo.removeListener(playerListener)
+            oldExo.volume = MusicPlaybackFadePolicy.SILENT_VOLUME
+            oldExo.playWhenReady = false
+            oldExo.stop()
+            oldExo.clearMediaItems()
+        }
+
+        // 2. 準備済みの待機プレーヤーを新主役へ昇格して即時再生開始
+        exoPlayer = standby
+        standbyExoPlayer = oldExo
+        standby.addListener(playerListener)
+        val initVol = MusicPlaybackFadePolicy.initialVolume(
+            MusicPlaybackFadePolicy.resolveStartMode(PlaybackStartKind.FRESH_TRACK)
+        )
+        currentVolume = initVol
+        standby.volume = initVol
+        standby.playWhenReady = true
+
+        // 3. MediaSession（ロック画面・Bluetooth）と Visualizer の接続先を新主役へ引き継ぐ
+        MusicPlaybackService.onActivePlayerSwapped(standby)
+        registerBecomingNoisyReceiver()
+        MusicPlaybackService.ensureStarted(ctx)
+        val sid = standby.audioSessionId
+        if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
+            MusicAudioVisualizer.start(ctx, sid)
+        }
+
+        val windowPlan = MusicPreloadWindowPolicy.buildWindowPlan(queue, nextIndex)
+        activeSlot?.let { prev -> MusicTrackMemoryPool.parkActive(prev, windowPlan.keepTrackIds) }
+        MusicTrackMemoryPool.evictOutside(windowPlan.keepTrackIds)
+
+        val newSlot = PreparedTrackSlot(
+            trackId = promotedTrack.id,
+            localPath = file.absolutePath,
+            fileLength = file.length(),
+            fileLastModified = file.lastModified(),
+            audioBytes = null,
+            durationMs = promotedTrack.durationMs.coerceAtLeast(0L),
+            leadingSilenceMs = effectiveSilence
+        )
+        activeSlot = newSlot
+        activeFullDurationMs = promotedTrack.durationMs.coerceAtLeast(0L)
+        MusicTrackMemoryPool.registerActive(newSlot)
+        activeClipSpec = if (appliedClipStart > 0L) {
+            PlaybackClipSpec(
+                kind = PlaybackClipKind.LEADING_SILENCE_REPEAT,
+                clipStartMs = appliedClipStart,
+                clipEndMs = null,
+                initialSeekUiMs = appliedClipStart,
+                loopBehavior = PlayerLoopBehavior.NONE
+            )
+        } else {
+            PlaybackClipSpec(
+                kind = PlaybackClipKind.FULL,
+                clipStartMs = 0L,
+                clipEndMs = null,
+                initialSeekUiMs = 0L,
+                loopBehavior = PlayerLoopBehavior.NONE
+            )
+        }
+        activeClipPhase = ClipPassPhase.MAIN
+
+        _state.value = currentState.copy(
+            currentTrack = promotedTrack,
+            queueIndex = nextIndex,
+            isPlaying = true,
+            positionMs = appliedClipStart,
+            durationMs = promotedTrack.durationMs.coerceAtLeast(0L)
+        )
+        startTicker()
+        // 新主役に次々曲を連結し、空きになった旧主役でさらに次の曲を裏先読みする
+        syncUpcomingQueueItem(standby)
+        persistCurrentState()
+        if (!promotedTrack.isEphemeralStream) {
+            MusicLibraryStore.markPlayed(ctx, promotedTrack.id)
+        }
+        MusicTrackMemoryPool.schedulePreload(ctx, queue, nextIndex, promotedTrack.id)
+        return true
     }
 
     /**
@@ -2176,6 +2444,7 @@ object MusicPlayerController {
                 exo.release()
             }
         }
+        releaseStandbyPlayer()
         currentVolume = MusicPlaybackFadePolicy.FULL_VOLUME
         MusicAudioVisualizer.release()
     }

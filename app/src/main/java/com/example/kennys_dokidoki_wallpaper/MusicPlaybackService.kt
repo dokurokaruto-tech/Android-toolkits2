@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -30,6 +31,18 @@ class MusicPlaybackService : MediaSessionService() {
     companion object {
         private const val REQ_SESSION_ACTIVITY = 42081
 
+        @Volatile
+        private var activeInstance: MusicPlaybackService? = null
+
+        /** 2 台待機体制でアクティブ ExoPlayer が入れ替わった際、MediaSession（ロック画面・Bluetooth）の接続先を差し替える */
+        internal fun onActivePlayerSwapped(newPlayer: ExoPlayer) {
+            val service = activeInstance ?: return
+            val session = service.mediaSession ?: return
+            runCatching {
+                session.setPlayer(MusicSessionPlayer(service, newPlayer))
+            }
+        }
+
         /** 再生開始時に MediaSessionService を起動して OS 標準のバックグラウンド再生枠へ登録する */
         fun ensureStarted(context: Context) {
             val app = context.applicationContext
@@ -51,6 +64,7 @@ class MusicPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         val exo = MusicPlayerController.ensurePlayerForService(this) ?: return
         val sessionPlayer = MusicSessionPlayer(this, exo)
         val openIntent = Intent(this, MusicActivity::class.java).apply {
@@ -78,6 +92,9 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         mediaSession?.release()
         mediaSession = null
         super.onDestroy()
