@@ -219,8 +219,8 @@ internal object DriveSessionCache {
             if (memoryLoaded) {
                 return cachedEntry
             }
-            val raw = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_STORED_SESSION, null)
+            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = SecureSecretStore.readSecret(app, prefs, KEY_STORED_SESSION).ifBlank { null }
             cachedEntry = DriveSessionCachePolicy.deserialize(raw)
             memoryLoaded = true
             return cachedEntry
@@ -232,9 +232,7 @@ internal object DriveSessionCache {
             cachedEntry = entry
             memoryLoaded = true
         }
-        app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_STORED_SESSION, DriveSessionCachePolicy.serialize(entry))
-            .apply()
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        SecureSecretStore.writeSecret(app, prefs, KEY_STORED_SESSION, DriveSessionCachePolicy.serialize(entry))
     }
 }

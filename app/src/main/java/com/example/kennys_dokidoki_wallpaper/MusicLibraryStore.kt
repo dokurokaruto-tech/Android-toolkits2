@@ -137,8 +137,8 @@ object MusicLibraryStore {
         val prefs = app.getSharedPreferences(PREFS_DRIVE_SYNC, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(KEY_GAS_URL, webAppUrl.trim())
-            .putString(KEY_GAS_TOKEN, token.trim())
             .apply()
+        SecureSecretStore.writeSecret(app, prefs, KEY_GAS_TOKEN, token.trim())
         DriveSessionCache.invalidate(app)
         if (persistToExternal) {
             PersistentSyncConfigStore.saveCurrentConfig(app)
@@ -146,9 +146,10 @@ object MusicLibraryStore {
     }
 
     internal fun loadDriveSyncConfigRaw(context: Context): Pair<String, String> {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_DRIVE_SYNC, Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS_DRIVE_SYNC, Context.MODE_PRIVATE)
         val url = prefs.getString(KEY_GAS_URL, "").orEmpty()
-        val token = prefs.getString(KEY_GAS_TOKEN, "").orEmpty()
+        val token = SecureSecretStore.readSecret(app, prefs, KEY_GAS_TOKEN)
         return url to token
     }
 

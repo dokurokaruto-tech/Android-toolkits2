@@ -16,13 +16,10 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * 再生中・次曲・前曲の最大3曲分の音声データ（RAM）と解析済み冒頭無音情報を管理するプール。
+ * 再生中・次曲・前曲の最大3曲分のファイルメタ情報と解析済み冒頭無音情報を管理する軽量プール。
  *
- *   [MusicPlayerController (ExoPlayer)]
- *            │
- *            ├── takeStandby(track) ──▶ RAM バイト列を 0ms I/O で取得
- *            ├── parkActive(slot)   ──▶ 直前曲を破棄せず待機スロットへ保持
- *            └── schedulePreload()  ──▶ 距離2以上を即解放 → 次曲ロード → 完了後に前曲ロード
+ * 音声バイト列の RAM 丸コピー（最大 48MB）は廃止し、ExoPlayer のネイティブファイルストリーミング＋
+ * プレイリスト先読みに委譲する。ここでは冒頭無音の事前解析とファイル同一性メタ情報のみを保持する。
  */
 internal class ByteArrayMediaDataSource(
     private val data: ByteArray
@@ -188,7 +185,7 @@ internal object MusicTrackMemoryPool {
         }
     }
 
-    /** キャッシュミス時（初回再生や2曲以上ジャンプ時）に音声をRAMへ読み込みスロットを作る */
+    /** キャッシュミス時（初回再生や2曲以上ジャンプ時）に冒頭無音のみを解析して軽量スロットを作る */
     suspend fun prepareFreshSlot(
         context: Context?,
         track: MusicTrack,
@@ -196,32 +193,25 @@ internal object MusicTrackMemoryPool {
         budgetMs: Long,
         onLateSilence: (Long) -> Unit
     ): Pair<PreparedTrackSlot, Long?> = withContext(Dispatchers.IO) {
-        coroutineScope {
-            val bytesDeferred = async { readBytesWithinCap(file) }
-            val silenceDeferred = async {
-                MusicLeadingSilenceAnalyzer.resolveWithBudget(
-                    context = context,
-                    track = track,
-                    file = file,
-                    durationMs = track.durationMs,
-                    budgetMs = budgetMs,
-                    onLateResolved = onLateSilence
-                )
-            }
-            val bytes = bytesDeferred.await()
-            val resolvedSilence = silenceDeferred.await()
-            val effectiveSilence = resolvedSilence ?: track.leadingSilenceMs
-            val slot = PreparedTrackSlot(
-                trackId = track.id,
-                localPath = file.absolutePath,
-                fileLength = file.length(),
-                fileLastModified = file.lastModified(),
-                audioBytes = bytes,
-                durationMs = track.durationMs.coerceAtLeast(0L),
-                leadingSilenceMs = effectiveSilence
-            )
-            slot to resolvedSilence
-        }
+        val resolvedSilence = MusicLeadingSilenceAnalyzer.resolveWithBudget(
+            context = context,
+            track = track,
+            file = file,
+            durationMs = track.durationMs,
+            budgetMs = budgetMs,
+            onLateResolved = onLateSilence
+        )
+        val effectiveSilence = resolvedSilence ?: track.leadingSilenceMs
+        val slot = PreparedTrackSlot(
+            trackId = track.id,
+            localPath = file.absolutePath,
+            fileLength = file.length(),
+            fileLastModified = file.lastModified(),
+            audioBytes = null,
+            durationMs = track.durationMs.coerceAtLeast(0L),
+            leadingSilenceMs = effectiveSilence
+        )
+        slot to resolvedSilence
     }
 
     /** OSメモリ逼迫時に再生中トラックは維持しつつ待機スロット（前曲・次曲）のみ解放する */
@@ -250,14 +240,13 @@ internal object MusicTrackMemoryPool {
         track: MusicTrack,
         file: File
     ): PreparedTrackSlot {
-        val bytes = readBytesWithinCap(file)
         val silenceMs = resolveSilenceSync(app, track, file)
         return PreparedTrackSlot(
             trackId = track.id,
             localPath = file.absolutePath,
             fileLength = file.length(),
             fileLastModified = file.lastModified(),
-            audioBytes = bytes,
+            audioBytes = null,
             durationMs = track.durationMs.coerceAtLeast(0L),
             leadingSilenceMs = silenceMs
         )

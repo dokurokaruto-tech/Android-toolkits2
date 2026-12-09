@@ -2,6 +2,7 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -231,9 +232,6 @@ internal object MusicDriveDiffSync {
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
-    private val stageSeq = AtomicInteger(0)
-    private val protectedStageCounts = HashMap<String, Int>()
-    private var latestScanStagePath: String? = null
     private var activeSyncJob: Job? = null
     private data class QueuedMusicBatch(
         val items: List<UnifiedSyncItem>,
@@ -255,6 +253,33 @@ internal object MusicDriveDiffSync {
         val current = _sessionState.value.completedSummary ?: return null
         _sessionState.value = _sessionState.value.copy(completedSummary = null)
         return current
+    }
+
+    /** 実行中のバックグラウンド音楽同期をキャンセルし、キューとサービスを終了する */
+    fun cancelBackgroundSync(context: Context) {
+        val app = context.applicationContext
+        val jobToCancel: Job?
+        val droppedDirs: Set<File>
+        synchronized(sessionLock) {
+            jobToCancel = activeSyncJob
+            activeSyncJob = null
+            droppedDirs = pendingQueue.flatMapTo(LinkedHashSet()) { it.stageDirs }
+            pendingQueue.clear()
+            queuedKeySet.clear()
+        }
+        jobToCancel?.cancel()
+        MusicSyncStageManager.releaseAndDelete(droppedDirs)
+        if (_sessionState.value.running) {
+            val summary = "同期をキャンセルしました"
+            _sessionState.value = MusicSyncSessionState(
+                running = false,
+                progressMessage = "",
+                completedSummary = summary,
+                telemetry = _sessionState.value.telemetry.copy(running = false, completedSummary = summary),
+                activeItems = emptyList()
+            )
+        }
+        MusicSyncForegroundService.stop(app)
     }
 
     /**
@@ -284,8 +309,8 @@ internal object MusicDriveDiffSync {
                 return false
             }
             freshItems.forEach { queuedKeySet.add(it.syncKey()) }
-            val batchStageDirs = collectStageDirsForItems(app, freshItems)
-            batchStageDirs.forEach { retainStageDirLocked(it) }
+            val batchStageDirs = MusicSyncStageManager.collectDirsForItems(app, freshItems)
+            MusicSyncStageManager.retainAll(batchStageDirs)
             val batch = QueuedMusicBatch(freshItems, targetFolderId, effectiveTagDiff, resolvedTagPlan, batchStageDirs)
             val mergedActive = _sessionState.value.activeItems + freshItems
             if (_sessionState.value.running) {
@@ -302,6 +327,7 @@ internal object MusicDriveDiffSync {
                 telemetry = SyncProgressSnapshot(running = true, phaseTitle = "同期を準備中..."),
                 activeItems = mergedActive
             )
+            MusicSyncForegroundService.start(app)
             activeSyncJob = backgroundScope.launch {
                 val tracker = SyncTransferTracker { snap ->
                     _sessionState.value = _sessionState.value.copy(
@@ -365,7 +391,7 @@ internal object MusicDriveDiffSync {
                                     failCnt += res.failed
                                 }
                             } finally {
-                                releaseAndDeleteStageDirs(nextBatch.stageDirs)
+                                MusicSyncStageManager.releaseAndDelete(nextBatch.stageDirs)
                             }
                         }
                     }
@@ -397,6 +423,25 @@ internal object MusicDriveDiffSync {
                         telemetry = finalSnap.copy(running = false, completedSummary = summary),
                         activeItems = emptyList()
                     )
+                } catch (_: CancellationException) {
+                    tracker.stop()
+                    tickerJob.cancel()
+                    val finalSnap = tracker.currentSnapshot()
+                    val droppedDirs = synchronized(sessionLock) {
+                        val dirs = pendingQueue.flatMapTo(LinkedHashSet()) { it.stageDirs }
+                        queuedKeySet.clear()
+                        pendingQueue.clear()
+                        dirs
+                    }
+                    MusicSyncStageManager.releaseAndDelete(droppedDirs)
+                    val cancelSummary = "同期をキャンセルしました"
+                    _sessionState.value = MusicSyncSessionState(
+                        running = false,
+                        progressMessage = "",
+                        completedSummary = cancelSummary,
+                        telemetry = finalSnap.copy(running = false, completedSummary = cancelSummary),
+                        activeItems = emptyList()
+                    )
                 } catch (e: Exception) {
                     val errSummary = "同期エラー: ${e.message ?: "不明なエラー"}"
                     tracker.stop()
@@ -408,7 +453,7 @@ internal object MusicDriveDiffSync {
                         pendingQueue.clear()
                         dirs
                     }
-                    releaseAndDeleteStageDirs(droppedDirs)
+                    MusicSyncStageManager.releaseAndDelete(droppedDirs)
                     _sessionState.value = MusicSyncSessionState(
                         running = false,
                         progressMessage = "",
@@ -419,7 +464,8 @@ internal object MusicDriveDiffSync {
                 } finally {
                     tracker.stop()
                     tickerJob.cancel()
-                    clearStageInternal(app, StagePurgeScope.NON_LATEST_ONLY)
+                    MusicSyncStageManager.clear(app, StagePurgeScope.NON_LATEST_ONLY)
+                    MusicSyncForegroundService.stop(app)
                 }
             }
             return true
@@ -798,9 +844,7 @@ internal object MusicDriveDiffSync {
         MusicLibraryStore.ensureLoaded(app)
         val scanStageDir = createSessionStageDir(app, "scan")
         retainStageDir(scanStageDir)
-        synchronized(sessionLock) {
-            latestScanStagePath = canonicalPathSafe(scanStageDir)
-        }
+        MusicSyncStageManager.markLatestScan(scanStageDir)
         // 実行中同期が参照するステージングディレクトリを保護しつつ、不要な旧ステージのみ掃除する
         clearStage(app)
         try {
@@ -3027,115 +3071,17 @@ internal object MusicDriveDiffSync {
         else -> "application/octet-stream"
     }
 
-    private enum class StagePurgeScope {
-        ALL_UNPROTECTED,
-        NON_LATEST_ONLY
-    }
-
     /** 実行中同期が参照しているステージング領域を保護しつつ、不要な一時ファイルのみ掃除する */
     fun clearStage(context: Context) {
-        clearStageInternal(context.applicationContext, StagePurgeScope.ALL_UNPROTECTED)
+        MusicSyncStageManager.clear(context.applicationContext, StagePurgeScope.ALL_UNPROTECTED)
     }
 
-    private fun clearStageInternal(app: Context, scope: StagePurgeScope) {
-        runCatching {
-            val root = stageDir(app)
-            if (!root.exists()) {
-                return
-            }
-            val (protectedPaths, latestScan) = synchronized(sessionLock) {
-                HashSet(protectedStageCounts.keys) to latestScanStagePath
-            }
-            val children = root.listFiles().orEmpty()
-            for (child in children) {
-                val path = canonicalPathSafe(child)
-                if (path in protectedPaths) {
-                    continue
-                }
-                if (scope == StagePurgeScope.NON_LATEST_ONLY && path == latestScan) {
-                    continue
-                }
-                child.deleteRecursively()
-            }
-            if (root.listFiles().isNullOrEmpty() && protectedPaths.isEmpty()) {
-                root.delete()
-            }
-        }
-    }
+    internal fun createSessionStageDir(app: Context, prefix: String): File =
+        MusicSyncStageManager.createDir(app, prefix)
 
-    internal fun createSessionStageDir(app: Context, prefix: String): File {
-        val dir = File(stageDir(app), "${prefix}_${System.currentTimeMillis()}_${stageSeq.incrementAndGet()}")
-        dir.mkdirs()
-        return dir
-    }
+    internal fun retainStageDir(dir: File) = MusicSyncStageManager.retain(dir)
 
-    internal fun retainStageDir(dir: File) {
-        synchronized(sessionLock) {
-            retainStageDirLocked(dir)
-        }
-    }
-
-    internal fun releaseStageDir(dir: File) {
-        synchronized(sessionLock) {
-            releaseStageDirLocked(dir)
-        }
-    }
-
-    private fun retainStageDirLocked(dir: File) {
-        val path = canonicalPathSafe(dir)
-        protectedStageCounts[path] = (protectedStageCounts[path] ?: 0) + 1
-    }
-
-    private fun releaseStageDirLocked(dir: File): Boolean {
-        val path = canonicalPathSafe(dir)
-        val next = (protectedStageCounts[path] ?: 0) - 1
-        if (next <= 0) {
-            protectedStageCounts.remove(path)
-            return true
-        }
-        protectedStageCounts[path] = next
-        return false
-    }
-
-    private fun releaseAndDeleteStageDirs(dirs: Set<File>) {
-        if (dirs.isEmpty()) {
-            return
-        }
-        val toDelete = ArrayList<File>(dirs.size)
-        synchronized(sessionLock) {
-            for (dir in dirs) {
-                val droppedToZero = releaseStageDirLocked(dir)
-                if (droppedToZero && canonicalPathSafe(dir) != latestScanStagePath) {
-                    toDelete.add(dir)
-                }
-            }
-        }
-        for (dir in toDelete) {
-            runCatching { dir.deleteRecursively() }
-        }
-    }
-
-    private fun collectStageDirsForItems(app: Context, items: List<UnifiedSyncItem>): Set<File> {
-        val rootPath = canonicalPathSafe(stageDir(app))
-        val out = LinkedHashSet<File>()
-        for (item in items) {
-            val cand = item.diffCandidate ?: continue
-            val files = listOfNotNull(cand.stagedAudioFile, cand.stagedArtFile, cand.stagedThumbFile)
-            for (f in files) {
-                val parent = f.parentFile ?: continue
-                val parentPath = canonicalPathSafe(parent)
-                if (parentPath != rootPath && parentPath.startsWith("$rootPath${File.separator}")) {
-                    out.add(parent)
-                }
-            }
-        }
-        return out
-    }
-
-    private fun canonicalPathSafe(file: File): String =
-        runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
-
-    private fun stageDir(app: Context): File = File(app.cacheDir, DIR_STAGE)
+    internal fun releaseStageDir(dir: File) = MusicSyncStageManager.release(dir)
 
     private fun deleteOldFile(oldPath: String?, newPath: String?) {
         if (!oldPath.isNullOrBlank() && oldPath != newPath) {

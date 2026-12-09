@@ -65,6 +65,7 @@ dependencies {
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.common)
+    implementation(libs.androidx.media3.session)
     implementation("androidx.documentfile:documentfile:1.0.1")
     
     implementation(libs.glide)

@@ -298,10 +298,12 @@ class MusicPlaybackClipPolicyTest {
             loopEnabled = false
         )
 
-        // Start in normal REPEAT_ALL mode -> single source + REPEAT_MODE_OFF
+        // Start in normal REPEAT_ALL mode with 2 tracks -> [clip_single, next_queue:dual_t2] + REPEAT_MODE_OFF
         MusicPlayerController.playQueue(context, listOf(track1, track2), startIndex = 0)
-        val exoNormal = awaitExoConfigured(expectedCount = 1)
-        assertEquals(1, exoNormal.mediaItemCount)
+        val exoNormal = awaitExoConfigured(expectedCount = 2)
+        assertEquals(2, exoNormal.mediaItemCount)
+        assertEquals("clip_single", exoNormal.getMediaItemAt(0).mediaId)
+        assertEquals("next_queue:dual_t2", exoNormal.getMediaItemAt(1).mediaId)
         assertEquals(Player.REPEAT_MODE_OFF, exoNormal.repeatMode)
 
         // Switch to REPEAT_ONE in place -> active clip_single stays at index 0 + 2 prerolled loop sources
@@ -333,10 +335,11 @@ class MusicPlaybackClipPolicyTest {
         assertEquals("dual_t2", MusicPlayerController.state.value.currentTrack?.id)
         assertEquals(1, MusicPlayerController.state.value.queueIndex)
 
-        // Switching back to REPEAT_ALL restores single source + REPEAT_MODE_OFF
+        // Switching back to REPEAT_ALL restores [current, next_queue:dual_t1] + REPEAT_MODE_OFF
         MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ALL)
-        val exoRestored = awaitExoConfigured(expectedCount = 1)
-        assertEquals(1, exoRestored.mediaItemCount)
+        val exoRestored = awaitExoConfigured(expectedCount = 2)
+        assertEquals(2, exoRestored.mediaItemCount)
+        assertEquals("next_queue:dual_t1", exoRestored.getMediaItemAt(1).mediaId)
         assertEquals(Player.REPEAT_MODE_OFF, exoRestored.repeatMode)
     }
 
@@ -713,7 +716,7 @@ class MusicPlaybackClipPolicyTest {
 
         // Start in REPEAT_ONE and tap another song (startShuffled = false) -> REPEAT_ONE must be preserved
         MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 0)
-        awaitExoConfigured(expectedCount = 1, expectedTrackId = "m_t1")
+        awaitExoConfigured(expectedCount = 2, expectedTrackId = "m_t1")
         MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
         shadowOf(Looper.getMainLooper()).idle()
 
@@ -738,7 +741,7 @@ class MusicPlaybackClipPolicyTest {
         MusicPlayerController.setPlaybackMode(PlaybackMode.SHUFFLE)
         shadowOf(Looper.getMainLooper()).idle()
         MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 1, queueLabel = "Home")
-        awaitExoConfigured(expectedCount = 1, expectedTrackId = "m_t2")
+        awaitExoConfigured(expectedCount = 2, expectedTrackId = "m_t2")
         val shuffleState = MusicPlayerController.state.value
         assertEquals(PlaybackMode.SHUFFLE, shuffleState.playbackMode)
         assertTrue(shuffleState.shuffleEnabled)
@@ -750,7 +753,7 @@ class MusicPlaybackClipPolicyTest {
         MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
         shadowOf(Looper.getMainLooper()).idle()
         MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 0, startShuffled = true)
-        awaitExoConfigured(expectedCount = 1, expectedTrackId = "m_t1")
+        awaitExoConfigured(expectedCount = 2, expectedTrackId = "m_t1")
         assertEquals(PlaybackMode.SHUFFLE, MusicPlayerController.state.value.playbackMode)
         assertTrue(MusicPlayerController.state.value.shuffleEnabled)
         assertEquals(RepeatMode.ALL, MusicPlayerController.state.value.repeatMode)
