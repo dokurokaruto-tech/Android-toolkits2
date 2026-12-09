@@ -22,6 +22,7 @@ import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
@@ -66,6 +67,7 @@ object MusicPlayerController {
     private const val DUCK_VOLUME = 0.25f
     private const val LOOP_PREROLL_SOURCE_COUNT = 2
     private const val INITIAL_MEDIA_ITEM_INDEX = 0
+    private const val LOOP_FIRST_PREROLL_INDEX = 1
     private const val MEDIA_ID_INTRO = "clip_intro"
     private const val MEDIA_ID_LOOP_A = "clip_loop_a"
     private const val MEDIA_ID_LOOP_B = "clip_loop_b"
@@ -117,6 +119,7 @@ object MusicPlayerController {
         loopBehavior = PlayerLoopBehavior.NONE
     )
     private var activeClipPhase: ClipPassPhase = ClipPassPhase.MAIN
+    private var pendingLoopEndMsg: PlayerMessage? = null
     private var activeFullDurationMs: Long = 0L
     private var prepareJob: Job? = null
     private var playGeneration: Long = 0L
@@ -186,6 +189,7 @@ object MusicPlayerController {
             ) {
                 val firstId = exo.getMediaItemAt(INITIAL_MEDIA_ITEM_INDEX).mediaId
                 if (firstId == MEDIA_ID_INTRO || firstId == MEDIA_ID_SINGLE) {
+                    cancelLoopEndMsg()
                     activeClipPhase = ClipPassPhase.MAIN
                     exo.removeMediaItem(INITIAL_MEDIA_ITEM_INDEX)
                     _state.value = _state.value.copy(positionMs = activeClipSpec.clipStartMs)
@@ -287,23 +291,28 @@ object MusicPlayerController {
             appContext = app
             val clamped = startIndex.coerceIn(0, tracks.lastIndex)
             originalQueue = tracks.toList()
-            val mode = if (startShuffled) PlaybackMode.SHUFFLE else PlaybackMode.REPEAT_ALL
-            val queue = if (startShuffled) {
+            val mode = if (startShuffled) {
+                PlaybackMode.SHUFFLE
+            } else {
+                _state.value.playbackMode
+            }
+            val isShuffled = mode == PlaybackMode.SHUFFLE
+            val queue = if (isShuffled) {
                 val head = tracks[clamped]
                 val rest = tracks.filterIndexed { i, _ -> i != clamped }.shuffled()
                 listOf(head) + rest
             } else {
                 tracks.toList()
             }
-            val index = if (startShuffled) 0 else clamped
+            val index = if (isShuffled) 0 else clamped
             playHistory.clear()
             _state.value = _state.value.copy(
                 queue = queue,
                 queueIndex = index,
                 queueLabel = queueLabel.ifBlank { "Local Songs" },
                 playbackMode = mode,
-                shuffleEnabled = startShuffled,
-                repeatMode = RepeatMode.ALL
+                shuffleEnabled = isShuffled,
+                repeatMode = if (mode == PlaybackMode.REPEAT_ONE) RepeatMode.ONE else RepeatMode.ALL
             )
             persistCurrentState()
             startTrackAt(index, HistoryMode.SKIP)
@@ -476,18 +485,13 @@ object MusicPlayerController {
         if (tracks.isEmpty()) {
             return
         }
-        val currentMode = _state.value.playbackMode
-        val shuffled = currentMode == PlaybackMode.SHUFFLE
         playQueue(
             context = context,
             tracks = tracks,
             startIndex = 0,
-            startShuffled = shuffled,
+            startShuffled = false,
             queueLabel = queueLabel
         )
-        if (currentMode == PlaybackMode.REPEAT_ONE) {
-            setPlaybackMode(PlaybackMode.REPEAT_ONE)
-        }
     }
 
     fun togglePlayPause(context: Context) {
@@ -605,10 +609,24 @@ object MusicPlayerController {
                 }
             }
 
+            val isUnclippedAbLoop = activeClipSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
+                activeClipSpec.loopBehavior == PlayerLoopBehavior.REPEAT_ONE &&
+                activeClipPhase == ClipPassPhase.UNCLIPPED_PASS
+            if (isUnclippedAbLoop) {
+                cancelLoopEndMsg()
+            }
+
             val playerPosMs = MusicPlaybackClipPolicy.toPlayerSeekMs(activeClipSpec, safeTarget, fullDur, activeClipPhase)
             val displayPosMs = MusicPlaybackClipPolicy.clampUiSeekMs(activeClipSpec, safeTarget, fullDur, activeClipPhase)
             runCatching { exo.seekTo(exo.currentMediaItemIndex, playerPosMs) }
             _state.value = _state.value.copy(positionMs = displayPosMs)
+
+            if (isUnclippedAbLoop) {
+                val endMs = activeClipSpec.clipEndMs
+                if (endMs != null && safeTarget < endMs) {
+                    scheduleLoopEndMsg(exo, endMs)
+                }
+            }
         }
     }
 
@@ -790,7 +808,7 @@ object MusicPlayerController {
             when (MusicPlaybackClipPolicy.resolveModeTransitionAction(activeClipSpec, newSpec, liveUiPos)) {
                 ModeTransitionAction.NO_OP -> Unit
                 ModeTransitionAction.UPDATE_REPEAT_AND_QUEUE_IN_PLACE -> {
-                    updateQueueInPlace(exo, slot, newSpec)
+                    updateQueueInPlace(exo, slot, newSpec, liveUiPos)
                 }
                 ModeTransitionAction.REBUILD_SOURCE -> {
                     val resumeUiMs = MusicPlaybackClipPolicy.resolveResumeUiMs(
@@ -816,8 +834,10 @@ object MusicPlayerController {
     private fun updateQueueInPlace(
         exo: ExoPlayer,
         slot: PreparedTrackSlot,
-        nextSpec: PlaybackClipSpec
+        nextSpec: PlaybackClipSpec,
+        liveUiPosMs: Long
     ) {
+        cancelLoopEndMsg()
         val ctx = appContext ?: return
         val file = File(slot.localPath)
         val hasAudio = file.isFile || (slot.audioBytes != null && slot.audioBytes.isNotEmpty())
@@ -914,6 +934,11 @@ object MusicPlayerController {
                     } else {
                         ClipPassPhase.INTRO_PASS
                     }
+                    // 通常再生から無停止で A-B ループへ入った場合、B 地点到達時にプリロール済み index 1 へ即座に切り替える
+                    val endMs = nextSpec.clipEndMs
+                    if (currentIsUnclipped && endMs != null && liveUiPosMs < endMs) {
+                        scheduleLoopEndMsg(exo, endMs)
+                    }
                 }
             }
         }
@@ -932,6 +957,52 @@ object MusicPlayerController {
         for (i in currentIdx - 1 downTo 0) {
             exo.removeMediaItem(i)
         }
+    }
+
+    /** 通常再生中の index 0 が loopEndMs に到達した瞬間、プリロール済みの index 1 へ遷移させるメッセージを登録する */
+    private fun scheduleLoopEndMsg(exo: ExoPlayer, loopEndMs: Long) {
+        cancelLoopEndMsg()
+        val msg = exo.createMessage { _, _ ->
+            onLoopEndReached(exo)
+        }
+            .setLooper(Looper.getMainLooper())
+            .setPosition(INITIAL_MEDIA_ITEM_INDEX, loopEndMs)
+            .setDeleteAfterDelivery(true)
+            .send()
+        pendingLoopEndMsg = msg
+    }
+
+    /** B 地点到達時にプリロール済みのループ用ソース（index 1）へ即座に移行し、index 0 を外す */
+    private fun onLoopEndReached(exo: ExoPlayer) {
+        pendingLoopEndMsg = null
+        if (exoPlayer !== exo) {
+            return
+        }
+        if (_state.value.playbackMode != PlaybackMode.REPEAT_ONE ||
+            activeClipSpec.kind != PlaybackClipKind.CUSTOM_AB_LOOP ||
+            activeClipPhase != ClipPassPhase.UNCLIPPED_PASS
+        ) {
+            return
+        }
+        if (exo.mediaItemCount <= LOOP_PREROLL_SOURCE_COUNT ||
+            exo.currentMediaItemIndex != INITIAL_MEDIA_ITEM_INDEX
+        ) {
+            return
+        }
+        activeClipPhase = ClipPassPhase.MAIN
+        exo.seekTo(LOOP_FIRST_PREROLL_INDEX, 0L)
+        if (exo.mediaItemCount > LOOP_PREROLL_SOURCE_COUNT &&
+            exo.getMediaItemAt(INITIAL_MEDIA_ITEM_INDEX).mediaId == MEDIA_ID_SINGLE
+        ) {
+            exo.removeMediaItem(INITIAL_MEDIA_ITEM_INDEX)
+        }
+        _state.value = _state.value.copy(positionMs = activeClipSpec.clipStartMs)
+    }
+
+    private fun cancelLoopEndMsg() {
+        val msg = pendingLoopEndMsg ?: return
+        pendingLoopEndMsg = null
+        runCatching { msg.cancel() }
     }
 
     /** ライブラリの更新（ループ・冒頭無音・お気に入り・削除など）を再生中状態と ClippingMediaSource へ即座に反映する */
@@ -1328,6 +1399,7 @@ object MusicPlayerController {
         val relativeStartMs = MusicPlaybackClipPolicy.toPlayerSeekMs(effectiveSpec, targetUiMs, fullDur, phase)
         val clampedUiMs = MusicPlaybackClipPolicy.clampUiSeekMs(effectiveSpec, targetUiMs, fullDur, phase)
 
+        cancelLoopEndMsg()
         activeClipSpec = effectiveSpec
         activeClipPhase = phase
         exo.setSeekParameters(SeekParameters.EXACT)
@@ -1466,6 +1538,7 @@ object MusicPlayerController {
 
     /** 直前まで再生していた曲の RAM スロットが保持ウィンドウ内（距離1）なら待機へ戻す */
     private fun parkOrStopActive(keepIds: Set<String>) {
+        cancelLoopEndMsg()
         fadeJob?.cancel()
         fadeJob = null
         unregisterBecomingNoisyReceiver()
@@ -1778,6 +1851,7 @@ object MusicPlayerController {
     }
 
     private fun releasePlayer() {
+        cancelLoopEndMsg()
         fadeJob?.cancel()
         fadeJob = null
         unregisterBecomingNoisyReceiver()

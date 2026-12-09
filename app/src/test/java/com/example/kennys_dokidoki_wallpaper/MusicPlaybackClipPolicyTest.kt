@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Looper
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.test.core.app.ApplicationProvider
@@ -12,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +29,7 @@ class MusicPlaybackClipPolicyTest {
     @After
     fun tearDown() {
         MusicPlayerController.stop()
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ALL)
         shadowOf(Looper.getMainLooper()).idle()
     }
 
@@ -301,19 +304,20 @@ class MusicPlaybackClipPolicyTest {
         assertEquals(1, exoNormal.mediaItemCount)
         assertEquals(Player.REPEAT_MODE_OFF, exoNormal.repeatMode)
 
-        // Switch to REPEAT_ONE (no intro because loopStartMs == introStartMs) -> 2 independent sources + REPEAT_MODE_ALL
+        // Switch to REPEAT_ONE in place -> active clip_single stays at index 0 + 2 prerolled loop sources
         MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
         shadowOf(Looper.getMainLooper()).idle()
         val exoLoop = readExoPlayer()
         assertNotNull(exoLoop)
-        assertEquals(2, exoLoop!!.mediaItemCount)
+        assertEquals(3, exoLoop!!.mediaItemCount)
+        assertEquals("clip_single", exoLoop.getMediaItemAt(0).mediaId)
         assertEquals(Player.REPEAT_MODE_ALL, exoLoop.repeatMode)
 
-        // Manual seek during 2-item loop stays within loop range and keeps 2-item REPEAT_MODE_ALL
+        // Manual seek during unclipped first pass keeps 3-item REPEAT_MODE_ALL
         MusicPlayerController.seekTo(28_450L)
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(28_450L, MusicPlayerController.state.value.positionMs)
-        assertEquals(2, exoLoop.mediaItemCount)
+        assertEquals(3, exoLoop.mediaItemCount)
         assertEquals(Player.REPEAT_MODE_ALL, exoLoop.repeatMode)
 
         // 0.01s micro-edit via syncLibrary keeps 2-item REPEAT_MODE_ALL
@@ -538,7 +542,7 @@ class MusicPlaybackClipPolicyTest {
             MusicPlaybackClipPolicy.resolveModeTransitionAction(silentExitedClipped, silentOne, 30_000L)
         )
 
-        // Custom A-B loop: rebuild only when entering REPEAT_ONE before loopEndMs; past loopEndMs or exiting is in-place
+        // Custom A-B loop: entering/exiting REPEAT_ONE is always in-place; only editing A-B bounds rebuilds
         val ab = sampleTrack(
             id = "ab1",
             durationMs = 180_000L,
@@ -548,8 +552,13 @@ class MusicPlaybackClipPolicyTest {
         )
         val abAll = MusicPlaybackClipPolicy.resolveSpec(ab, PlaybackMode.REPEAT_ALL, 180_000L)
         val abOne = MusicPlaybackClipPolicy.resolveSpec(ab, PlaybackMode.REPEAT_ONE, 180_000L)
+        val abOneEdited = MusicPlaybackClipPolicy.resolveSpec(
+            ab.copy(loopEndMs = 80_010L),
+            PlaybackMode.REPEAT_ONE,
+            180_000L
+        )
         assertEquals(
-            ModeTransitionAction.REBUILD_SOURCE,
+            ModeTransitionAction.UPDATE_REPEAT_AND_QUEUE_IN_PLACE,
             MusicPlaybackClipPolicy.resolveModeTransitionAction(abAll, abOne, 50_000L)
         )
         assertEquals(
@@ -559,6 +568,10 @@ class MusicPlaybackClipPolicyTest {
         assertEquals(
             ModeTransitionAction.UPDATE_REPEAT_AND_QUEUE_IN_PLACE,
             MusicPlaybackClipPolicy.resolveModeTransitionAction(abOne, abAll, 50_000L)
+        )
+        assertEquals(
+            ModeTransitionAction.REBUILD_SOURCE,
+            MusicPlaybackClipPolicy.resolveModeTransitionAction(abOne, abOneEdited, 50_000L)
         )
 
         // UNCLIPPED_PASS preserves 0-based timeline and does not clamp to clipEndMs
@@ -570,6 +583,177 @@ class MusicPlaybackClipPolicyTest {
             110_000L,
             MusicPlaybackClipPolicy.toPlayerSeekMs(abOne, 110_000L, 180_000L, ClipPassPhase.UNCLIPPED_PASS)
         )
+    }
+
+    @Test
+    fun abLoopModeSwitch_keepsActiveItemAndTransitionsAtLoopEndViaPlayerMessage() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_ab_gapless").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val audioFile = File(tmpDir, "ab_gapless.ogg").apply { writeBytes(ByteArray(1024) { 0x71 }) }
+        val abTrack = sampleTrack(
+            id = "ab_gapless_1",
+            localPath = audioFile.absolutePath,
+            durationMs = 180_000L,
+            leadingSilenceMs = 0L,
+            loopEnabled = true,
+            loopStartMs = 20_000L,
+            loopEndMs = 60_000L
+        )
+
+        MusicPlayerController.playQueue(context, listOf(abTrack), startIndex = 0)
+        val exo = awaitExoConfigured(expectedCount = 1, expectedTrackId = "ab_gapless_1")
+        assertEquals("clip_single", exo.getMediaItemAt(0).mediaId)
+        assertEquals(Player.REPEAT_MODE_OFF, exo.repeatMode)
+
+        // Switch REPEAT_ALL -> REPEAT_ONE before loopEndMs: index 0 stays untouched, 2 prerolled loop sources appended
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(3, exo.mediaItemCount)
+        assertEquals("clip_single", exo.getMediaItemAt(0).mediaId)
+        assertEquals("clip_loop_a", exo.getMediaItemAt(1).mediaId)
+        assertEquals("clip_loop_b", exo.getMediaItemAt(2).mediaId)
+        assertEquals(Player.REPEAT_MODE_ALL, exo.repeatMode)
+        assertEquals(ClipPassPhase.UNCLIPPED_PASS, readActiveClipPhase())
+
+        val msg = readPendingLoopEndMsg()
+        assertNotNull("Expected PlayerMessage scheduled at loopEndMs", msg)
+        assertFalse(msg!!.isCanceled)
+        assertEquals(0, msg.mediaItemIndex)
+        assertEquals(60_000L, msg.positionMs)
+        assertTrue(msg.deleteAfterDelivery)
+
+        // Simulate ExoPlayer reaching loopEndMs and delivering the message on Main Looper
+        msg.target.handleMessage(msg.type, msg.payload)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(2, exo.mediaItemCount)
+        assertEquals("clip_loop_a", exo.getMediaItemAt(0).mediaId)
+        assertEquals("clip_loop_b", exo.getMediaItemAt(1).mediaId)
+        assertEquals(ClipPassPhase.MAIN, readActiveClipPhase())
+        assertEquals(20_000L, MusicPlayerController.state.value.positionMs)
+        assertNull(readPendingLoopEndMsg())
+    }
+
+    @Test
+    fun abLoopModeSwitch_cancelsLoopEndMessageOnExitOrSeekPastEnd() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_ab_cancel").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val audioFile = File(tmpDir, "ab_cancel.ogg").apply { writeBytes(ByteArray(1024) { 0x72 }) }
+        val abTrack = sampleTrack(
+            id = "ab_cancel_1",
+            localPath = audioFile.absolutePath,
+            durationMs = 180_000L,
+            leadingSilenceMs = 0L,
+            loopEnabled = true,
+            loopStartMs = 20_000L,
+            loopEndMs = 60_000L
+        )
+
+        // Start in SHUFFLE mode and switch to REPEAT_ONE before loopEndMs
+        MusicPlayerController.playQueue(context, listOf(abTrack), startIndex = 0, startShuffled = true)
+        val exo = awaitExoConfigured(expectedCount = 1, expectedTrackId = "ab_cancel_1")
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val firstMsg = readPendingLoopEndMsg()
+        assertNotNull(firstMsg)
+        assertFalse(firstMsg!!.isCanceled)
+
+        // Cancel REPEAT_ONE before reaching loopEndMs -> PlayerMessage must be canceled and track plays to end
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ALL)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(firstMsg.isCanceled)
+        assertNull(readPendingLoopEndMsg())
+        assertEquals(1, exo.mediaItemCount)
+        assertEquals("clip_single", exo.getMediaItemAt(0).mediaId)
+        assertEquals(Player.REPEAT_MODE_OFF, exo.repeatMode)
+        assertEquals(ClipPassPhase.MAIN, readActiveClipPhase())
+
+        // Re-enter REPEAT_ONE, then seek past loopEndMs -> PlayerMessage must be canceled
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        shadowOf(Looper.getMainLooper()).idle()
+        val secondMsg = readPendingLoopEndMsg()
+        assertNotNull(secondMsg)
+        assertFalse(secondMsg!!.isCanceled)
+
+        MusicPlayerController.seekTo(75_000L)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(secondMsg.isCanceled)
+        assertNull(readPendingLoopEndMsg())
+        assertEquals(3, exo.mediaItemCount)
+        assertEquals(Player.REPEAT_MODE_ALL, exo.repeatMode)
+    }
+
+    @Test
+    fun playQueue_preservesCurrentPlaybackModeAcrossTrackTaps() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_mode_preserve").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val f1 = File(tmpDir, "m1.ogg").apply { writeBytes(ByteArray(1024) { 0x81.toByte() }) }
+        val f2 = File(tmpDir, "m2.ogg").apply { writeBytes(ByteArray(1024) { 0x82.toByte() }) }
+        val f3 = File(tmpDir, "m3.ogg").apply { writeBytes(ByteArray(1024) { 0x83.toByte() }) }
+        val t1 = sampleTrack(id = "m_t1", localPath = f1.absolutePath, durationMs = 150_000L)
+        val t2 = sampleTrack(
+            id = "m_t2",
+            localPath = f2.absolutePath,
+            durationMs = 160_000L,
+            loopEnabled = true,
+            loopStartMs = 15_000L,
+            loopEndMs = 45_000L
+        )
+        val t3 = sampleTrack(id = "m_t3", localPath = f3.absolutePath, durationMs = 140_000L)
+
+        // Start in REPEAT_ONE and tap another song (startShuffled = false) -> REPEAT_ONE must be preserved
+        MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 0)
+        awaitExoConfigured(expectedCount = 1, expectedTrackId = "m_t1")
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 1, queueLabel = "Search")
+        val exoAbRepeat = awaitExoConfigured(expectedCount = 3, expectedTrackId = "m_t2")
+        val stateAfterTap = MusicPlayerController.state.value
+        assertEquals(PlaybackMode.REPEAT_ONE, stateAfterTap.playbackMode)
+        assertEquals(RepeatMode.ONE, stateAfterTap.repeatMode)
+        assertFalse(stateAfterTap.shuffleEnabled)
+        assertEquals("m_t2", stateAfterTap.currentTrack?.id)
+        assertEquals(Player.REPEAT_MODE_ALL, exoAbRepeat.repeatMode)
+        assertEquals("clip_intro", exoAbRepeat.getMediaItemAt(0).mediaId)
+
+        // switchQueuePreservingMode also preserves REPEAT_ONE via playQueue
+        MusicPlayerController.switchQueuePreservingMode(context, listOf(t3, t1), "Playlist")
+        val exoSwitched = awaitExoConfigured(expectedCount = 2, expectedTrackId = "m_t3")
+        assertEquals(PlaybackMode.REPEAT_ONE, MusicPlayerController.state.value.playbackMode)
+        assertEquals(RepeatMode.ONE, MusicPlayerController.state.value.repeatMode)
+        assertEquals(Player.REPEAT_MODE_ALL, exoSwitched.repeatMode)
+
+        // In SHUFFLE mode, tapping a track keeps SHUFFLE and puts the tapped track at queueIndex 0
+        MusicPlayerController.setPlaybackMode(PlaybackMode.SHUFFLE)
+        shadowOf(Looper.getMainLooper()).idle()
+        MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 1, queueLabel = "Home")
+        awaitExoConfigured(expectedCount = 1, expectedTrackId = "m_t2")
+        val shuffleState = MusicPlayerController.state.value
+        assertEquals(PlaybackMode.SHUFFLE, shuffleState.playbackMode)
+        assertTrue(shuffleState.shuffleEnabled)
+        assertEquals(RepeatMode.ALL, shuffleState.repeatMode)
+        assertEquals(0, shuffleState.queueIndex)
+        assertEquals("m_t2", shuffleState.currentTrack?.id)
+
+        // Explicit startShuffled = true overrides REPEAT_ONE to SHUFFLE
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        shadowOf(Looper.getMainLooper()).idle()
+        MusicPlayerController.playQueue(context, listOf(t1, t2, t3), startIndex = 0, startShuffled = true)
+        awaitExoConfigured(expectedCount = 1, expectedTrackId = "m_t1")
+        assertEquals(PlaybackMode.SHUFFLE, MusicPlayerController.state.value.playbackMode)
+        assertTrue(MusicPlayerController.state.value.shuffleEnabled)
+        assertEquals(RepeatMode.ALL, MusicPlayerController.state.value.repeatMode)
     }
 
     private fun invokeBuildSource(
@@ -599,6 +783,18 @@ class MusicPlaybackClipPolicyTest {
         val field = MusicPlayerController::class.java.getDeclaredField("exoPlayer")
         field.isAccessible = true
         return field.get(MusicPlayerController) as? ExoPlayer
+    }
+
+    private fun readPendingLoopEndMsg(): PlayerMessage? {
+        val field = MusicPlayerController::class.java.getDeclaredField("pendingLoopEndMsg")
+        field.isAccessible = true
+        return field.get(MusicPlayerController) as? PlayerMessage
+    }
+
+    private fun readActiveClipPhase(): ClipPassPhase {
+        val field = MusicPlayerController::class.java.getDeclaredField("activeClipPhase")
+        field.isAccessible = true
+        return field.get(MusicPlayerController) as ClipPassPhase
     }
 
     private fun readActiveTrackId(): String? {

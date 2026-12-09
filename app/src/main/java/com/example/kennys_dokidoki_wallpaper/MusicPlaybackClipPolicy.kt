@@ -156,15 +156,6 @@ internal object MusicPlaybackClipPolicy {
         ) {
             return ModeTransitionAction.NO_OP
         }
-        if (nextSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
-            currentSpec.kind != PlaybackClipKind.CUSTOM_AB_LOOP
-        ) {
-            val endMs = nextSpec.clipEndMs
-            if (endMs != null && currentUiPosMs < endMs) {
-                return ModeTransitionAction.REBUILD_SOURCE
-            }
-            return ModeTransitionAction.UPDATE_REPEAT_AND_QUEUE_IN_PLACE
-        }
         if (currentSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
             nextSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
             (currentSpec.clipStartMs != nextSpec.clipStartMs ||
