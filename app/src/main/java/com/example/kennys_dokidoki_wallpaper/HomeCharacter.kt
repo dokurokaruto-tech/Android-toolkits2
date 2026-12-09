@@ -5,10 +5,11 @@ enum class HomeCharacter(
     val labelRes: Int,
     val crewName: String,
     val accent: Int,
-    val bodyAsset: String
+    val bodyAsset: String,
+    val isAvailable: Boolean = true
 ) {
-    HITORI(R.string.character_hitori, "HITORI GOTOH", 0xFFFF3E9D.toInt(), BocchiLive2dPolicy.BODY_ASSET),
-    KITA(R.string.character_kita, "IKUYO KITA", 0xFFFF635C.toInt(), "live2d/kita/kita_body_base.webp");
+    HITORI(R.string.character_hitori, "HITORI GOTOH", 0xFFFF3E9D.toInt(), BocchiLive2dPolicy.BODY_ASSET, true),
+    KITA(R.string.character_kita, "IKUYO KITA", 0xFFFF635C.toInt(), "live2d/kita/kita_body_base.webp", false);
 
     fun faceAsset(expression: BocchiExpression): String? {
         if (this == HITORI) {
@@ -46,6 +47,9 @@ enum class HomeCharacter(
     }
 
     companion object {
-        fun fromSaved(name: String?): HomeCharacter = entries.firstOrNull { it.name == name } ?: HITORI
+        fun availableEntries(): List<HomeCharacter> = entries.filter { it.isAvailable }
+
+        fun fromSaved(name: String?): HomeCharacter =
+            entries.firstOrNull { it.name == name && it.isAvailable } ?: HITORI
     }
 }

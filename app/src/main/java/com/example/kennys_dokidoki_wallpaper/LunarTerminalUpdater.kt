@@ -1,12 +1,20 @@
 package com.example.kennys_dokidoki_wallpaper
 
+import android.Manifest
 import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.app.Dialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -15,16 +23,21 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.ViewCompat
@@ -72,10 +85,11 @@ internal data class CloudBuildRunInfo(
 
 /**
  * LunarTerminal のアプリ内ワンタップ更新センター。
- * 1つのボタンで「ドライブ変更の反映 → クラウドビルド確認 → 最新アプリ確認・更新」を
- * やさしいステップ表示とプログレスバーで案内します。
+ * 確認ボタンを押すとバックグラウンドで「ドライブ変更の反映 → クラウドビルド監視（時間制限付き自動ポーリング）→ 最新APK通知」まで実行します。
  */
 internal object LunarTerminalUpdater {
+
+    const val EXTRA_OPEN_UPDATE_CENTER = "extra_open_lunar_update_center"
 
     private const val GITHUB_OWNER = "dokurokaruto-tech"
     private const val GITHUB_REPO = "LunarTerminal"
@@ -87,6 +101,12 @@ internal object LunarTerminalUpdater {
     private const val PREFS_NAME = "lunar_terminal_updater_prefs"
     private const val KEY_GAS_TRIGGER_URL = "gas_sync_trigger_url"
     private const val APK_CACHE_DIR = "apk_updates"
+
+    private const val NOTIF_CHANNEL_ID = "lunar_terminal_updates"
+    private const val NOTIF_ID_READY = 9041
+
+    private const val POLL_INTERVAL_MS = 15_000L
+    private const val MAX_POLL_DURATION_MS = 6 * 60 * 1000L // 最大6分間バックグラウンドで完成を自動監視
 
     // Apple Music 風の温かみのあるダークパレット
     private const val COLOR_BG = 0xFF0A0A0D.toInt()
@@ -101,11 +121,51 @@ internal object LunarTerminalUpdater {
     private const val COLOR_TEXT_MUTED = 0xFF71717A.toInt()
     private const val COLOR_ACCENT = 0xFFFA2D48.toInt()      // Apple Music Rose Red
     private const val COLOR_ACCENT_SOFT = 0xFFFF6482.toInt()
+    private const val COLOR_ACCENT_TINT = 0x2AFA2D48
     private const val COLOR_SUCCESS = 0xFF30D158.toInt()
-    private const val COLOR_WARN = 0xFFFF9F0A.toInt()
     private const val COLOR_DANGER = 0xFFFF453A.toInt()
 
     private val BUILD_CODE_REGEX = Regex("""-b(\d+)""", RegexOption.IGNORE_CASE)
+
+    private enum class StepState {
+        WAITING,
+        RUNNING,
+        BUILDING,
+        DONE,
+        ERROR
+    }
+
+    private data class UpdaterUiState(
+        val heroTitle: String = "アップデートの準備をしています",
+        val heroSubtitle: String = "ボタンを押すと、ドライブの確認から最新版の完成待ちまでバックグラウンドで行います。",
+        val progress: Int = 0,
+        val progressIndeterminate: Boolean = false,
+        val progressLabel: String = "待機中",
+        val primaryLabel: String = "アップデートを確認",
+        val primaryAccent: Boolean = true,
+        val busy: Boolean = false,
+        val polling: Boolean = false,
+        val downloading: Boolean = false,
+        val step1State: StepState = StepState.WAITING,
+        val step1Detail: String = "Googleドライブの新しい更新を探します",
+        val step2State: StepState = StepState.WAITING,
+        val step2Detail: String = "新しいアプリが作成中か確認します",
+        val step3State: StepState = StepState.WAITING,
+        val step3Detail: String = "ダウンロードできる最新アプリを確認します",
+        val latestRelease: LunarReleaseInfo? = null,
+        val downloadedApkFile: File? = null
+    )
+
+    // 画面を閉じても継続するアプリ共有スコープ＆状態
+    private val updaterScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var backgroundJob: Job? = null
+    private var uiState = UpdaterUiState()
+    private var stateListener: ((UpdaterUiState) -> Unit)? = null
+
+    private fun updateState(transform: (UpdaterUiState) -> UpdaterUiState) {
+        uiState = transform(uiState)
+        stateListener?.invoke(uiState)
+    }
 
     fun getCurrentVersionInfo(context: Context): Pair<String, Long> {
         return runCatching {
@@ -353,20 +413,459 @@ internal object LunarTerminalUpdater {
         return true
     }
 
-    private enum class StepState {
-        WAITING,
-        RUNNING,
-        DONE,
-        INFO,
-        ERROR
+    private fun postUpdateNotification(appContext: Context, title: String, message: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    NOTIF_CHANNEL_ID,
+                    "LunarTerminal アップデート通知",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "新しいバージョンの APK が完成したときに通知します"
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val openIntent = Intent(appContext, HomeCarouselActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_UPDATE_CENTER, true)
+            }
+            val pi = PendingIntent.getActivity(
+                appContext,
+                NOTIF_ID_READY,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(appContext, NOTIF_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(NOTIF_ID_READY, notif)
+        }
+    }
+
+    /**
+     * バックグラウンドで統合チェック＋時間制限付きAPK完成監視を実行する。
+     * ダイアログを閉じてもホーム画面へ戻っても継続し、新しいAPKができたら通知する。
+     */
+    private fun startUnifiedCheckInBackground(appContext: Context, includeDriveSync: Boolean) {
+        backgroundJob?.cancel()
+        val (_, localCode) = getCurrentVersionInfo(appContext)
+
+        backgroundJob = updaterScope.launch {
+            updateState {
+                it.copy(
+                    busy = true,
+                    polling = false,
+                    downloading = false,
+                    progressIndeterminate = false,
+                    progress = 10,
+                    primaryLabel = if (includeDriveSync) "バックグラウンドで確認中…" else "最新情報を読み込み中…"
+                )
+            }
+
+            var pushedCount = 0
+
+            // --- Step 1: Googleドライブの変更チェック＆送信 ---
+            if (includeDriveSync) {
+                val savedUrl = getSavedGasTriggerUrl(appContext)
+                if (savedUrl.isBlank()) {
+                    updateState {
+                        it.copy(
+                            progress = 35,
+                            step1State = StepState.WAITING,
+                            step1Detail = "クラウド連携 URL が未設定のためスキップしました"
+                        )
+                    }
+                } else {
+                    updateState {
+                        it.copy(
+                            heroTitle = "ドライブの変更を確認しています",
+                            heroSubtitle = "このままホーム画面に戻ってもバックグラウンドで確認を続けます。",
+                            progress = 24,
+                            progressLabel = "ステップ 1 / 3  •  Googleドライブを確認中…",
+                            step1State = StepState.RUNNING,
+                            step1Detail = "ドライブの更新ファイルを探しています…",
+                            step2State = StepState.WAITING,
+                            step2Detail = "順番に確認します",
+                            step3State = StepState.WAITING,
+                            step3Detail = "順番に確認します"
+                        )
+                    }
+                    val gasRes = triggerDriveToGitHubSync(savedUrl)
+                    if (gasRes.ok) {
+                        pushedCount = gasRes.changedCount
+                        val summary = if (pushedCount > 0) {
+                            "${pushedCount}件の変更を送信しました（自動ビルド開始）"
+                        } else {
+                            "ドライブに未送信の変更はありませんでした"
+                        }
+                        updateState {
+                            it.copy(
+                                progress = 42,
+                                step1State = StepState.DONE,
+                                step1Detail = summary
+                            )
+                        }
+                    } else {
+                        updateState {
+                            it.copy(
+                                progress = 42,
+                                step1State = StepState.ERROR,
+                                step1Detail = gasRes.message
+                            )
+                        }
+                    }
+                    if (pushedCount > 0) {
+                        updateState { it.copy(progressLabel = "ビルドの開始を待っています…") }
+                        delay(2500L)
+                    }
+                }
+            } else {
+                val hasGas = getSavedGasTriggerUrl(appContext).isNotBlank()
+                updateState {
+                    it.copy(
+                        progress = 30,
+                        step1State = StepState.WAITING,
+                        step1Detail = if (hasGas) {
+                            "「アップデートを確認」を押すとドライブ同期もまとめて実行します"
+                        } else {
+                            "下の「クラウド連携設定」で自動同期を有効にできます"
+                        }
+                    )
+                }
+            }
+
+            // --- Step 2: クラウドビルド状況確認 ---
+            updateState {
+                it.copy(
+                    heroTitle = "ビルド状況を確認しています",
+                    heroSubtitle = "クラウドで新しいアプリを作成中かどうかチェックしています。",
+                    progress = 62,
+                    progressLabel = "ステップ 2 / 3  •  クラウドビルドを確認中…",
+                    step2State = StepState.RUNNING,
+                    step2Detail = "クラウドのビルド状況を取得しています…"
+                )
+            }
+
+            var buildActive = false
+            val runRes = fetchLatestCloudBuildRun()
+            runRes.onSuccess { runInfo ->
+                when {
+                    runInfo == null -> {
+                        updateState { it.copy(step2State = StepState.DONE, step2Detail = "ビルド履歴なし") }
+                    }
+                    runInfo.isActive -> {
+                        buildActive = true
+                        val statusJa = if (runInfo.status.equals("queued", ignoreCase = true)) "開始待ち" else "作成中"
+                        updateState {
+                            it.copy(
+                                step2State = StepState.BUILDING,
+                                step2Detail = "いま新しいアプリをクラウドで${statusJa}です（通常1〜2分）"
+                            )
+                        }
+                    }
+                    runInfo.conclusion.equals("success", ignoreCase = true) -> {
+                        updateState { it.copy(step2State = StepState.DONE, step2Detail = "最新のビルドは正常に完了しています") }
+                    }
+                    else -> {
+                        updateState {
+                            it.copy(
+                                step2State = StepState.ERROR,
+                                step2Detail = "直前のビルド結果: ${runInfo.conclusion.ifBlank { runInfo.status }}"
+                            )
+                        }
+                    }
+                }
+            }.onFailure {
+                updateState { it.copy(step2State = StepState.WAITING, step2Detail = "ビルド状況を取得できませんでした") }
+            }
+
+            // --- Step 3: 最新リリース確認 ---
+            updateState {
+                it.copy(
+                    heroTitle = "最新バージョンを確認しています",
+                    heroSubtitle = "インストールできるアプリがあるか確認しています。",
+                    progress = 85,
+                    progressLabel = "ステップ 3 / 3  •  最新バージョンを確認中…",
+                    step3State = StepState.RUNNING,
+                    step3Detail = "配布中の最新アプリを確認しています…"
+                )
+            }
+
+            val relRes = fetchLatestRelease()
+            val initialRel = relRes.getOrNull()
+            if (initialRel == null) {
+                val errMsg = relRes.exceptionOrNull()?.message ?: "ネットワークエラー"
+                updateState {
+                    it.copy(
+                        busy = false,
+                        polling = false,
+                        progress = 0,
+                        heroTitle = "確認できませんでした",
+                        heroSubtitle = "通信環境をご確認のうえ、もう一度お試しください。",
+                        progressLabel = "エラーが発生しました",
+                        primaryLabel = "アップデートを確認",
+                        primaryAccent = true,
+                        step3State = StepState.ERROR,
+                        step3Detail = errMsg
+                    )
+                }
+                return@launch
+            }
+
+            val alreadyNewer = isRemoteNewer(localCode, initialRel.remoteBuildCode)
+            if (alreadyNewer) {
+                applyReadyReleaseState(initialRel)
+                if (includeDriveSync) {
+                    postUpdateNotification(
+                        appContext,
+                        "LunarTerminal のアップデートが届きました",
+                        "${initialRel.title} をインストールできます。タップして更新センターを開きます。"
+                    )
+                }
+                return@launch
+            }
+
+            // ビルド実行中 or いま変更をプッシュした場合は、時間制限付きでバックグラウンド自動監視へ
+            val shouldAutoPoll = includeDriveSync && (buildActive || pushedCount > 0)
+            if (!shouldAutoPoll) {
+                if (buildActive) {
+                    updateState {
+                        it.copy(
+                            busy = false,
+                            polling = false,
+                            latestRelease = initialRel,
+                            progress = 72,
+                            heroTitle = "新しいアプリを作成中です",
+                            heroSubtitle = "「アップデートを確認」を押すと、完成するまでバックグラウンドで見守って通知します。",
+                            progressLabel = "クラウドビルド実行中…",
+                            primaryLabel = "完成をバックグラウンドで待つ",
+                            primaryAccent = true,
+                            step3State = StepState.DONE,
+                            step3Detail = "現在の配布版は ${initialRel.title} です"
+                        )
+                    }
+                } else {
+                    updateState {
+                        it.copy(
+                            busy = false,
+                            polling = false,
+                            latestRelease = initialRel,
+                            progress = 100,
+                            heroTitle = "LunarTerminal は最新です",
+                            heroSubtitle = "最新バージョン（${initialRel.title}）をお使いです。",
+                            progressLabel = "すべての確認が完了しました",
+                            primaryLabel = "アップデートを確認",
+                            primaryAccent = true,
+                            step3State = StepState.DONE,
+                            step3Detail = "配布中の最新版は ${initialRel.title} です"
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            // --- 自動ポーリング（最大6分間・15秒おきに新しいAPKの完成を確認） ---
+            val pollStartedMs = System.currentTimeMillis()
+            val deadlineMs = pollStartedMs + MAX_POLL_DURATION_MS
+            updateState {
+                it.copy(
+                    busy = false,
+                    polling = true,
+                    latestRelease = initialRel,
+                    progress = 72,
+                    heroTitle = "新しいアプリを作成中です",
+                    heroSubtitle = "このままホーム画面に戻っても大丈夫です。完成したら通知でお知らせします。",
+                    progressLabel = "バックグラウンドで自動確認中…（残り 6:00）",
+                    primaryLabel = "今すぐ再チェック",
+                    primaryAccent = true,
+                    step2State = StepState.BUILDING,
+                    step2Detail = "クラウドでビルド中… 完成を自動で待っています",
+                    step3State = StepState.RUNNING,
+                    step3Detail = "新しい APK の公開を待機しています…"
+                )
+            }
+
+            while (System.currentTimeMillis() < deadlineMs) {
+                // 1秒ごとに残り時間をなめらかに更新しつつ、15秒ごとにAPIへ問い合わせ
+                val stepDeadline = (System.currentTimeMillis() + POLL_INTERVAL_MS).coerceAtMost(deadlineMs)
+                while (System.currentTimeMillis() < stepDeadline) {
+                    val remSec = ((deadlineMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                    val elapsedRatio = ((System.currentTimeMillis() - pollStartedMs).toFloat() / MAX_POLL_DURATION_MS.toFloat())
+                        .coerceIn(0f, 1f)
+                    val barPct = (72 + (elapsedRatio * 24f).toInt()).coerceIn(72, 96)
+                    val mm = remSec / 60L
+                    val ss = remSec % 60L
+                    updateState {
+                        it.copy(
+                            progress = barPct,
+                            progressLabel = String.format(Locale.US, "バックグラウンドで自動確認中…（残り %d:%02d）", mm, ss)
+                        )
+                    }
+                    delay(1000L)
+                }
+
+                val latestRel = fetchLatestRelease().getOrNull()
+                if (latestRel != null && isRemoteNewer(localCode, latestRel.remoteBuildCode)) {
+                    applyReadyReleaseState(latestRel)
+                    postUpdateNotification(
+                        appContext,
+                        "LunarTerminal の新しいバージョンが完成しました",
+                        "${latestRel.title} をインストールできます。タップして更新センターを開きます。"
+                    )
+                    return@launch
+                }
+
+                val runCheck = fetchLatestCloudBuildRun().getOrNull()
+                if (runCheck != null && !runCheck.isActive &&
+                    (runCheck.conclusion.equals("failure", ignoreCase = true) ||
+                        runCheck.conclusion.equals("cancelled", ignoreCase = true))
+                ) {
+                    updateState {
+                        it.copy(
+                            busy = false,
+                            polling = false,
+                            progress = 0,
+                            heroTitle = "ビルドが完了できませんでした",
+                            heroSubtitle = "GitHub Actions でエラーが発生しました。下の「ビルド状況を見る」から確認できます。",
+                            progressLabel = "ビルド停止（${runCheck.conclusion}）",
+                            primaryLabel = "アップデートを確認",
+                            primaryAccent = true,
+                            step2State = StepState.ERROR,
+                            step2Detail = "クラウドビルドが ${runCheck.conclusion} で終了しました",
+                            step3State = StepState.WAITING,
+                            step3Detail = "新しい APK は作成されませんでした"
+                        )
+                    }
+                    postUpdateNotification(
+                        appContext,
+                        "LunarTerminal のビルドに失敗しました",
+                        "クラウドビルドが ${runCheck.conclusion} で終了しました。"
+                    )
+                    return@launch
+                }
+            }
+
+            // 6分の制限時間に到達
+            updateState {
+                it.copy(
+                    busy = false,
+                    polling = false,
+                    progress = 95,
+                    heroTitle = "確認の待機時間を過ぎました",
+                    heroSubtitle = "まだビルドが続いている可能性があります。少し置いてからもう一度お試しください。",
+                    progressLabel = "自動待機が時間上限（6分）に達しました",
+                    primaryLabel = "アップデートを確認",
+                    primaryAccent = true,
+                    step2State = StepState.WAITING,
+                    step2Detail = "自動監視を終了しました（再確認できます）",
+                    step3State = StepState.WAITING,
+                    step3Detail = "新しい APK はまだ公開されていませんでした"
+                )
+            }
+        }
+    }
+
+    private fun applyReadyReleaseState(rel: LunarReleaseInfo) {
+        updateState {
+            it.copy(
+                busy = false,
+                polling = false,
+                latestRelease = rel,
+                progress = 100,
+                heroTitle = "新しいアップデートがあります",
+                heroSubtitle = "${rel.title} が届いています。下のボタンからそのまま更新できます。",
+                progressLabel = "アップデート準備完了",
+                primaryLabel = "もう一度確認する",
+                primaryAccent = false,
+                step2State = StepState.DONE,
+                step2Detail = "最新のビルドが完了しました",
+                step3State = StepState.DONE,
+                step3Detail = "新しいバージョン（${rel.title}）が見つかりました"
+            )
+        }
+    }
+
+    private fun cancelBackgroundWait() {
+        backgroundJob?.cancel()
+        backgroundJob = null
+        updateState {
+            it.copy(
+                busy = false,
+                polling = false,
+                downloading = false,
+                progressIndeterminate = false,
+                progressLabel = "バックグラウンド待機を中止しました",
+                primaryLabel = "アップデートを確認",
+                primaryAccent = true,
+                step2State = if (it.step2State == StepState.BUILDING || it.step2State == StepState.RUNNING) StepState.WAITING else it.step2State,
+                step3State = if (it.step3State == StepState.RUNNING) StepState.WAITING else it.step3State
+            )
+        }
+    }
+
+    /**
+     * Apple Music 風の繊細で滑らかな回転スピナー View（絵文字を使わず Canvas で描画）
+     */
+    private class AppleSpinnerView(context: Context, private val strokeColor: Int) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            color = strokeColor
+        }
+        private val arcRect = RectF()
+        private var spinAnim: ObjectAnimator? = null
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val stroke = (width * 0.13f).coerceAtLeast(3f)
+            paint.strokeWidth = stroke
+            val inset = stroke * 0.8f
+            arcRect.set(inset, inset, width - inset, height - inset)
+            canvas.drawArc(arcRect, -90f, 265f, false, paint)
+        }
+
+        fun setSpinning(active: Boolean) {
+            if (active) {
+                visibility = VISIBLE
+                if (spinAnim == null) {
+                    spinAnim = ObjectAnimator.ofFloat(this, "rotation", 0f, 360f).apply {
+                        duration = 850L
+                        repeatCount = ValueAnimator.INFINITE
+                        interpolator = LinearInterpolator()
+                        start()
+                    }
+                } else if (spinAnim?.isRunning != true) {
+                    spinAnim?.start()
+                }
+            } else {
+                spinAnim?.cancel()
+                visibility = GONE
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            spinAnim?.cancel()
+            spinAnim = null
+            super.onDetachedFromWindow()
+        }
     }
 
     fun showUpdateCenterDialog(context: Context) {
+        val appContext = context.applicationContext
         val dp = context.resources.displayMetrics.density
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        var activeJob: Job? = null
-        var latestRelease: LunarReleaseInfo? = null
-        var downloadedApkFile: File? = null
         var progressAnim: ObjectAnimator? = null
 
         val (localName, localCode) = getCurrentVersionInfo(context)
@@ -394,7 +893,7 @@ internal object LunarTerminalUpdater {
             setPadding((14 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (4 * dp).toInt())
         }
         navBar.addView(TextView(context).apply {
-            text = "‹ 設定"
+            text = "‹ 戻る"
             textSize = 16.5f
             setTextColor(COLOR_ACCENT)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
@@ -430,16 +929,19 @@ internal object LunarTerminalUpdater {
                 progressDrawable = layer
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    (8 * dp).toInt()
+                    (7 * dp).toInt()
                 ).apply {
                     topMargin = (14 * dp).toInt()
                 }
             }
         }
 
-        fun animateProgress(bar: ProgressBar, target: Int, durationMs: Long = 380L) {
+        fun animateProgress(bar: ProgressBar, target: Int, durationMs: Long = 320L) {
             progressAnim?.cancel()
             val clamped = target.coerceIn(0, 100)
+            if (bar.progress == clamped) {
+                return
+            }
             progressAnim = ObjectAnimator.ofInt(bar, "progress", bar.progress, clamped).apply {
                 duration = durationMs
                 interpolator = DecelerateInterpolator()
@@ -450,7 +952,9 @@ internal object LunarTerminalUpdater {
         fun makePillButton(label: String, bgColor: Int, textColor: Int = Color.WHITE): TextView =
             TextView(context).apply {
                 text = label
-                textSize = 15.5f
+                textSize = 15f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
                 setTextColor(textColor)
                 setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
@@ -458,12 +962,12 @@ internal object LunarTerminalUpdater {
                     cornerRadius = 999f * dp
                     setColor(bgColor)
                 }
-                setPadding((20 * dp).toInt(), (14 * dp).toInt(), (20 * dp).toInt(), (14 * dp).toInt())
+                setPadding((18 * dp).toInt(), (14 * dp).toInt(), (18 * dp).toInt(), (14 * dp).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    topMargin = (16 * dp).toInt()
+                    topMargin = (14 * dp).toInt()
                 }
             }
 
@@ -487,7 +991,6 @@ internal object LunarTerminalUpdater {
             }
         }
 
-        // アプリアイコン風エンブレム
         val emblem = TextView(context).apply {
             text = "✦"
             textSize = 30f
@@ -512,7 +1015,6 @@ internal object LunarTerminalUpdater {
             setPadding(0, (14 * dp).toInt(), 0, 0)
         })
 
-        // 現在のバージョンピル
         heroCard.addView(TextView(context).apply {
             text = "現在 v$localName  •  build $localCode"
             textSize = 12.5f
@@ -532,7 +1034,6 @@ internal object LunarTerminalUpdater {
         })
 
         val tvHeroTitle = TextView(context).apply {
-            text = "アップデートの準備をしています"
             textSize = 17.5f
             gravity = Gravity.CENTER
             setTextColor(COLOR_TEXT_PRIMARY)
@@ -542,7 +1043,6 @@ internal object LunarTerminalUpdater {
         heroCard.addView(tvHeroTitle)
 
         val tvHeroSubtitle = TextView(context).apply {
-            text = "ボタンを押すと、ドライブの変更確認から最新版のチェックまでまとめて行います。"
             textSize = 13.5f
             gravity = Gravity.CENTER
             setLineSpacing(4f * dp, 1f)
@@ -555,7 +1055,6 @@ internal object LunarTerminalUpdater {
         heroCard.addView(progressBar)
 
         val tvProgressLabel = TextView(context).apply {
-            text = "待機中"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(COLOR_TEXT_MUTED)
@@ -563,15 +1062,24 @@ internal object LunarTerminalUpdater {
         }
         heroCard.addView(tvProgressLabel)
 
-        // メイン統合ボタン（これ1つで全部確認）
         val btnPrimary = makePillButton("アップデートを確認", COLOR_ACCENT, Color.WHITE)
         heroCard.addView(btnPrimary)
 
-        // 新バージョンがあるときだけ出現するダウンロード＆更新ボタン
         val btnInstall = makePillButton("↓ 今すぐアップデート", COLOR_SUCCESS, Color.BLACK).apply {
             visibility = View.GONE
         }
         heroCard.addView(btnInstall)
+
+        val tvCancelWait = TextView(context).apply {
+            text = "バックグラウンド待機を中止"
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setTextColor(COLOR_TEXT_MUTED)
+            setPadding((10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt(), (2 * dp).toInt())
+            visibility = View.GONE
+            setOnClickListener { cancelBackgroundWait() }
+        }
+        heroCard.addView(tvCancelWait)
 
         body.addView(heroCard)
 
@@ -601,31 +1109,51 @@ internal object LunarTerminalUpdater {
         })
 
         data class StepRowHolder(
-            val badge: TextView,
-            val title: TextView,
+            val badgeContainer: FrameLayout,
+            val badgeLabel: TextView,
+            val spinner: AppleSpinnerView,
             val detail: TextView
         )
 
-        fun addStepRow(stepNumber: String, titleText: String, initialDetail: String, isLast: Boolean): StepRowHolder {
+        fun addStepRow(stepNumber: String, titleText: String, isLast: Boolean): StepRowHolder {
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, (6 * dp).toInt(), 0, if (isLast) 0 else (12 * dp).toInt())
             }
-            val badge = TextView(context).apply {
-                text = stepNumber
-                textSize = 12.5f
-                gravity = Gravity.CENTER
-                setTextColor(COLOR_TEXT_SECONDARY)
-                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            val badgeSize = (30 * dp).toInt()
+            val badgeContainer = FrameLayout(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(COLOR_ELEVATED)
                 }
-                layoutParams = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt()).apply {
+                layoutParams = LinearLayout.LayoutParams(badgeSize, badgeSize).apply {
                     marginEnd = (12 * dp).toInt()
                 }
             }
+            val badgeLabel = TextView(context).apply {
+                text = stepNumber
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                setTextColor(COLOR_TEXT_MUTED)
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            val spinner = AppleSpinnerView(context, COLOR_ACCENT).apply {
+                val pad = (6 * dp).toInt()
+                layoutParams = FrameLayout.LayoutParams(
+                    badgeSize - pad * 2,
+                    badgeSize - pad * 2,
+                    Gravity.CENTER
+                )
+                visibility = View.GONE
+            }
+            badgeContainer.addView(badgeLabel)
+            badgeContainer.addView(spinner)
+
             val textCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -637,7 +1165,6 @@ internal object LunarTerminalUpdater {
                 setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
             }
             val tvDetail = TextView(context).apply {
-                text = initialDetail
                 textSize = 12.5f
                 setLineSpacing(2f * dp, 1f)
                 setTextColor(COLOR_TEXT_MUTED)
@@ -645,47 +1172,47 @@ internal object LunarTerminalUpdater {
             }
             textCol.addView(tvTitle)
             textCol.addView(tvDetail)
-            row.addView(badge)
+            row.addView(badgeContainer)
             row.addView(textCol)
             stepsCard.addView(row)
-            return StepRowHolder(badge, tvTitle, tvDetail)
+            return StepRowHolder(badgeContainer, badgeLabel, spinner, tvDetail)
         }
 
-        val step1 = addStepRow("1", "ドライブの変更をチェック", "Googleドライブの新しい更新を探します", false)
-        val step2 = addStepRow("2", "クラウドのビルド状況", "新しいアプリが作成中か確認します", false)
-        val step3 = addStepRow("3", "最新バージョンの確認", "ダウンロードできる最新アプリを確認します", true)
+        val step1 = addStepRow("1", "ドライブの変更をチェック", false)
+        val step2 = addStepRow("2", "クラウドのビルド状況", false)
+        val step3 = addStepRow("3", "最新バージョンの確認", true)
 
-        fun setStepState(holder: StepRowHolder, indexLabel: String, state: StepState, detailText: String) {
+        fun renderStep(holder: StepRowHolder, indexLabel: String, state: StepState, detailText: String) {
             holder.detail.text = detailText
-            val bg = holder.badge.background as? GradientDrawable
+            val bg = holder.badgeContainer.background as? GradientDrawable
             when (state) {
                 StepState.WAITING -> {
-                    holder.badge.text = indexLabel
-                    holder.badge.setTextColor(COLOR_TEXT_MUTED)
+                    holder.spinner.setSpinning(false)
+                    holder.badgeLabel.visibility = View.VISIBLE
+                    holder.badgeLabel.text = indexLabel
+                    holder.badgeLabel.setTextColor(COLOR_TEXT_MUTED)
                     bg?.setColor(COLOR_ELEVATED)
                     holder.detail.setTextColor(COLOR_TEXT_MUTED)
                 }
-                StepState.RUNNING -> {
-                    holder.badge.text = "●"
-                    holder.badge.setTextColor(Color.WHITE)
-                    bg?.setColor(COLOR_ACCENT)
+                StepState.RUNNING, StepState.BUILDING -> {
+                    holder.badgeLabel.visibility = View.GONE
+                    holder.spinner.setSpinning(true)
+                    bg?.setColor(COLOR_ACCENT_TINT)
                     holder.detail.setTextColor(COLOR_ACCENT_SOFT)
                 }
                 StepState.DONE -> {
-                    holder.badge.text = "✓"
-                    holder.badge.setTextColor(Color.BLACK)
+                    holder.spinner.setSpinning(false)
+                    holder.badgeLabel.visibility = View.VISIBLE
+                    holder.badgeLabel.text = "✓"
+                    holder.badgeLabel.setTextColor(Color.BLACK)
                     bg?.setColor(COLOR_SUCCESS)
                     holder.detail.setTextColor(COLOR_TEXT_SECONDARY)
                 }
-                StepState.INFO -> {
-                    holder.badge.text = "⏳"
-                    holder.badge.setTextColor(Color.BLACK)
-                    bg?.setColor(COLOR_WARN)
-                    holder.detail.setTextColor(COLOR_WARN)
-                }
                 StepState.ERROR -> {
-                    holder.badge.text = "!"
-                    holder.badge.setTextColor(Color.WHITE)
+                    holder.spinner.setSpinning(false)
+                    holder.badgeLabel.visibility = View.VISIBLE
+                    holder.badgeLabel.text = "!"
+                    holder.badgeLabel.setTextColor(Color.WHITE)
                     bg?.setColor(COLOR_DANGER)
                     holder.detail.setTextColor(COLOR_DANGER)
                 }
@@ -694,7 +1221,7 @@ internal object LunarTerminalUpdater {
 
         body.addView(stepsCard)
 
-        // === 3. リリース詳細メモ（最新リリースがあるときだけ優しく表示） ===
+        // === 3. リリース詳細メモ ===
         val releaseNoteCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -712,13 +1239,11 @@ internal object LunarTerminalUpdater {
             }
         }
         val tvReleaseNoteTitle = TextView(context).apply {
-            text = "最新リリースの詳細"
             textSize = 13f
             setTextColor(COLOR_TEXT_SECONDARY)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
         }
         val tvReleaseNoteBody = TextView(context).apply {
-            text = ""
             textSize = 12.5f
             setLineSpacing(3f * dp, 1f)
             setTextColor(COLOR_TEXT_MUTED)
@@ -777,259 +1302,171 @@ internal object LunarTerminalUpdater {
             setTextColor(COLOR_TEXT_MUTED)
         })
         addFooterLink("配布ページ") {
-            val url = latestRelease?.releasePageUrl ?: RELEASES_WEB_URL
+            val url = uiState.latestRelease?.releasePageUrl ?: RELEASES_WEB_URL
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
         }
         body.addView(footerRow)
 
-        fun setButtonsBusy(busy: Boolean, primaryLabel: String? = null) {
-            btnPrimary.isEnabled = !busy
-            btnPrimary.alpha = if (busy) 0.55f else 1f
-            if (primaryLabel != null) {
-                btnPrimary.text = primaryLabel
-            }
-            btnInstall.isEnabled = !busy
-            btnInstall.alpha = if (busy) 0.55f else 1f
-            tvGasSetting.isEnabled = !busy
-        }
-
-        fun updateReleaseCardUi(rel: LunarReleaseInfo, buildActive: Boolean, pushedCount: Int) {
-            latestRelease = rel
-            val newer = isRemoteNewer(localCode, rel.remoteBuildCode)
-            val sizeMb = if (rel.apkSizeBytes > 0L) {
-                String.format(Locale.US, "%.1f MB", rel.apkSizeBytes / (1024.0 * 1024.0))
-            } else {
-                ""
+        fun render(state: UpdaterUiState) {
+            tvHeroTitle.text = state.heroTitle
+            tvHeroSubtitle.text = state.heroSubtitle
+            tvProgressLabel.text = state.progressLabel
+            progressBar.isIndeterminate = state.progressIndeterminate
+            if (!state.progressIndeterminate) {
+                animateProgress(progressBar, state.progress)
             }
 
-            val detailLines = buildList {
-                if (!rel.apkName.isNullOrBlank()) {
-                    add("${rel.apkName}${if (sizeMb.isNotEmpty()) " ($sizeMb)" else ""}")
+            btnPrimary.text = state.primaryLabel
+            btnPrimary.isEnabled = !state.busy && !state.downloading
+            btnPrimary.alpha = if (btnPrimary.isEnabled) 1f else 0.55f
+            (btnPrimary.background as? GradientDrawable)?.setColor(
+                if (state.primaryAccent) COLOR_ACCENT else COLOR_ELEVATED
+            )
+
+            tvCancelWait.visibility = if (state.polling) View.VISIBLE else View.GONE
+            tvGasSetting.isEnabled = !state.busy && !state.downloading
+
+            renderStep(step1, "1", state.step1State, state.step1Detail)
+            renderStep(step2, "2", state.step2State, state.step2Detail)
+            renderStep(step3, "3", state.step3State, state.step3Detail)
+
+            val rel = state.latestRelease
+            if (rel != null) {
+                val sizeMb = if (rel.apkSizeBytes > 0L) {
+                    String.format(Locale.US, "%.1f MB", rel.apkSizeBytes / (1024.0 * 1024.0))
+                } else {
+                    ""
                 }
-                if (rel.releaseNotes.isNotBlank()) {
-                    add(rel.releaseNotes.take(220))
+                val detailLines = buildList {
+                    if (!rel.apkName.isNullOrBlank()) {
+                        add("${rel.apkName}${if (sizeMb.isNotEmpty()) " ($sizeMb)" else ""}")
+                    }
+                    if (rel.releaseNotes.isNotBlank()) {
+                        add(rel.releaseNotes.take(220))
+                    }
                 }
-            }
-            if (detailLines.isNotEmpty()) {
-                tvReleaseNoteTitle.text = "最新リリース: ${rel.title}"
-                tvReleaseNoteBody.text = detailLines.joinToString("\n")
-                releaseNoteCard.visibility = View.VISIBLE
-            }
+                if (detailLines.isNotEmpty()) {
+                    tvReleaseNoteTitle.text = "最新リリース: ${rel.title}"
+                    tvReleaseNoteBody.text = detailLines.joinToString("\n")
+                    releaseNoteCard.visibility = View.VISIBLE
+                }
 
-            when {
-                newer && !rel.apkDownloadUrl.isNullOrBlank() -> {
-                    tvHeroTitle.text = "新しいアップデートがあります"
-                    tvHeroSubtitle.text = "${rel.title} が届いています。下のボタンからそのまま更新できます。"
-                    tvProgressLabel.text = "アップデート準備完了"
-                    btnInstall.text = "↓ 今すぐアップデート (${rel.tagName})"
-                    (btnInstall.background as? GradientDrawable)?.setColor(COLOR_SUCCESS)
-                    btnInstall.setTextColor(Color.BLACK)
+                val newer = isRemoteNewer(localCode, rel.remoteBuildCode)
+                if (!rel.apkDownloadUrl.isNullOrBlank() && !state.busy) {
                     btnInstall.visibility = View.VISIBLE
-                    btnPrimary.text = "もう一度確認する"
-                    (btnPrimary.background as? GradientDrawable)?.setColor(COLOR_ELEVATED)
-                }
-                buildActive || pushedCount > 0 -> {
-                    tvHeroTitle.text = "新しいアプリを作成中です"
-                    tvHeroSubtitle.text = "クラウドで最新バージョンを組み立てています。1〜2分ほど待ってからもう一度確認してください。"
-                    tvProgressLabel.text = "クラウドビルド実行中…"
-                    btnPrimary.text = "もう一度確認する"
-                    (btnPrimary.background as? GradientDrawable)?.setColor(COLOR_ACCENT)
-                    if (!rel.apkDownloadUrl.isNullOrBlank()) {
-                        btnInstall.text = "現在の最新版 (${rel.tagName}) を再インストール"
-                        (btnInstall.background as? GradientDrawable)?.setColor(COLOR_ELEVATED)
-                        btnInstall.setTextColor(COLOR_TEXT_SECONDARY)
-                        btnInstall.visibility = View.VISIBLE
-                    }
-                }
-                else -> {
-                    tvHeroTitle.text = "LunarTerminal は最新です"
-                    tvHeroSubtitle.text = "最新バージョン（${rel.title}）をお使いです。"
-                    tvProgressLabel.text = "すべての確認が完了しました"
-                    btnPrimary.text = "アップデートを確認"
-                    (btnPrimary.background as? GradientDrawable)?.setColor(COLOR_ACCENT)
-                    if (!rel.apkDownloadUrl.isNullOrBlank()) {
-                        btnInstall.text = "同じバージョン (${rel.tagName}) を再インストール"
-                        (btnInstall.background as? GradientDrawable)?.setColor(COLOR_ELEVATED)
-                        btnInstall.setTextColor(COLOR_TEXT_SECONDARY)
-                        btnInstall.visibility = View.VISIBLE
-                    }
-                }
-            }
-        }
-
-        /**
-         * 1ボタンですべて実行する統合チェック（ドライブ同期 → ビルド状況確認 → 最新リリース確認）
-         * @param includeDriveSync true のときドライブ変更のプッシュも同時に行う
-         */
-        fun runUnifiedCheck(includeDriveSync: Boolean) {
-            activeJob?.cancel()
-            activeJob = scope.launch {
-                setButtonsBusy(true, if (includeDriveSync) "確認しています…" else "最新情報を読み込み中…")
-                btnInstall.visibility = View.GONE
-                progressBar.isIndeterminate = false
-                animateProgress(progressBar, 8, 220L)
-
-                var pushedCount = 0
-
-                // --- Step 1: Googleドライブの変更チェック＆送信 ---
-                if (includeDriveSync) {
-                    val savedUrl = getSavedGasTriggerUrl(context)
-                    if (savedUrl.isBlank()) {
-                        setStepState(step1, "1", StepState.INFO, "クラウド連携 URL が未設定のためスキップしました")
-                        animateProgress(progressBar, 35)
+                    btnInstall.isEnabled = !state.downloading
+                    btnInstall.alpha = if (state.downloading) 0.55f else 1f
+                    if (state.downloadedApkFile != null && state.downloadedApkFile.isFile &&
+                        state.downloadedApkFile.name == (rel.apkName ?: "LunarTerminal-${rel.tagName}.apk")
+                    ) {
+                        btnInstall.text = "インストーラーを開く (${rel.tagName})"
+                        (btnInstall.background as? GradientDrawable)?.setColor(COLOR_SUCCESS)
+                        btnInstall.setTextColor(Color.BLACK)
+                    } else if (newer) {
+                        btnInstall.text = "↓ 今すぐアップデート (${rel.tagName})"
+                        (btnInstall.background as? GradientDrawable)?.setColor(COLOR_SUCCESS)
+                        btnInstall.setTextColor(Color.BLACK)
                     } else {
-                        tvHeroTitle.text = "ドライブの変更を確認しています"
-                        tvHeroSubtitle.text = "新しいコードがあれば自動でクラウドへ送信します。"
-                        tvProgressLabel.text = "ステップ 1 / 3  •  Googleドライブを確認中…"
-                        setStepState(step1, "1", StepState.RUNNING, "ドライブの更新ファイルを探しています…")
-                        setStepState(step2, "2", StepState.WAITING, "順番に確認します")
-                        setStepState(step3, "3", StepState.WAITING, "順番に確認します")
-                        animateProgress(progressBar, 22, 600L)
-
-                        val gasRes = triggerDriveToGitHubSync(savedUrl)
-                        if (gasRes.ok) {
-                            pushedCount = gasRes.changedCount
-                            val summary = if (pushedCount > 0) {
-                                "${pushedCount}件の変更を送信しました（自動ビルドを開始）"
-                            } else {
-                                "ドライブに未送信の変更はありませんでした"
-                            }
-                            setStepState(step1, "1", StepState.DONE, summary)
-                        } else {
-                            setStepState(step1, "1", StepState.ERROR, gasRes.message)
-                        }
-                        animateProgress(progressBar, 40)
-                        if (pushedCount > 0) {
-                            tvProgressLabel.text = "ビルドの開始を待っています…"
-                            delay(2500L)
-                        }
+                        btnInstall.text = "最新版を再インストール (${rel.tagName})"
+                        (btnInstall.background as? GradientDrawable)?.setColor(COLOR_ELEVATED)
+                        btnInstall.setTextColor(COLOR_TEXT_SECONDARY)
                     }
                 } else {
-                    val hasGas = getSavedGasTriggerUrl(context).isNotBlank()
-                    setStepState(
-                        step1,
-                        "1",
-                        StepState.WAITING,
-                        if (hasGas) "「アップデートを確認」を押すとドライブ同期も実行します" else "下の「クラウド連携設定」で自動同期を有効にできます"
-                    )
-                    animateProgress(progressBar, 30)
+                    btnInstall.visibility = View.GONE
                 }
-
-                // --- Step 2: クラウドビルド状況確認 ---
-                tvHeroTitle.text = "ビルド状況を確認しています"
-                tvHeroSubtitle.text = "クラウドで新しいアプリを作成中かどうかチェックしています。"
-                tvProgressLabel.text = "ステップ 2 / 3  •  クラウドビルドを確認中…"
-                setStepState(step2, "2", StepState.RUNNING, "クラウドのビルド状況を取得しています…")
-                animateProgress(progressBar, 62, 450L)
-
-                var buildActive = false
-                val runRes = fetchLatestCloudBuildRun()
-                runRes.onSuccess { runInfo ->
-                    when {
-                        runInfo == null -> {
-                            setStepState(step2, "2", StepState.DONE, "ビルド履歴なし")
-                        }
-                        runInfo.isActive -> {
-                            buildActive = true
-                            val statusJa = if (runInfo.status.equals("queued", ignoreCase = true)) "開始待ち" else "作成中"
-                            setStepState(step2, "2", StepState.INFO, "いま新しいアプリをクラウドで${statusJa}です（通常1〜2分）")
-                        }
-                        runInfo.conclusion.equals("success", ignoreCase = true) -> {
-                            setStepState(step2, "2", StepState.DONE, "最新のビルドは正常に完了しています")
-                        }
-                        else -> {
-                            setStepState(step2, "2", StepState.ERROR, "直前のビルド結果: ${runInfo.conclusion.ifBlank { runInfo.status }}")
-                        }
-                    }
-                }.onFailure {
-                    setStepState(step2, "2", StepState.INFO, "ビルド状況を取得できませんでした")
-                }
-
-                // --- Step 3: 最新リリース確認 ---
-                tvHeroTitle.text = "最新バージョンを確認しています"
-                tvHeroSubtitle.text = "インストールできるアプリがあるか確認しています。"
-                tvProgressLabel.text = "ステップ 3 / 3  •  最新バージョンを確認中…"
-                setStepState(step3, "3", StepState.RUNNING, "配布中の最新アプリを確認しています…")
-                animateProgress(progressBar, 86, 400L)
-
-                val relRes = fetchLatestRelease()
-                relRes.onSuccess { rel ->
-                    val newer = isRemoteNewer(localCode, rel.remoteBuildCode)
-                    if (newer) {
-                        setStepState(step3, "3", StepState.DONE, "新しいバージョン（${rel.title}）が見つかりました")
-                    } else {
-                        setStepState(step3, "3", StepState.DONE, "配布中の最新版は ${rel.title} です")
-                    }
-                    animateProgress(progressBar, 100, 350L)
-                    updateReleaseCardUi(rel, buildActive, pushedCount)
-                }.onFailure { err ->
-                    setStepState(step3, "3", StepState.ERROR, err.message ?: "ネットワークエラー")
-                    tvHeroTitle.text = "確認できませんでした"
-                    tvHeroSubtitle.text = "通信環境をご確認のうえ、もう一度お試しください。"
-                    tvProgressLabel.text = "エラーが発生しました"
-                    animateProgress(progressBar, 0, 250L)
-                }
-
-                setButtonsBusy(false)
+            } else {
+                releaseNoteCard.visibility = View.GONE
+                btnInstall.visibility = View.GONE
             }
         }
 
-        btnPrimary.setOnClickListener { runUnifiedCheck(includeDriveSync = true) }
+        btnPrimary.setOnClickListener {
+            startUnifiedCheckInBackground(appContext, includeDriveSync = true)
+        }
 
         btnInstall.setOnClickListener {
-            val cached = downloadedApkFile
-            val rel = latestRelease ?: return@setOnClickListener
+            val rel = uiState.latestRelease ?: return@setOnClickListener
             val apkUrl = rel.apkDownloadUrl ?: return@setOnClickListener
             val apkName = rel.apkName ?: "LunarTerminal-${rel.tagName}.apk"
-
+            val cached = uiState.downloadedApkFile
             if (cached != null && cached.isFile && cached.name == apkName) {
                 launchApkInstaller(context, cached)
                 return@setOnClickListener
             }
 
-            activeJob?.cancel()
-            activeJob = scope.launch {
-                setButtonsBusy(true, "ダウンロード中…")
-                progressBar.isIndeterminate = false
-                progressBar.progress = 0
-                tvHeroTitle.text = "アップデートをダウンロード中"
-                tvHeroSubtitle.text = "画面を閉じずにそのままお待ちください。"
-                tvProgressLabel.text = "0%  •  接続中…"
-                setStepState(step3, "3", StepState.RUNNING, "最新アプリをダウンロードしています…")
+            backgroundJob?.cancel()
+            backgroundJob = updaterScope.launch {
+                updateState {
+                    it.copy(
+                        busy = false,
+                        polling = false,
+                        downloading = true,
+                        progressIndeterminate = false,
+                        progress = 0,
+                        heroTitle = "アップデートをダウンロード中",
+                        heroSubtitle = "完了するとインストーラーが開きます。",
+                        progressLabel = "0%  •  接続中…",
+                        primaryLabel = "ダウンロード中…",
+                        step3State = StepState.RUNNING,
+                        step3Detail = "最新アプリをダウンロードしています…"
+                    )
+                }
 
-                val dl = downloadApk(context, apkUrl, apkName, rel.apkSizeBytes) { got, total ->
-                    scope.launch {
+                val dl = downloadApk(appContext, apkUrl, apkName, rel.apkSizeBytes) { got, total ->
+                    updaterScope.launch {
                         if (total > 0L) {
                             val pct = ((got * 100L) / total).toInt().coerceIn(0, 100)
-                            progressBar.progress = pct
                             val gotMb = String.format(Locale.US, "%.1f", got / (1024.0 * 1024.0))
                             val totMb = String.format(Locale.US, "%.1f", total / (1024.0 * 1024.0))
-                            tvProgressLabel.text = "$pct%  •  $gotMb / $totMb MB"
+                            updateState {
+                                it.copy(
+                                    progressIndeterminate = false,
+                                    progress = pct,
+                                    progressLabel = "$pct%  •  $gotMb / $totMb MB"
+                                )
+                            }
                         } else {
-                            progressBar.isIndeterminate = true
-                            tvProgressLabel.text = "ダウンロード中…"
+                            updateState {
+                                it.copy(
+                                    progressIndeterminate = true,
+                                    progressLabel = "ダウンロード中…"
+                                )
+                            }
                         }
                     }
                 }
 
-                setButtonsBusy(false)
                 dl.onSuccess { file ->
-                    downloadedApkFile = file
-                    progressBar.isIndeterminate = false
-                    animateProgress(progressBar, 100, 250L)
-                    tvHeroTitle.text = "ダウンロード完了"
-                    tvHeroSubtitle.text = "インストーラーが開きます。画面の案内にそって更新してください。"
-                    tvProgressLabel.text = "100%  •  インストール準備完了"
-                    setStepState(step3, "3", StepState.DONE, "ダウンロードが完了しました")
-                    btnInstall.text = "インストーラーをもう一度開く"
-                    launchApkInstaller(context, file)
+                    updateState {
+                        it.copy(
+                            downloading = false,
+                            downloadedApkFile = file,
+                            progressIndeterminate = false,
+                            progress = 100,
+                            heroTitle = "ダウンロード完了",
+                            heroSubtitle = "インストーラーが開きます。画面の案内にそって更新してください。",
+                            progressLabel = "100%  •  インストール準備完了",
+                            primaryLabel = "もう一度確認する",
+                            step3State = StepState.DONE,
+                            step3Detail = "ダウンロードが完了しました"
+                        )
+                    }
+                    launchApkInstaller(appContext, file)
                 }.onFailure { err ->
-                    progressBar.isIndeterminate = false
-                    animateProgress(progressBar, 0, 250L)
-                    tvHeroTitle.text = "ダウンロードに失敗しました"
-                    tvHeroSubtitle.text = err.message ?: "もう一度お試しください。"
-                    tvProgressLabel.text = "ダウンロード中断"
-                    setStepState(step3, "3", StepState.ERROR, "ダウンロードに失敗しました")
+                    updateState {
+                        it.copy(
+                            downloading = false,
+                            progressIndeterminate = false,
+                            progress = 0,
+                            heroTitle = "ダウンロードに失敗しました",
+                            heroSubtitle = err.message ?: "もう一度お試しください。",
+                            progressLabel = "ダウンロード中断",
+                            primaryLabel = "アップデートを確認",
+                            primaryAccent = true,
+                            step3State = StepState.ERROR,
+                            step3Detail = "ダウンロードに失敗しました"
+                        )
+                    }
                 }
             }
         }
@@ -1045,15 +1482,21 @@ internal object LunarTerminalUpdater {
         }
         root.addView(scroll)
 
+        stateListener = { s -> render(s) }
+        render(uiState)
+
         dialog.setContentView(root)
         dialog.setOnDismissListener {
             progressAnim?.cancel()
-            activeJob?.cancel()
+            // バックグラウンド処理は止めず、UIリスナーだけ外す
+            stateListener = null
         }
         dialog.show()
 
-        // 開いた直後は最新リリース＆ビルド状況を軽快にチェック（ボタンを押せばドライブ同期もまとめて実行）
-        runUnifiedCheck(includeDriveSync = false)
+        // すでにバックグラウンドで実行/監視中でなければ、現在状況だけ軽く読み込む
+        if (backgroundJob?.isActive != true) {
+            startUnifiedCheckInBackground(appContext, includeDriveSync = false)
+        }
     }
 
     private fun openHttp(

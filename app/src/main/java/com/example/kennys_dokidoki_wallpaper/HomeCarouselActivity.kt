@@ -59,6 +59,7 @@ class HomeCarouselActivity : AppCompatActivity() {
             if (isFinishing || isDestroyed) {
                 return@post
             }
+            openUpdateCenterIfRequested(intent)
             WallpaperSetupCoordinator.offerIfNeeded(this) {
                 promptLockAccessibilityIfNeeded()
                 DriveVaultDialog.showStartupPromptIfNeeded(this)
@@ -109,7 +110,7 @@ class HomeCarouselActivity : AppCompatActivity() {
         characterButton = findViewById(R.id.btn_home_character)
         selectCharacter(HomeCharacterStore.load(this))
         characterButton.setOnClickListener {
-            val characters = HomeCharacter.entries
+            val characters = HomeCharacter.availableEntries()
             MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.character_picker_title)
                 .setSingleChoiceItems(
@@ -276,6 +277,19 @@ class HomeCarouselActivity : AppCompatActivity() {
         }
         view.findViewById<MaterialButton>(R.id.btn_home_settings_close).setOnClickListener {
             dialog.dismiss()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openUpdateCenterIfRequested(intent)
+    }
+
+    private fun openUpdateCenterIfRequested(targetIntent: Intent?) {
+        if (targetIntent?.getBooleanExtra(LunarTerminalUpdater.EXTRA_OPEN_UPDATE_CENTER, false) == true) {
+            targetIntent.removeExtra(LunarTerminalUpdater.EXTRA_OPEN_UPDATE_CENTER)
+            LunarTerminalUpdater.showUpdateCenterDialog(this)
         }
     }
 
