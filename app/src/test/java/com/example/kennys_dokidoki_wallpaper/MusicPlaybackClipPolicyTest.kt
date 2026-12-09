@@ -2,10 +2,16 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
 import android.os.Looper
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ClippingMediaSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -203,10 +209,11 @@ class MusicPlaybackClipPolicyTest {
 
         // Switching to custom loop audition sets REPEAT_ONE and clamps position inside loop window.
         MusicPlayerController.auditionCustomLoop(context, track, 36_000L)
-        shadowOf(Looper.getMainLooper()).idle()
+        val exoAudition = awaitExoConfigured(expectedCount = 2)
         assertEquals(PlaybackMode.REPEAT_ONE, MusicPlayerController.state.value.playbackMode)
         assertEquals(36_000L, MusicPlayerController.state.value.positionMs)
         assertEquals(120_000L, MusicPlayerController.state.value.durationMs)
+        assertEquals(Player.REPEAT_MODE_ALL, exoAudition.repeatMode)
 
         // 0.01s loop adjustment via syncLibrary updates currentTrack immediately.
         val nudged = track.copy(loopStartMs = 10_010L, loopEndMs = 40_010L)
@@ -215,5 +222,156 @@ class MusicPlaybackClipPolicyTest {
         val updated = MusicPlayerController.state.value.currentTrack
         assertEquals(10_010L, updated?.loopStartMs)
         assertEquals(40_010L, updated?.loopEndMs)
+    }
+
+    @Test
+    fun buildSource_disablesInitialDiscontinuityAndCreatesDistinctInstances() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_clip_source").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val audioFile = File(tmpDir, "loop.ogg").apply {
+            writeBytes(ByteArray(512) { 0x22 })
+        }
+        val ramBytes = audioFile.readBytes()
+
+        val abSpec = PlaybackClipSpec(
+            kind = PlaybackClipKind.CUSTOM_AB_LOOP,
+            clipStartMs = 12_340L,
+            clipEndMs = 45_670L,
+            initialSeekUiMs = 12_340L,
+            loopBehavior = PlayerLoopBehavior.REPEAT_ONE
+        )
+        val sourceA = invokeBuildSource(context, audioFile, ramBytes, abSpec)
+        val sourceB = invokeBuildSource(context, audioFile, ramBytes, abSpec)
+
+        assertTrue(sourceA is ClippingMediaSource)
+        assertTrue(sourceB is ClippingMediaSource)
+        assertNotSame(sourceA, sourceB)
+        assertFalse(readInitialDiscontinuity(sourceA as ClippingMediaSource))
+        assertFalse(readInitialDiscontinuity(sourceB as ClippingMediaSource))
+
+        val silenceSpec = PlaybackClipSpec(
+            kind = PlaybackClipKind.LEADING_SILENCE_REPEAT,
+            clipStartMs = 850L,
+            clipEndMs = null,
+            initialSeekUiMs = 850L,
+            loopBehavior = PlayerLoopBehavior.REPEAT_ONE
+        )
+        val silenceSource = invokeBuildSource(context, audioFile, ramBytes, silenceSpec)
+        assertTrue(silenceSource is ClippingMediaSource)
+        assertFalse(readInitialDiscontinuity(silenceSource as ClippingMediaSource))
+    }
+
+    @Test
+    fun loopPlayback_usesDualPrerollSourcesAndRepeatAllWhileNormalUsesSingle() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_dual_loop").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val file1 = File(tmpDir, "track1.ogg").apply { writeBytes(ByteArray(1024) { 0x33 }) }
+        val file2 = File(tmpDir, "track2.ogg").apply { writeBytes(ByteArray(1024) { 0x44 }) }
+        val track1 = sampleTrack(
+            id = "dual_t1",
+            localPath = file1.absolutePath,
+            durationMs = 120_000L,
+            leadingSilenceMs = 620L,
+            loopEnabled = true,
+            loopStartMs = 15_000L,
+            loopEndMs = 45_000L
+        )
+        val track2 = sampleTrack(
+            id = "dual_t2",
+            localPath = file2.absolutePath,
+            durationMs = 95_000L,
+            leadingSilenceMs = 0L,
+            loopEnabled = false
+        )
+
+        // Start in normal REPEAT_ALL mode -> single source + REPEAT_MODE_OFF
+        MusicPlayerController.playQueue(context, listOf(track1, track2), startIndex = 0)
+        val exoNormal = awaitExoConfigured(expectedCount = 1)
+        assertEquals(1, exoNormal.mediaItemCount)
+        assertEquals(Player.REPEAT_MODE_OFF, exoNormal.repeatMode)
+
+        // Switch to REPEAT_ONE (CUSTOM_AB_LOOP) -> 2 independent sources + REPEAT_MODE_ALL
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ONE)
+        shadowOf(Looper.getMainLooper()).idle()
+        val exoLoop = readExoPlayer()
+        assertNotNull(exoLoop)
+        assertEquals(2, exoLoop!!.mediaItemCount)
+        assertEquals(Player.REPEAT_MODE_ALL, exoLoop.repeatMode)
+
+        // Manual seek during 2-item loop stays within loop range and keeps 2-item REPEAT_MODE_ALL
+        MusicPlayerController.seekTo(28_450L)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(28_450L, MusicPlayerController.state.value.positionMs)
+        assertEquals(2, exoLoop.mediaItemCount)
+        assertEquals(Player.REPEAT_MODE_ALL, exoLoop.repeatMode)
+
+        // 0.01s micro-edit via syncLibrary keeps 2-item REPEAT_MODE_ALL
+        val nudged = track1.copy(loopStartMs = 15_010L, loopEndMs = 45_010L)
+        MusicPlayerController.syncLibrary(listOf(nudged, track2))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(2, exoLoop.mediaItemCount)
+        assertEquals(Player.REPEAT_MODE_ALL, exoLoop.repeatMode)
+
+        // Next button advances app queue to track2 (not ExoPlayer's 2nd item of track1)
+        MusicPlayerController.next(context)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("dual_t2", MusicPlayerController.state.value.currentTrack?.id)
+        assertEquals(1, MusicPlayerController.state.value.queueIndex)
+
+        // Switching back to REPEAT_ALL restores single source + REPEAT_MODE_OFF
+        MusicPlayerController.setPlaybackMode(PlaybackMode.REPEAT_ALL)
+        val exoRestored = awaitExoConfigured(expectedCount = 1)
+        assertEquals(1, exoRestored.mediaItemCount)
+        assertEquals(Player.REPEAT_MODE_OFF, exoRestored.repeatMode)
+    }
+
+    private fun invokeBuildSource(
+        context: Context,
+        file: File,
+        ramBytes: ByteArray?,
+        spec: PlaybackClipSpec
+    ): MediaSource {
+        val method = MusicPlayerController::class.java.getDeclaredMethod(
+            "buildMediaSource",
+            Context::class.java,
+            File::class.java,
+            ByteArray::class.java,
+            PlaybackClipSpec::class.java
+        )
+        method.isAccessible = true
+        return method.invoke(MusicPlayerController, context, file, ramBytes, spec) as MediaSource
+    }
+
+    private fun readInitialDiscontinuity(source: ClippingMediaSource): Boolean {
+        val field = ClippingMediaSource::class.java.getDeclaredField("enableInitialDiscontinuity")
+        field.isAccessible = true
+        return field.getBoolean(source)
+    }
+
+    private fun readExoPlayer(): ExoPlayer? {
+        val field = MusicPlayerController::class.java.getDeclaredField("exoPlayer")
+        field.isAccessible = true
+        return field.get(MusicPlayerController) as? ExoPlayer
+    }
+
+    private fun awaitExoConfigured(expectedCount: Int): ExoPlayer {
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            val exo = readExoPlayer()
+            if (exo != null && exo.mediaItemCount == expectedCount) {
+                return exo
+            }
+            Thread.sleep(20L)
+        }
+        val exo = readExoPlayer()
+        assertNotNull("ExoPlayer was not initialized within timeout", exo)
+        return exo!!
     }
 }

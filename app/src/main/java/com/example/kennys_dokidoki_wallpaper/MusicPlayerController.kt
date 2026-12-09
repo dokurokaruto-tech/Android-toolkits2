@@ -64,6 +64,8 @@ object MusicPlayerController {
     private const val SILENCE_FLUSH_MS = 16L
     private const val INITIAL_ANALYZE_BUDGET_MS = 180L
     private const val DUCK_VOLUME = 0.25f
+    private const val LOOP_PREROLL_SOURCE_COUNT = 2
+    private const val INITIAL_MEDIA_ITEM_INDEX = 0
 
     private enum class HistoryMode {
         RECORD,
@@ -325,7 +327,7 @@ object MusicPlayerController {
                     fadeJob = null
                     currentVolume = MusicPlaybackFadePolicy.FULL_VOLUME
                     applyExoVolume(MusicPlaybackFadePolicy.FULL_VOLUME)
-                    exo.seekTo(safeTarget)
+                    exo.seekTo(exo.currentMediaItemIndex, safeTarget)
                     exo.playWhenReady = true
                     registerBecomingNoisyReceiver()
                     _state.value = _state.value.copy(isPlaying = true, positionMs = safeTarget)
@@ -520,7 +522,7 @@ object MusicPlayerController {
 
             val playerPosMs = MusicPlaybackClipPolicy.toPlayerSeekMs(activeClipSpec, safeTarget, fullDur)
             val displayPosMs = MusicPlaybackClipPolicy.clampUiSeekMs(activeClipSpec, safeTarget, fullDur)
-            runCatching { exo.seekTo(playerPosMs) }
+            runCatching { exo.seekTo(exo.currentMediaItemIndex, playerPosMs) }
             _state.value = _state.value.copy(positionMs = displayPosMs)
         }
     }
@@ -1020,11 +1022,12 @@ object MusicPlayerController {
             return
         }
 
-        val duration = slot.durationMs.coerceAtLeast(track.durationMs)
-        val finalTrack = if (resolvedSilence != null && track.leadingSilenceMs != resolvedSilence) {
-            track.copy(leadingSilenceMs = resolvedSilence)
+        val latestTrack = _state.value.currentTrack?.takeIf { it.id == track.id } ?: track
+        val duration = slot.durationMs.coerceAtLeast(latestTrack.durationMs)
+        val finalTrack = if (resolvedSilence != null && latestTrack.leadingSilenceMs != resolvedSilence) {
+            latestTrack.copy(leadingSilenceMs = resolvedSilence)
         } else {
-            track
+            latestTrack
         }
         val spec = MusicPlaybackClipPolicy.resolveSpec(
             track = finalTrack,
@@ -1099,16 +1102,11 @@ object MusicPlayerController {
         }
 
         val fullDur = activeFullDurationMs.coerceAtLeast(slot.durationMs)
-        val mediaSource = buildMediaSource(ctx, file, slot.audioBytes, newSpec)
         val relativeStartMs = MusicPlaybackClipPolicy.toPlayerSeekMs(newSpec, targetUiMs, fullDur)
         val clampedUiMs = MusicPlaybackClipPolicy.clampUiSeekMs(newSpec, targetUiMs, fullDur)
 
         activeClipSpec = newSpec
         exo.setSeekParameters(SeekParameters.EXACT)
-        exo.repeatMode = when (newSpec.loopBehavior) {
-            PlayerLoopBehavior.REPEAT_ONE -> Player.REPEAT_MODE_ONE
-            PlayerLoopBehavior.NONE -> Player.REPEAT_MODE_OFF
-        }
 
         if (volumeMode == ConfigureVolumeMode.FRESH_START) {
             val startMode = MusicPlaybackFadePolicy.resolveStartMode(PlaybackStartKind.FRESH_TRACK)
@@ -1119,7 +1117,19 @@ object MusicPlayerController {
             applyExoVolume(initVol)
         }
 
-        exo.setMediaSource(mediaSource, relativeStartMs)
+        // ループ時は独立した2つのソースを REPEAT_MODE_ALL で連結し、再生中に次周の先頭を事前プリロールする
+        if (newSpec.loopBehavior == PlayerLoopBehavior.REPEAT_ONE) {
+            val sources = List(LOOP_PREROLL_SOURCE_COUNT) {
+                buildMediaSource(ctx, file, slot.audioBytes, newSpec)
+            }
+            exo.repeatMode = Player.REPEAT_MODE_ALL
+            exo.setMediaSources(sources, INITIAL_MEDIA_ITEM_INDEX, relativeStartMs)
+        } else {
+            val mediaSource = buildMediaSource(ctx, file, slot.audioBytes, newSpec)
+            exo.repeatMode = Player.REPEAT_MODE_OFF
+            exo.setMediaSource(mediaSource, relativeStartMs)
+        }
+
         exo.prepare()
         exo.playWhenReady = shouldPlay
 
@@ -1158,13 +1168,28 @@ object MusicPlayerController {
         val baseSource: MediaSource = ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
             .createMediaSource(mediaItem)
 
+        // ループ折り返し時の AudioSink 不連続フラッシュによる無音を防ぐため enableInitialDiscontinuity=false を指定する
         return when (spec.kind) {
             PlaybackClipKind.CUSTOM_AB_LOOP -> {
                 val endUs = spec.clipEndUs ?: C.TIME_END_OF_SOURCE
-                ClippingMediaSource(baseSource, spec.clipStartUs, endUs)
+                ClippingMediaSource(
+                    baseSource,
+                    spec.clipStartUs,
+                    endUs,
+                    /* enableInitialDiscontinuity = */ false,
+                    /* allowDynamicClippingUpdates = */ false,
+                    /* relativeToDefaultPosition = */ false
+                )
             }
             PlaybackClipKind.LEADING_SILENCE_REPEAT -> {
-                ClippingMediaSource(baseSource, spec.clipStartUs, C.TIME_END_OF_SOURCE)
+                ClippingMediaSource(
+                    baseSource,
+                    spec.clipStartUs,
+                    C.TIME_END_OF_SOURCE,
+                    /* enableInitialDiscontinuity = */ false,
+                    /* allowDynamicClippingUpdates = */ false,
+                    /* relativeToDefaultPosition = */ false
+                )
             }
             PlaybackClipKind.FULL -> baseSource
         }
@@ -1327,7 +1352,7 @@ object MusicPlayerController {
             return
         }
         if (trigger == AdvanceTrigger.TRACK_ENDED && currentState.playbackMode == PlaybackMode.REPEAT_ONE) {
-            // ExoPlayer の REPEAT_MODE_ONE で通常はシームレス折り返しされるが、万一 STATE_ENDED 到達時の安全フォールバック
+            // ExoPlayer の2アイテム REPEAT_MODE_ALL で通常はシームレス折り返しされるが、万一 STATE_ENDED 到達時の安全フォールバック
             startTrackAt(currentState.queueIndex, HistoryMode.SKIP)
             return
         }
