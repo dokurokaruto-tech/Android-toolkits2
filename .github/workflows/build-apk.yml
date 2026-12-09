@@ -68,9 +68,11 @@ jobs:
           echo "Detected version: v${VERSION_NAME} (build ${VERSION_CODE})"
 
       - name: Build Debug APK
+        shell: bash
         run: |
+          set -o pipefail
           chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon 2>&1 | tee gradle_build.log
 
       - name: Prepare APK file
         run: |
@@ -103,4 +105,40 @@ jobs:
               --title "$TITLE" \
               --notes "$NOTES" \
               --latest
+          fi
+
+      - name: Publish Build Error Log (on failure)
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-error-latest"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
+          COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "unknown")
+          {
+            echo "=== LunarTerminal Build Failure ==="
+            echo "Commit: ${COMMIT_SHORT} (${COMMIT_MSG})"
+            echo "Run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo ""
+            if [ -f gradle_build.log ]; then
+              echo "--- Error Highlights ---"
+              grep -nE "^(e: |FAILURE:|> Task .* FAILED|Execution failed|What went wrong:|\* What went wrong:|Compilation error|error: )" gradle_build.log | head -n 80 || true
+              echo ""
+              echo "--- Tail of gradle_build.log ---"
+              tail -n 100 gradle_build.log
+            else
+              echo "gradle_build.log was not generated (failed before Gradle build step)."
+            fi
+          } > build_error_latest.txt
+
+          NOTES=$(head -c 7500 build_error_latest.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build_error_latest.txt --clobber
+            gh release edit "$TAG" --title "Build Error (${COMMIT_SHORT})" --notes "$NOTES" --prerelease
+          else
+            gh release create "$TAG" build_error_latest.txt \
+              --title "Build Error (${COMMIT_SHORT})" \
+              --notes "$NOTES" \
+              --prerelease
           fi

@@ -8,6 +8,8 @@ import android.app.Dialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -94,6 +96,7 @@ internal object LunarTerminalUpdater {
     private const val GITHUB_OWNER = "dokurokaruto-tech"
     private const val GITHUB_REPO = "LunarTerminal"
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+    private const val BUILD_ERROR_RELEASE_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/tags/build-error-latest"
     private const val LATEST_RUNS_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/actions/runs?per_page=1"
     private const val ACTIONS_WEB_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/actions"
     private const val RELEASES_WEB_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases"
@@ -153,7 +156,8 @@ internal object LunarTerminalUpdater {
         val step3State: StepState = StepState.WAITING,
         val step3Detail: String = "ダウンロードできる最新アプリを確認します",
         val latestRelease: LunarReleaseInfo? = null,
-        val downloadedApkFile: File? = null
+        val downloadedApkFile: File? = null,
+        val buildErrorLog: String? = null
     )
 
     // 画面を閉じても継続するアプリ共有スコープ＆状態
@@ -280,6 +284,25 @@ internal object LunarTerminalUpdater {
                 )
             }
         }
+    }
+
+    suspend fun fetchLatestBuildErrorLog(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = openHttp(BUILD_ERROR_RELEASE_API, acceptHeader = "application/vnd.github+json")
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                JSONObject(body).optString("body", "").trim().takeIf { it.isNotBlank() }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun copyTextForGemini(context: Context, label: String, text: String, toastMessage: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
     }
 
     suspend fun downloadApk(
@@ -471,7 +494,8 @@ internal object LunarTerminalUpdater {
                     downloading = false,
                     progressIndeterminate = false,
                     progress = 10,
-                    primaryLabel = if (includeDriveSync) "バックグラウンドで確認中…" else "最新情報を読み込み中…"
+                    primaryLabel = if (includeDriveSync) "バックグラウンドで確認中…" else "最新情報を読み込み中…",
+                    buildErrorLog = null
                 )
             }
 
@@ -580,10 +604,14 @@ internal object LunarTerminalUpdater {
                         updateState { it.copy(step2State = StepState.DONE, step2Detail = "最新のビルドは正常に完了しています") }
                     }
                     else -> {
+                        val errLog = if (runInfo.conclusion.equals("failure", ignoreCase = true)) {
+                            fetchLatestBuildErrorLog()
+                        } else null
                         updateState {
                             it.copy(
                                 step2State = StepState.ERROR,
-                                step2Detail = "直前のビルド結果: ${runInfo.conclusion.ifBlank { runInfo.status }}"
+                                step2Detail = "直前のビルド結果: ${runInfo.conclusion.ifBlank { runInfo.status }}",
+                                buildErrorLog = errLog
                             )
                         }
                     }
@@ -733,26 +761,37 @@ internal object LunarTerminalUpdater {
                     (runCheck.conclusion.equals("failure", ignoreCase = true) ||
                         runCheck.conclusion.equals("cancelled", ignoreCase = true))
                 ) {
+                    if (runCheck.conclusion.equals("failure", ignoreCase = true)) {
+                        delay(3_000L)
+                    }
+                    val errLog = if (runCheck.conclusion.equals("failure", ignoreCase = true)) {
+                        fetchLatestBuildErrorLog()
+                    } else null
                     updateState {
                         it.copy(
                             busy = false,
                             polling = false,
                             progress = 0,
                             heroTitle = "ビルドが完了できませんでした",
-                            heroSubtitle = "GitHub Actions でエラーが発生しました。下の「ビルド状況を見る」から確認できます。",
+                            heroSubtitle = if (!errLog.isNullOrBlank()) {
+                                "下の赤いカードからエラーログをワンタップでコピーしてチャットに送れます。"
+                            } else {
+                                "GitHub Actions でエラーが発生しました。下の「ビルド状況を見る」から確認できます。"
+                            },
                             progressLabel = "ビルド停止（${runCheck.conclusion}）",
                             primaryLabel = "アップデートを確認",
                             primaryAccent = true,
                             step2State = StepState.ERROR,
                             step2Detail = "クラウドビルドが ${runCheck.conclusion} で終了しました",
                             step3State = StepState.WAITING,
-                            step3Detail = "新しい APK は作成されませんでした"
+                            step3Detail = "新しい APK は作成されませんでした",
+                            buildErrorLog = errLog
                         )
                     }
                     postUpdateNotification(
                         appContext,
                         "LunarTerminal のビルドに失敗しました",
-                        "クラウドビルドが ${runCheck.conclusion} で終了しました。"
+                        "タップしてエラーログを確認・コピーできます。"
                     )
                     return@launch
                 }
@@ -1221,6 +1260,112 @@ internal object LunarTerminalUpdater {
 
         body.addView(stepsCard)
 
+        // === 2.5 ビルドエラー回収カード（失敗時のみ表示） ===
+        val buildErrorCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = 18f * dp
+                setColor(0xFF231216.toInt())
+                setStroke((1 * dp).toInt().coerceAtLeast(1), 0x66FF453A)
+            }
+            setPadding((16 * dp).toInt(), (14 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (14 * dp).toInt()
+            }
+        }
+        buildErrorCard.addView(TextView(context).apply {
+            text = "ビルドエラー詳細（自動回収）"
+            textSize = 13.5f
+            setTextColor(COLOR_DANGER)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+        })
+        val tvBuildErrorExcerpt = TextView(context).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFFFFD6D6.toInt())
+            setLineSpacing(2f * dp, 1f)
+            maxLines = 10
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, (8 * dp).toInt(), 0, (12 * dp).toInt())
+        }
+        buildErrorCard.addView(tvBuildErrorExcerpt)
+        val btnCopyBuildError = makePillButton("エラーログをコピーしてGeminiへ送る", COLOR_DANGER, Color.WHITE).apply {
+            setOnClickListener {
+                val raw = uiState.buildErrorLog.orEmpty()
+                val formatted = buildString {
+                    appendLine("LunarTerminal のクラウドビルドが失敗したから直して！")
+                    appendLine()
+                    appendLine("```")
+                    appendLine(raw.take(6000))
+                    appendLine("```")
+                }
+                copyTextForGemini(context, "LunarBuildError", formatted, "ビルドエラーをコピーしました（そのままチャットに貼れます）")
+            }
+        }
+        buildErrorCard.addView(btnCopyBuildError)
+        body.addView(buildErrorCard)
+
+        // === 2.6 直前のクラッシュログカード（保存がある場合のみ表示） ===
+        val crashCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = 18f * dp
+                setColor(COLOR_CARD)
+                setStroke((1 * dp).toInt().coerceAtLeast(1), 0x55FF9F0A)
+            }
+            setPadding((16 * dp).toInt(), (14 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (14 * dp).toInt()
+            }
+        }
+        crashCard.addView(TextView(context).apply {
+            text = "保存済みのクラッシュログ"
+            textSize = 13.5f
+            setTextColor(0xFFFF9F0A.toInt())
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+        })
+        val tvCrashPreview = TextView(context).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(COLOR_TEXT_SECONDARY)
+            maxLines = 5
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, (6 * dp).toInt(), 0, (10 * dp).toInt())
+        }
+        crashCard.addView(tvCrashPreview)
+        val crashBtnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val btnCopyCrash = makePillButton("クラッシュログをコピー", COLOR_ELEVATED, COLOR_TEXT_PRIMARY).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+            setOnClickListener {
+                LunarCrashReporter.copyCrashForGemini(context)
+            }
+        }
+        val btnClearCrash = makePillButton("消去", COLOR_BG, COLOR_TEXT_MUTED).apply {
+            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+            setOnClickListener {
+                LunarCrashReporter.clearCrash(context)
+                crashCard.visibility = View.GONE
+                Toast.makeText(context, "クラッシュログを消去しました", Toast.LENGTH_SHORT).show()
+            }
+        }
+        crashBtnRow.addView(btnCopyCrash)
+        crashBtnRow.addView(btnClearCrash)
+        crashCard.addView(crashBtnRow)
+        body.addView(crashCard)
+
         // === 3. リリース詳細メモ ===
         val releaseNoteCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -1329,6 +1474,22 @@ internal object LunarTerminalUpdater {
             renderStep(step1, "1", state.step1State, state.step1Detail)
             renderStep(step2, "2", state.step2State, state.step2Detail)
             renderStep(step3, "3", state.step3State, state.step3Detail)
+
+            val errText = state.buildErrorLog
+            if (!errText.isNullOrBlank()) {
+                buildErrorCard.visibility = View.VISIBLE
+                tvBuildErrorExcerpt.text = errText
+            } else {
+                buildErrorCard.visibility = View.GONE
+            }
+
+            val savedCrash = LunarCrashReporter.readLastCrash(context)
+            if (!savedCrash.isNullOrBlank()) {
+                crashCard.visibility = View.VISIBLE
+                tvCrashPreview.text = savedCrash.lineSequence().take(6).joinToString("\n")
+            } else {
+                crashCard.visibility = View.GONE
+            }
 
             val rel = state.latestRelease
             if (rel != null) {

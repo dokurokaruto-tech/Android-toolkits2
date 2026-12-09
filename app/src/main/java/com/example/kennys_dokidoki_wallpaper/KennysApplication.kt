@@ -17,6 +17,7 @@ import android.content.Context
 class KennysApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        LunarCrashReporter.install(this)
         getSharedPreferences("settings", Context.MODE_PRIVATE)
             .edit()
             .putBoolean("is_chat_active", false)

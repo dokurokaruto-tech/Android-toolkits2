@@ -60,6 +60,7 @@ class HomeCarouselActivity : AppCompatActivity() {
                 return@post
             }
             openUpdateCenterIfRequested(intent)
+            LunarCrashReporter.showUnreadCrashDialogIfNeeded(this)
             WallpaperSetupCoordinator.offerIfNeeded(this) {
                 promptLockAccessibilityIfNeeded()
                 DriveVaultDialog.showStartupPromptIfNeeded(this)
