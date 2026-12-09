@@ -165,6 +165,7 @@ class MyWallpaperService : WallpaperService() {
         private var downX = 0f
         private var downY = 0f
         private var downTime = 0L
+        private var musicDownHandled = false
         private val TOUCH_TOLERANCE = 50f
         private var lastTapTime = 0L
         
@@ -369,6 +370,20 @@ class MyWallpaperService : WallpaperService() {
                         downX = it.x
                         downY = it.y
                         downTime = System.currentTimeMillis()
+                        musicDownHandled = false
+
+                        // 再生/停止・前へ・次への3ボタンは指が触れた瞬間（ACTION_DOWN）に即時発火する
+                        if (activeSourceKind == WallpaperSourceKind.MUSIC &&
+                            tapCount == 0 &&
+                            !isRecentsObstructingMusicTap()
+                        ) {
+                            val hit = musicRenderer.hitTest(downX, downY)
+                            if (isInstantDownMusicHit(hit)) {
+                                musicDownHandled = true
+                                executeMusicHit(hit)
+                                return
+                            }
+                        }
 
                         if (tapCount == 1 && (downTime - lastTapTime) <= tapTimeout) {
                             holdRunnable = Runnable {
@@ -398,6 +413,9 @@ class MyWallpaperService : WallpaperService() {
                         }
                     }
                     MotionEvent.ACTION_MOVE -> {
+                        if (musicDownHandled) {
+                            return
+                        }
                         if (toolFinder != null) {
                             updateToolFinder(it.x, it.y)
                         } else {
@@ -413,6 +431,11 @@ class MyWallpaperService : WallpaperService() {
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         holdRunnable?.let { r -> tapHandler.removeCallbacks(r); holdRunnable = null }
                         longPressRunnable?.let { r -> tapHandler.removeCallbacks(r); longPressRunnable = null }
+                        if (musicDownHandled) {
+                            musicDownHandled = false
+                            tapCount = 0
+                            return
+                        }
                         if (toolFinder != null) {
                             // Release the last visible highlight, not a possibly jittered up-event coordinate.
                             closeToolFinder(it.action == MotionEvent.ACTION_UP)
@@ -1833,9 +1856,23 @@ class MyWallpaperService : WallpaperService() {
             }
         }
 
+        private fun isInstantDownMusicHit(hit: MusicWallpaperHit): Boolean {
+            return hit == MusicWallpaperHit.PlayPause ||
+                hit == MusicWallpaperHit.Previous ||
+                hit == MusicWallpaperHit.Next
+        }
+
         private fun handleMusicTap(x: Float, y: Float): Boolean {
+            val hit = musicRenderer.hitTest(x, y)
+            if (isInstantDownMusicHit(hit)) {
+                return false
+            }
+            return executeMusicHit(hit)
+        }
+
+        private fun executeMusicHit(hit: MusicWallpaperHit): Boolean {
             val layout = MusicWallpaperLayoutStore.activeLayout.value
-            return when (val hit = musicRenderer.hitTest(x, y)) {
+            return when (hit) {
                 MusicWallpaperHit.PlayPause -> {
                     MusicLibraryStore.ensureLoaded(applicationContext)
                     if (MusicPlayerController.state.value.currentTrack == null) {

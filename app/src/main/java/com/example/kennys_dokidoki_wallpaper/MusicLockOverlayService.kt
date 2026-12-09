@@ -66,6 +66,7 @@ class MusicLockOverlayService : AccessibilityService() {
     private var downX = 0f
     private var downY = 0f
     private var draggingSeek = false
+    private var downButtonHandled = false
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -242,15 +243,25 @@ class MusicLockOverlayService : AccessibilityService() {
             MotionEvent.ACTION_DOWN -> {
                 downX = x
                 downY = y
+                downButtonHandled = false
                 val hit = MusicWallpaperRenderer.hitTestForBounds(w.toFloat(), h.toFloat(), x, y, lockLayout)
                 draggingSeek = hit is MusicWallpaperHit.Seek
                 if (hit is MusicWallpaperHit.Seek) {
                     applySeek(hit.fraction)
+                } else if (hit == MusicWallpaperHit.PlayPause ||
+                    hit == MusicWallpaperHit.Previous ||
+                    hit == MusicWallpaperHit.Next
+                ) {
+                    downButtonHandled = true
+                    dispatchHit(hit)
                 }
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (downButtonHandled) {
+                    return true
+                }
                 if (draggingSeek) {
                     val hit = MusicWallpaperRenderer.hitTestForBounds(w.toFloat(), h.toFloat(), x, y, lockLayout)
                     if (hit is MusicWallpaperHit.Seek) {
@@ -261,6 +272,10 @@ class MusicLockOverlayService : AccessibilityService() {
             }
 
             MotionEvent.ACTION_UP -> {
+                if (downButtonHandled) {
+                    downButtonHandled = false
+                    return true
+                }
                 if (draggingSeek) {
                     draggingSeek = false
                     return true
@@ -268,12 +283,18 @@ class MusicLockOverlayService : AccessibilityService() {
                 val moved = abs(x - downX) + abs(y - downY)
                 if (moved <= TAP_SLOP_DP * dp) {
                     val hit = MusicWallpaperRenderer.hitTestForBounds(w.toFloat(), h.toFloat(), x, y, lockLayout)
-                    dispatchHit(hit)
+                    if (hit != MusicWallpaperHit.PlayPause &&
+                        hit != MusicWallpaperHit.Previous &&
+                        hit != MusicWallpaperHit.Next
+                    ) {
+                        dispatchHit(hit)
+                    }
                 }
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                downButtonHandled = false
                 draggingSeek = false
                 return true
             }
