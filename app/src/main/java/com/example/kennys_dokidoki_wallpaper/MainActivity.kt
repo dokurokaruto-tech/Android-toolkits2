@@ -963,6 +963,35 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         selectionActionBar = findViewById(R.id.selection_action_bar)
         tvSelectionCount = findViewById(R.id.tv_selection_count)
         allImagesActionBar = findViewById(R.id.all_images_action_bar)
+        val visualThemeBtn = TextView(this).apply {
+            text = "テーマ"
+            textSize = 12f
+            setTextColor(Color.parseColor("#F5F5F7"))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            val dp = resources.displayMetrics.density
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(Color.parseColor("#2A2238"))
+                setStroke((1f * dp).toInt().coerceAtLeast(1), Color.parseColor("#6B5B8A"))
+            }
+            setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = (6 * dp).toInt()
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            setOnClickListener {
+                LunarThemeManager.showThemePickerDialog(this@MainActivity) {
+                    SettingsHubBuilder.refreshRootView(settingsLayout)
+                    if (LunarThemeManager.hasActiveVisualTheme(this@MainActivity)) {
+                        startActivity(Intent(this@MainActivity, VisualThemeActivity::class.java))
+                    }
+                }
+            }
+        }
+        allImagesActionBar.addView(visualThemeBtn)
         imageSetsActionBar = findViewById(R.id.image_sets_action_bar)
 
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)

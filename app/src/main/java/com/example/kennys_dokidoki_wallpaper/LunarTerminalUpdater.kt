@@ -108,7 +108,13 @@ internal object LunarTerminalUpdater {
     private const val NOTIF_CHANNEL_ID = "lunar_terminal_updates"
     private const val NOTIF_ID_READY = 9041
 
-    private const val POLL_INTERVAL_MS = 15_000L
+    private const val POLL_INTERVAL_MS = 25_000L
+    private const val RELEASES_LATEST_WEB_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+
+    @Volatile private var cachedReleaseEtag: String? = null
+    @Volatile private var cachedReleaseInfo: LunarReleaseInfo? = null
+    @Volatile private var cachedRunsEtag: String? = null
+    @Volatile private var cachedRunsInfo: CloudBuildRunInfo? = null
     private const val MAX_POLL_DURATION_MS = 6 * 60 * 1000L // 最大6分間バックグラウンドで完成を自動監視
 
     // Apple Music 風の温かみのあるダークパレット
@@ -217,8 +223,22 @@ internal object LunarTerminalUpdater {
 
     suspend fun fetchLatestRelease(): Result<LunarReleaseInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = openHttp(LATEST_RELEASE_API, acceptHeader = "application/vnd.github+json")
+            val conn = openHttp(
+                LATEST_RELEASE_API,
+                acceptHeader = "application/vnd.github+json",
+                ifNoneMatch = cachedReleaseEtag
+            )
             val code = conn.responseCode
+            if (code == 304) {
+                conn.disconnect()
+                cachedReleaseInfo?.let { return@runCatching it }
+            }
+            if (code == 403) {
+                conn.disconnect()
+                // GitHub API の未認証レート制限(60回/時)に当たった場合は通常Webリダイレクトで取得
+                return@runCatching fetchLatestReleaseViaWebRedirect()
+            }
+            val newEtag = conn.getHeaderField("ETag")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             conn.disconnect()
@@ -248,7 +268,7 @@ internal object LunarTerminalUpdater {
                     }
                 }
             }
-            LunarReleaseInfo(
+            val info = LunarReleaseInfo(
                 tagName = tagName,
                 title = title,
                 releaseNotes = notes,
@@ -259,13 +279,60 @@ internal object LunarTerminalUpdater {
                 apkSizeBytes = apkSize,
                 remoteBuildCode = parseBuildCode(tagName, apkName)
             )
+            if (!newEtag.isNullOrBlank()) {
+                cachedReleaseEtag = newEtag
+            }
+            cachedReleaseInfo = info
+            info
         }
+    }
+
+    private fun fetchLatestReleaseViaWebRedirect(): LunarReleaseInfo {
+        val conn = (URL(RELEASES_LATEST_WEB_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "LunarTerminal-Android")
+        }
+        val code = conn.responseCode
+        val location = conn.getHeaderField("Location").orEmpty()
+        conn.disconnect()
+        if (code !in 300..399 || !location.contains("/releases/tag/")) {
+            throw IllegalStateException("GitHub API 制限中のフォールバック取得に失敗しました (HTTP $code)")
+        }
+        val tagName = location.substringAfter("/releases/tag/").substringBefore("?").trim()
+        val buildCode = parseBuildCode(tagName, null)
+        val apkName = "LunarTerminal-$tagName.apk"
+        val apkUrl = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/$tagName/$apkName"
+        val info = LunarReleaseInfo(
+            tagName = tagName,
+            title = if (buildCode != null) "LunarTerminal ${tagName.substringBefore("-b")} (build $buildCode)" else "LunarTerminal $tagName",
+            releaseNotes = "GitHub リリースページから最新タグを検出しました（API制限回避モード）",
+            publishedAt = "",
+            releasePageUrl = location,
+            apkName = apkName,
+            apkDownloadUrl = apkUrl,
+            apkSizeBytes = 0L,
+            remoteBuildCode = buildCode
+        )
+        cachedReleaseInfo = info
+        return info
     }
 
     suspend fun fetchLatestCloudBuildRun(): Result<CloudBuildRunInfo?> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = openHttp(LATEST_RUNS_API, acceptHeader = "application/vnd.github+json")
+            val conn = openHttp(
+                LATEST_RUNS_API,
+                acceptHeader = "application/vnd.github+json",
+                ifNoneMatch = cachedRunsEtag
+            )
             val code = conn.responseCode
+            if (code == 304) {
+                conn.disconnect()
+                return@runCatching cachedRunsInfo
+            }
+            val newEtag = conn.getHeaderField("ETag")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             conn.disconnect()
@@ -273,7 +340,7 @@ internal object LunarTerminalUpdater {
                 throw IllegalStateException("ビルド状況の取得に失敗しました (HTTP $code)")
             }
             val runs = JSONObject(body).optJSONArray("workflow_runs")
-            if (runs == null || runs.length() == 0) {
+            val info = if (runs == null || runs.length() == 0) {
                 null
             } else {
                 val latest = runs.optJSONObject(0) ?: return@runCatching null
@@ -283,6 +350,11 @@ internal object LunarTerminalUpdater {
                     htmlUrl = latest.optString("html_url", ACTIONS_WEB_URL).ifBlank { ACTIONS_WEB_URL }
                 )
             }
+            if (!newEtag.isNullOrBlank()) {
+                cachedRunsEtag = newEtag
+            }
+            cachedRunsInfo = info
+            info
         }
     }
 
@@ -1447,8 +1519,7 @@ internal object LunarTerminalUpdater {
             setTextColor(COLOR_TEXT_MUTED)
         })
         addFooterLink("配布ページ") {
-            val url = uiState.latestRelease?.releasePageUrl ?: RELEASES_WEB_URL
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_WEB_URL))) }
         }
         body.addView(footerRow)
 
@@ -1663,7 +1734,8 @@ internal object LunarTerminalUpdater {
     private fun openHttp(
         urlStr: String,
         acceptHeader: String,
-        readTimeoutMs: Int = 20_000
+        readTimeoutMs: Int = 20_000,
+        ifNoneMatch: String? = null
     ): HttpURLConnection {
         return (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -1672,6 +1744,9 @@ internal object LunarTerminalUpdater {
             readTimeout = readTimeoutMs
             setRequestProperty("Accept", acceptHeader)
             setRequestProperty("User-Agent", "LunarTerminal-Android")
+            if (!ifNoneMatch.isNullOrBlank()) {
+                setRequestProperty("If-None-Match", ifNoneMatch)
+            }
         }
     }
 
