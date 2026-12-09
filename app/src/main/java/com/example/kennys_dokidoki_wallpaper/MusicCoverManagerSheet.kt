@@ -228,7 +228,7 @@ internal object MusicCoverManagerSheet {
         }
 
         adapter = AuditListAdapter { audit ->
-            showItunesPickerSheet(context, audit, accent) {
+            showItunesPickerSheet(context, audit, accent) { _ ->
                 refreshAudit()
             }
         }
@@ -276,15 +276,15 @@ internal object MusicCoverManagerSheet {
     fun showForTrack(
         context: Context,
         track: MusicTrack,
-        onApplied: () -> Unit = {}
+        onApplied: (ItunesCoverCandidate) -> Unit = {}
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val accent = ContextCompat.getColor(context, R.color.music_accent)
         scope.launch {
             val audit = MusicCoverAuditService.auditLibrary(listOf(track)).firstOrNull()
                 ?: TrackCoverAudit(track, 0, 0, CoverQualityStatus.MISSING)
-            showItunesPickerSheet(context, audit, accent) {
-                onApplied()
+            showItunesPickerSheet(context, audit, accent) { chosen ->
+                onApplied(chosen)
             }
             scope.cancel()
         }
@@ -295,7 +295,7 @@ internal object MusicCoverManagerSheet {
         context: Context,
         audit: TrackCoverAudit,
         accent: Int,
-        onApplied: () -> Unit
+        onApplied: (ItunesCoverCandidate) -> Unit
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val dp = context.resources.displayMetrics.density
@@ -584,8 +584,8 @@ internal object MusicCoverManagerSheet {
                 }
                 MusicCoverAuditService.applyCoverToTrack(context, audit.track, bytes)
                 Toast.makeText(context, "Updated artwork for ${audit.track.title}", Toast.LENGTH_SHORT).show()
-                onApplied()
                 pickerDialog.dismiss()
+                onApplied(chosen)
             }
         }
 

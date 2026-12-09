@@ -1116,14 +1116,65 @@ class MusicTrackDetailActivity : AppCompatActivity() {
             title = etTitle.text?.toString()?.trim()?.ifEmpty { originalTrack.title } ?: originalTrack.title,
             artist = etArtist.text?.toString()?.trim()?.ifEmpty { originalTrack.artist } ?: originalTrack.artist
         )
-        MusicCoverManagerSheet.showForTrack(this, current) {
+        MusicCoverManagerSheet.showForTrack(this, current) { chosen ->
             val refreshed = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
             if (refreshed != null) {
                 originalTrack = refreshed
                 pendingCoverBytes = null
                 MusicArtworkBinder.bind(ivArt, ivPlaceholder, refreshed.artPath, refreshed.thumbPath)
             }
+            showItunesMetadataConfirmDialog(chosen)
         }
+    }
+
+    private fun showItunesMetadataConfirmDialog(candidate: ItunesCoverCandidate) {
+        if (isFinishing || isDestroyed) {
+            return
+        }
+        val fields = mutableListOf<Triple<String, String, EditText>>()
+        val candidateTitle = candidate.title.trim()
+        val candidateArtist = candidate.artist.trim()
+        val candidateAlbum = candidate.album.trim()
+
+        if (candidateTitle.isNotEmpty() && candidateTitle != etTitle.text?.toString()?.trim().orEmpty()) {
+            fields += Triple("Title", candidateTitle, etTitle)
+        }
+        if (candidateArtist.isNotEmpty() && candidateArtist != etArtist.text?.toString()?.trim().orEmpty()) {
+            fields += Triple("Artist", candidateArtist, etArtist)
+        }
+        if (candidateAlbum.isNotEmpty() && candidateAlbum != etAlbum.text?.toString()?.trim().orEmpty()) {
+            fields += Triple("Album", candidateAlbum, etAlbum)
+        }
+        if (fields.isEmpty()) {
+            return
+        }
+
+        val labels = fields.map { (name, value, _) -> "$name: $value" }.toTypedArray()
+        val checked = BooleanArray(fields.size) { true }
+
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Apply iTunes Info?")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("Apply") { _, _ ->
+                var appliedCount = 0
+                fields.forEachIndexed { index, (_, value, editText) ->
+                    if (checked[index]) {
+                        editText.setText(value)
+                        appliedCount++
+                    }
+                }
+                if (appliedCount > 0) {
+                    Toast.makeText(
+                        this,
+                        "Filled $appliedCount field(s) from iTunes (tap Save to commit)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            .setNegativeButton("Artwork Only", null)
+            .show()
     }
 
     private fun openTagSelector() {
