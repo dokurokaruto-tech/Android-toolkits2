@@ -21,7 +21,8 @@ internal data class DriveRootLayout(
     val imagesMediaFolderId: String? = null,
     val thumbsMediaFolderId: String? = null,
     val diaryMediaFolderId: String? = null,
-    val musicMetaFolderId: String? = null
+    val musicMetaFolderId: String? = null,
+    val threeJsWorksFolderId: String? = null
 )
 
 /**
@@ -44,9 +45,11 @@ internal object DriveRootResolver {
     private const val KEY_DIARY_ID = "drive_resolved_diary_media_id"
     private const val KEY_MUSIC_META_ID = "drive_resolved_music_meta_id"
     private const val KEY_SNAPSHOTS_ID = "drive_resolved_snapshots_id"
+    private const val KEY_THREEJS_WORKS_ID = "drive_resolved_threejs_works_id"
 
     private const val DIR_MUSIC_EXACT = "lunartune music data"
     private const val DIR_USER_DATA_EXACT = "user data"
+    private const val DIR_THREEJS_WORKS_DEFAULT = "ThreeJsWorks"
     private const val DIR_IMAGES = "images"
     private const val DIR_THUMBS = "thumbnails"
     private const val DIR_SNAPSHOTS = "snapshots"
@@ -74,6 +77,10 @@ internal object DriveRootResolver {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_THUMBS_ID, null)?.takeIf { it.isNotBlank() }
 
+    fun getCachedThreeJsWorksFolderId(context: Context): String? =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_THREEJS_WORKS_ID, null)?.takeIf { it.isNotBlank() }
+
     /** 指定 rootFolderId に対する解決済みレイアウトキャッシュを返す（未解決なら null） */
     fun getCachedLayout(context: Context, rootFolderId: String): DriveRootLayout? {
         val cleanRootId = rootFolderId.trim()
@@ -92,7 +99,8 @@ internal object DriveRootResolver {
         val thumbsId = prefs.getString(KEY_THUMBS_ID, null)?.takeIf { it.isNotBlank() }
         val diaryId = prefs.getString(KEY_DIARY_ID, null)?.takeIf { it.isNotBlank() }
         val musicMetaId = prefs.getString(KEY_MUSIC_META_ID, null)?.takeIf { it.isNotBlank() }
-        if (musicId == null && imagesId == null && thumbsId == null && userDataId == null) {
+        val threeJsWorksId = prefs.getString(KEY_THREEJS_WORKS_ID, null)?.takeIf { it.isNotBlank() }
+        if (musicId == null && imagesId == null && thumbsId == null && userDataId == null && threeJsWorksId == null) {
             return null
         }
         val rootName = prefs.getString(KEY_ROOT_NAME, "").orEmpty().trim().ifEmpty { "My digital record" }
@@ -107,7 +115,8 @@ internal object DriveRootResolver {
             imagesMediaFolderId = imagesId,
             thumbsMediaFolderId = thumbsId,
             diaryMediaFolderId = diaryId,
-            musicMetaFolderId = musicMetaId
+            musicMetaFolderId = musicMetaId,
+            threeJsWorksFolderId = threeJsWorksId
         )
     }
 
@@ -147,6 +156,7 @@ internal object DriveRootResolver {
             .putString(KEY_DIARY_ID, layout.diaryMediaFolderId.orEmpty())
             .putString(KEY_MUSIC_META_ID, layout.musicMetaFolderId.orEmpty())
             .putString(KEY_SNAPSHOTS_ID, layout.snapshotsFolderId.orEmpty())
+            .putString(KEY_THREEJS_WORKS_ID, layout.threeJsWorksFolderId.orEmpty())
             .apply()
         val resolvedMusicId = layout.musicFolderId
         if (!resolvedMusicId.isNullOrBlank()) {
@@ -207,6 +217,46 @@ internal object DriveRootResolver {
         }
     }
 
+    internal fun matchThreeJsWorksSubfolder(subfolders: List<Pair<String, String>>): Pair<String, String>? {
+        val exact = subfolders.firstOrNull { it.second.trim().equals(DIR_THREEJS_WORKS_DEFAULT, ignoreCase = true) }
+        if (exact != null) {
+            return exact
+        }
+        return subfolders.firstOrNull {
+            val n = it.second.trim().lowercase()
+            n == "threejs_works" || n == "three.js works" || n == "threejs" || n == "threejs works"
+        }
+    }
+
+    /** My digital record 直下の ThreeJsWorks フォルダを解決（未作成なら作成）してキャッシュする */
+    suspend fun resolveOrEnsureThreeJsWorksFolderId(
+        context: Context,
+        accessToken: String,
+        rootFolderId: String
+    ): String? = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val cleanRootId = rootFolderId.trim()
+        if (cleanRootId.isEmpty()) {
+            return@withContext null
+        }
+        val cached = getCachedLayout(app, cleanRootId)?.threeJsWorksFolderId
+        if (!cached.isNullOrBlank()) {
+            return@withContext cached
+        }
+        val resolvedId = GoogleDriveClient.ensureSubfolderDirect(
+            accessToken = accessToken,
+            parentFolderId = cleanRootId,
+            defaultName = DIR_THREEJS_WORKS_DEFAULT,
+            aliasNames = listOf("threejs_works", "three.js works", "threejs works", "threejs")
+        )
+        if (resolvedId.isNotBlank()) {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_THREEJS_WORKS_ID, resolvedId)
+                .apply()
+        }
+        resolvedId.takeIf { it.isNotBlank() }
+    }
+
     /** 指定されたルートフォルダ配下の音声・イラスト・サムネ・スナップショット各フォルダを自動解決する */
     suspend fun resolveLayout(
         accessToken: String,
@@ -219,6 +269,7 @@ internal object DriveRootResolver {
 
         val musicPair = matchMusicSubfolder(topSubs)
         val userDataPair = matchUserDataSubfolder(topSubs)
+        var threeJsWorksId = matchThreeJsWorksSubfolder(topSubs)?.first
 
         var snapshotsId: String? = null
         var imagesMediaId: String? = null
@@ -233,6 +284,9 @@ internal object DriveRootResolver {
 
             snapshotsId = findByName(udSubs, DIR_SNAPSHOTS)
             musicMetaId = findByName(udSubs, DIR_MUSIC_META)
+            if (threeJsWorksId.isNullOrBlank()) {
+                threeJsWorksId = matchThreeJsWorksSubfolder(udSubs)?.first
+            }
 
             val imagesId = findByName(udSubs, DIR_IMAGES)
             val thumbsId = findByName(udSubs, DIR_THUMBS)
@@ -259,7 +313,8 @@ internal object DriveRootResolver {
             imagesMediaFolderId = imagesMediaId,
             thumbsMediaFolderId = thumbsMediaId,
             diaryMediaFolderId = diaryMediaId,
-            musicMetaFolderId = musicMetaId
+            musicMetaFolderId = musicMetaId,
+            threeJsWorksFolderId = threeJsWorksId
         )
     }
 

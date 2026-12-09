@@ -76,29 +76,8 @@ object ThreeJsCatalog {
     const val PLAYER_URL = "https://threejs.appassets.local/player.html"
     const val CAPTURE_URL = "https://threejs.appassets.local/player.html?capture=1"
 
-    val BUILT_IN_WORKS: List<ThreeJsWork> = listOf(
-        ThreeJsWork(
-            id = "32",
-            title = "032",
-            assetPath = "threejs/works/32.json",
-            dateLabel = "19 12 28",
-            origin = ThreeJsWorkOrigin.BUILT_IN
-        ),
-        ThreeJsWork(
-            id = "36",
-            title = "036",
-            assetPath = "threejs/works/36.json",
-            dateLabel = "20 01 04",
-            origin = ThreeJsWorkOrigin.BUILT_IN
-        ),
-        ThreeJsWork(
-            id = "38",
-            title = "038",
-            assetPath = "threejs/works/38.json",
-            dateLabel = "21 03 10",
-            origin = ThreeJsWorkOrigin.BUILT_IN
-        )
-    )
+    // 組み込み作品は Google Drive (My digital record/ThreeJsWorks) へ移行済み
+    val BUILT_IN_WORKS: List<ThreeJsWork> = emptyList()
 
     fun findById(id: String?): ThreeJsWork? {
         if (id.isNullOrBlank()) {
@@ -107,8 +86,8 @@ object ThreeJsCatalog {
         return BUILT_IN_WORKS.firstOrNull { it.id == id }
     }
 
-    fun workOrDefault(id: String?): ThreeJsWork {
-        return findById(id) ?: BUILT_IN_WORKS.first()
+    fun workOrDefault(id: String?): ThreeJsWork? {
+        return findById(id) ?: BUILT_IN_WORKS.firstOrNull()
     }
 }
 

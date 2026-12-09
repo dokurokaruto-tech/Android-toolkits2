@@ -11,13 +11,13 @@ android {
         applicationId = "com.example.kennys_dokidoki_wallpaper"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 5
+        versionName = "1.0.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
@@ -73,8 +73,6 @@ dependencies {
     annotationProcessor(libs.glide.compiler)
 
     implementation(libs.image.cropper)
-    implementation(libs.llamatik)
-    implementation("com.google.mediapipe:tasks-genai:0.10.14")
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
 
     testImplementation(libs.junit)

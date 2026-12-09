@@ -35,7 +35,9 @@ internal enum class VisualSyncKind {
     MODIFIED_IMAGE,
     CLOUD_ONLY_IMAGE,
     PHONE_ONLY_IMAGE,
-    PHONE_ONLY_THUMB
+    PHONE_ONLY_THUMB,
+    CLOUD_ONLY_THREEJS,
+    PHONE_ONLY_THREEJS
 }
 
 internal enum class VisualSyncAction {
@@ -91,12 +93,14 @@ internal data class VisualSyncItem(
             VisualSyncAction.PHONE_TO_DRIVE,
             VisualSyncAction.SKIP
         )
-        VisualSyncKind.CLOUD_ONLY_IMAGE -> listOf(
+        VisualSyncKind.CLOUD_ONLY_IMAGE,
+        VisualSyncKind.CLOUD_ONLY_THREEJS -> listOf(
             VisualSyncAction.DRIVE_TO_PHONE,
             VisualSyncAction.SKIP
         )
         VisualSyncKind.PHONE_ONLY_IMAGE,
-        VisualSyncKind.PHONE_ONLY_THUMB -> listOf(
+        VisualSyncKind.PHONE_ONLY_THUMB,
+        VisualSyncKind.PHONE_ONLY_THREEJS -> listOf(
             VisualSyncAction.PHONE_TO_DRIVE,
             VisualSyncAction.SKIP
         )
@@ -118,6 +122,8 @@ internal data class VisualDiffScanResult(
     val cloudTagCount: Int,
     val localChatCount: Int,
     val cloudChatCount: Int,
+    val localThreeJsCount: Int = 0,
+    val cloudThreeJsCount: Int = 0,
     val accessToken: String? = null,
     val errorMessage: String? = null
 ) {
@@ -132,6 +138,8 @@ internal data class VisualSyncExecResult(
     val updatedImages: Int = 0,
     val uploadedImages: Int = 0,
     val uploadedThumbs: Int = 0,
+    val downloadedThreeJs: Int = 0,
+    val uploadedThreeJs: Int = 0,
     val failed: Int = 0
 )
 
@@ -208,6 +216,8 @@ internal object VisualCloudDiffSync {
                 var totalDown = 0
                 var totalUpdated = 0
                 var totalUp = 0
+                var totalDownThreeJs = 0
+                var totalUpThreeJs = 0
                 var totalFail = 0
                 var anyMetaRestored = false
                 var anyMetaUploaded = false
@@ -222,6 +232,8 @@ internal object VisualCloudDiffSync {
                         totalDown += res.downloadedImages
                         totalUpdated += res.updatedImages
                         totalUp += res.uploadedImages
+                        totalDownThreeJs += res.downloadedThreeJs
+                        totalUpThreeJs += res.uploadedThreeJs
                         totalFail += res.failed
                         anyMetaRestored = anyMetaRestored || res.metadataRestored
                         anyMetaUploaded = anyMetaUploaded || res.metadataUploaded
@@ -231,6 +243,12 @@ internal object VisualCloudDiffSync {
                     }
                     val summary = buildString {
                         append("同期完了: 取得 ${totalDown}枚 / 保存 ${totalUp}枚")
+                        if (totalDownThreeJs > 0) {
+                            append(" / 3D取得 ${totalDownThreeJs}件")
+                        }
+                        if (totalUpThreeJs > 0) {
+                            append(" / 3D保存 ${totalUpThreeJs}件")
+                        }
                         if (totalUpdated > 0) {
                             append(" / メタ反映 ${totalUpdated}件")
                         }
@@ -530,21 +548,27 @@ internal object VisualCloudDiffSync {
                 VisualSyncPreset.PREFER_CLOUD -> when (item.kind) {
                     VisualSyncKind.METADATA_BUNDLE,
                     VisualSyncKind.MODIFIED_IMAGE,
-                    VisualSyncKind.CLOUD_ONLY_IMAGE -> VisualSyncAction.DRIVE_TO_PHONE
+                    VisualSyncKind.CLOUD_ONLY_IMAGE,
+                    VisualSyncKind.CLOUD_ONLY_THREEJS -> VisualSyncAction.DRIVE_TO_PHONE
                     VisualSyncKind.PHONE_ONLY_IMAGE,
-                    VisualSyncKind.PHONE_ONLY_THUMB -> VisualSyncAction.SKIP
+                    VisualSyncKind.PHONE_ONLY_THUMB,
+                    VisualSyncKind.PHONE_ONLY_THREEJS -> VisualSyncAction.SKIP
                 }
                 VisualSyncPreset.PREFER_DEVICE -> when (item.kind) {
                     VisualSyncKind.METADATA_BUNDLE,
                     VisualSyncKind.MODIFIED_IMAGE,
                     VisualSyncKind.PHONE_ONLY_IMAGE,
-                    VisualSyncKind.PHONE_ONLY_THUMB -> VisualSyncAction.PHONE_TO_DRIVE
-                    VisualSyncKind.CLOUD_ONLY_IMAGE -> VisualSyncAction.SKIP
+                    VisualSyncKind.PHONE_ONLY_THUMB,
+                    VisualSyncKind.PHONE_ONLY_THREEJS -> VisualSyncAction.PHONE_TO_DRIVE
+                    VisualSyncKind.CLOUD_ONLY_IMAGE,
+                    VisualSyncKind.CLOUD_ONLY_THREEJS -> VisualSyncAction.SKIP
                 }
                 VisualSyncPreset.BIDIRECTIONAL -> when (item.kind) {
-                    VisualSyncKind.CLOUD_ONLY_IMAGE -> VisualSyncAction.DRIVE_TO_PHONE
+                    VisualSyncKind.CLOUD_ONLY_IMAGE,
+                    VisualSyncKind.CLOUD_ONLY_THREEJS -> VisualSyncAction.DRIVE_TO_PHONE
                     VisualSyncKind.PHONE_ONLY_IMAGE,
-                    VisualSyncKind.PHONE_ONLY_THUMB -> VisualSyncAction.PHONE_TO_DRIVE
+                    VisualSyncKind.PHONE_ONLY_THUMB,
+                    VisualSyncKind.PHONE_ONLY_THREEJS -> VisualSyncAction.PHONE_TO_DRIVE
                     VisualSyncKind.MODIFIED_IMAGE -> item.defaultAction
                     VisualSyncKind.METADATA_BUNDLE -> item.action
                 }
@@ -582,7 +606,8 @@ internal object VisualCloudDiffSync {
             DriveSessionCache.acquire(app, url, token)
         }.getOrNull()
 
-        // 統合ルートフォルダ (My digital record) が設定済みなら配下の user data/images/media 等をキャッシュ優先で解決
+        // 統合ルートフォルダ (My digital record) が設定済みなら配下の user data/images/media および ThreeJsWorks を解決
+        var threeJsWorksFolderId: String? = null
         val directSession = if (rawSession != null) {
             val configuredRoot = DriveRootResolver.getRootFolder(app)
             if (configuredRoot != null) {
@@ -607,6 +632,13 @@ internal object VisualCloudDiffSync {
                         configuredRoot.second
                     )
                 }
+                threeJsWorksFolderId = layout.threeJsWorksFolderId ?: runCatching {
+                    DriveRootResolver.resolveOrEnsureThreeJsWorksFolderId(
+                        app,
+                        activeSession.accessToken,
+                        configuredRoot.first
+                    )
+                }.getOrNull()
                 val mergedFolders = LinkedHashMap(activeSession.folderIds)
                 layout.imagesMediaFolderId?.let { mergedFolders[VaultMediaCategory.IMAGES] = it }
                 layout.thumbsMediaFolderId?.let { mergedFolders[VaultMediaCategory.THUMBNAILS] = it }
@@ -619,7 +651,8 @@ internal object VisualCloudDiffSync {
             null
         }
 
-        onProgress("クラウドのイラスト・チャット・タグ一覧を検査中...")
+        onProgress("クラウドのイラスト・3D作品・チャット・タグ一覧を検査中...")
+        var remoteThreeJsFiles: Map<String, String> = emptyMap()
         val (remoteImagesWithThumbs, remoteThumbs, cloudSnapshotJson) = coroutineScope {
             val imgDef = async(Dispatchers.IO) {
                 listCategoryMediaWithThumbs(app, url, token, directSession, VaultMediaCategory.IMAGES)
@@ -630,7 +663,12 @@ internal object VisualCloudDiffSync {
             val snapDef = async(Dispatchers.IO) {
                 runCatching { GoogleDriveClient.downloadBackupJson(url, token) }.getOrNull()
             }
-            Triple(imgDef.await(), thumbDef.await(), snapDef.await())
+            val threeJsDef = async(Dispatchers.IO) {
+                listThreeJsWorksFiles(app, url, token, directSession, threeJsWorksFolderId)
+            }
+            val triple = Triple(imgDef.await(), thumbDef.await(), snapDef.await())
+            remoteThreeJsFiles = threeJsDef.await()
+            triple
         }
         val remoteImages = remoteImagesWithThumbs.mapValues { it.value.first }
 
@@ -821,6 +859,52 @@ internal object VisualCloudDiffSync {
             }
         }
 
+        // 5. Three.js 作品 (My digital record/ThreeJsWorks) の差分検査
+        val localThreeJsWorks = ThreeJsWorkStore.loadWorks(app).filter {
+            ThreeJsWorkStore.workFileForSync(app, it.id) != null
+        }
+        val localThreeJsIds = localThreeJsWorks.map { it.id }.toHashSet()
+        val remoteThreeJsById = LinkedHashMap<String, Pair<String, String>>()
+        for ((cloudName, driveId) in remoteThreeJsFiles.entries.sortedBy { it.key }) {
+            val workId = ThreeJsWorkStore.workIdFromSyncFileName(cloudName)
+            if (workId.isNotEmpty()) {
+                remoteThreeJsById.putIfAbsent(workId, cloudName to driveId)
+            }
+        }
+        for (work in localThreeJsWorks) {
+            if (work.id !in remoteThreeJsById) {
+                val fileName = ThreeJsWorkStore.syncFileName(work.id)
+                items.add(
+                    VisualSyncItem(
+                        id = "phone_3js_${work.id}",
+                        kind = VisualSyncKind.PHONE_ONLY_THREEJS,
+                        title = "${work.title} ($fileName)",
+                        subtitle = "Three.js作品 · 端末のみ（ThreeJsWorksへ保存）",
+                        localUri = work.id,
+                        cloudFileName = fileName,
+                        localUpdatedAtMs = work.updatedAtMs,
+                        action = VisualSyncAction.PHONE_TO_DRIVE
+                    )
+                )
+            }
+        }
+        for ((workId, pair) in remoteThreeJsById) {
+            if (workId !in localThreeJsIds) {
+                val (cloudName, driveId) = pair
+                items.add(
+                    VisualSyncItem(
+                        id = "cloud_3js_$driveId",
+                        kind = VisualSyncKind.CLOUD_ONLY_THREEJS,
+                        title = cloudName,
+                        subtitle = "Three.js作品 · クラウドのみ（ThreeJsWorksから取得）",
+                        cloudFileName = cloudName,
+                        driveFileId = driveId,
+                        action = VisualSyncAction.DRIVE_TO_PHONE
+                    )
+                )
+            }
+        }
+
         VisualDiffScanResult(
             items = items,
             localImageCount = localImages.size,
@@ -830,6 +914,8 @@ internal object VisualCloudDiffSync {
             cloudTagCount = cloudCounts.tagCount,
             localChatCount = localChatCount,
             cloudChatCount = cloudCounts.chatCount,
+            localThreeJsCount = localThreeJsWorks.size,
+            cloudThreeJsCount = remoteThreeJsById.size,
             accessToken = directSession?.accessToken
         )
     }
@@ -852,6 +938,8 @@ internal object VisualCloudDiffSync {
         var updatedImages = 0
         var uploadedImages = 0
         var uploadedThumbs = 0
+        var downloadedThreeJs = 0
+        var uploadedThreeJs = 0
         var failed = 0
 
         val restoreMeta = items.any {
@@ -872,6 +960,12 @@ internal object VisualCloudDiffSync {
         val hasLocalUploads = items.any {
             (it.kind == VisualSyncKind.PHONE_ONLY_IMAGE || it.kind == VisualSyncKind.PHONE_ONLY_THUMB) &&
                 it.action == VisualSyncAction.PHONE_TO_DRIVE
+        }
+        val cloudThreeJsToDownload = items.filter {
+            it.kind == VisualSyncKind.CLOUD_ONLY_THREEJS && it.action == VisualSyncAction.DRIVE_TO_PHONE
+        }
+        val phoneThreeJsToUpload = items.filter {
+            it.kind == VisualSyncKind.PHONE_ONLY_THREEJS && it.action == VisualSyncAction.PHONE_TO_DRIVE
         }
 
         // 1. クラウドからのメタデータ・欠損イラスト復元
@@ -1102,6 +1196,121 @@ internal object VisualCloudDiffSync {
             }
         }
 
+        // 4. Three.js 作品（クラウド → 端末）の取得
+        if (cloudThreeJsToDownload.isNotEmpty()) {
+            tracker?.startPhase("Three.js作品をクラウドから取得中", cloudThreeJsToDownload.size)
+            var activeToken = runCatching {
+                DriveSessionCache.acquire(app, url, token).accessToken
+            }.getOrNull()
+            for ((idx, item) in cloudThreeJsToDownload.withIndex()) {
+                val fileName = item.cloudFileName.orEmpty()
+                val fileId = item.driveFileId.orEmpty()
+                val taskLabel = "↓ ${fileName.take(32)}"
+                tracker?.taskStarted(taskLabel, item.id)
+                onProgress("Three.js作品を取得中 (${idx + 1} / ${cloudThreeJsToDownload.size})...")
+                var ok = false
+                if (!activeToken.isNullOrBlank() && fileId.isNotBlank()) {
+                    val rawJson = try {
+                        GoogleDriveClient.downloadFileTextDirect(activeToken, fileId)
+                    } catch (exc: IOException) {
+                        if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                            DriveSessionCache.invalidate(app)
+                            activeToken = runCatching {
+                                DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH).accessToken
+                            }.getOrNull()
+                            if (!activeToken.isNullOrBlank()) {
+                                runCatching { GoogleDriveClient.downloadFileTextDirect(activeToken, fileId) }.getOrNull()
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (!rawJson.isNullOrBlank()) {
+                        val workId = ThreeJsWorkStore.workIdFromSyncFileName(fileName)
+                        ok = ThreeJsWorkStore.upsertCloudWork(
+                            context = app,
+                            workId = workId,
+                            rawJson = rawJson
+                        ).isSuccess
+                    }
+                }
+                if (ok) {
+                    downloadedThreeJs++
+                } else {
+                    failed++
+                }
+                tracker?.taskFinished(taskLabel, item.id, success = ok)
+            }
+        }
+
+        // 5. Three.js 作品（端末 → My digital record/ThreeJsWorks）のアップロード
+        if (phoneThreeJsToUpload.isNotEmpty()) {
+            tracker?.startPhase("Three.js作品をThreeJsWorksへ保存中", phoneThreeJsToUpload.size)
+            var activeToken = runCatching {
+                DriveSessionCache.acquire(app, url, token).accessToken
+            }.getOrNull()
+            val configuredRoot = DriveRootResolver.getRootFolder(app)
+            val targetFolderId = if (!activeToken.isNullOrBlank() && configuredRoot != null) {
+                runCatching {
+                    DriveRootResolver.resolveOrEnsureThreeJsWorksFolderId(app, activeToken, configuredRoot.first)
+                }.getOrNull()
+            } else {
+                null
+            }
+            val existingRemote = if (!activeToken.isNullOrBlank() && !targetFolderId.isNullOrBlank()) {
+                runCatching {
+                    GoogleDriveClient.listFolderFilesDirect(activeToken, targetFolderId)
+                }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+            for ((idx, item) in phoneThreeJsToUpload.withIndex()) {
+                val workId = item.localUri.orEmpty()
+                val fileName = item.cloudFileName.orEmpty().ifBlank { ThreeJsWorkStore.syncFileName(workId) }
+                val taskLabel = "↑ ${fileName.take(32)}"
+                tracker?.taskStarted(taskLabel, item.id)
+                onProgress("Three.js作品を保存中 (${idx + 1} / ${phoneThreeJsToUpload.size})...")
+                val localFile = ThreeJsWorkStore.workFileForSync(app, workId)
+                val ok = if (localFile != null && !activeToken.isNullOrBlank() && !targetFolderId.isNullOrBlank()) {
+                    val existingId = existingRemote[fileName]
+                    runCatching {
+                        if (!existingId.isNullOrBlank()) {
+                            GoogleDriveClient.overwriteFileDirect(
+                                accessToken = activeToken,
+                                fileId = existingId,
+                                fileName = fileName,
+                                mimeType = "application/json",
+                                file = localFile,
+                                onBytesWritten = { delta -> tracker?.recordBytes(delta) }
+                            )
+                        } else {
+                            GoogleDriveClient.uploadFileDirect(
+                                accessToken = activeToken,
+                                folderId = targetFolderId,
+                                fileName = fileName,
+                                mimeType = "application/json",
+                                file = localFile,
+                                onBytesWritten = { delta -> tracker?.recordBytes(delta) }
+                            )
+                        }
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+                if (ok) {
+                    uploadedThreeJs++
+                } else {
+                    failed++
+                }
+                tracker?.taskFinished(taskLabel, item.id, success = ok)
+            }
+        }
+
         VisualSyncExecResult(
             metadataRestored = metadataRestored,
             metadataUploaded = metadataUploaded,
@@ -1109,6 +1318,8 @@ internal object VisualCloudDiffSync {
             updatedImages = updatedImages,
             uploadedImages = uploadedImages,
             uploadedThumbs = uploadedThumbs,
+            downloadedThreeJs = downloadedThreeJs,
+            uploadedThreeJs = uploadedThreeJs,
             failed = failed
         )
     }
@@ -1280,6 +1491,37 @@ internal object VisualCloudDiffSync {
         return runCatching {
             GoogleDriveClient.listVaultMedia(url, token, category)
         }.getOrDefault(emptyMap())
+    }
+
+    private suspend fun listThreeJsWorksFiles(
+        app: Context,
+        url: String,
+        token: String,
+        direct: DriveDirectSession?,
+        folderId: String?
+    ): Map<String, String> {
+        if (direct == null || folderId.isNullOrBlank()) {
+            return emptyMap()
+        }
+        val rawFiles = try {
+            GoogleDriveClient.listFolderFilesDirect(direct.accessToken, folderId)
+        } catch (exc: IOException) {
+            if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                DriveSessionCache.invalidate(app)
+                runCatching {
+                    val refreshed = DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                    GoogleDriveClient.listFolderFilesDirect(refreshed.accessToken, folderId)
+                }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        return rawFiles.filterKeys { name ->
+            val low = name.trim().lowercase()
+            low.endsWith(".json") && low != "manifest.json"
+        }
     }
 
     private fun collectLocalThumbUris(): List<String> {

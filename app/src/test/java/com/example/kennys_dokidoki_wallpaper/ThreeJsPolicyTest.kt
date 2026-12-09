@@ -10,21 +10,24 @@ import org.junit.Test
 class ThreeJsPolicyTest {
 
     @Test
-    fun catalogContainsBundledWorks() {
-        val ids = ThreeJsCatalog.BUILT_IN_WORKS.map { it.id }
-        assertEquals(listOf("32", "36", "38"), ids)
-        assertEquals("threejs/works/32.json", ThreeJsCatalog.findById("32")?.assetPath)
-        assertEquals("threejs/works/36.json", ThreeJsCatalog.findById("36")?.assetPath)
-        assertEquals("threejs/works/38.json", ThreeJsCatalog.findById("38")?.assetPath)
+    fun catalogHasNoHardcodedBuiltInWorks() {
+        assertTrue(ThreeJsCatalog.BUILT_IN_WORKS.isEmpty())
+        assertEquals(null, ThreeJsCatalog.findById("32"))
+        assertEquals(null, ThreeJsCatalog.workOrDefault(null))
     }
 
     @Test
     fun randomPickAvoidsRepeat() {
+        val sampleWorks = listOf(
+            ThreeJsWork(id = "32", title = "032", assetPath = null, origin = ThreeJsWorkOrigin.USER),
+            ThreeJsWork(id = "36", title = "036", assetPath = null, origin = ThreeJsWorkOrigin.USER),
+            ThreeJsWork(id = "38", title = "038", assetPath = null, origin = ThreeJsWorkOrigin.USER)
+        )
         val seeded = Random(42L)
         var currentId: String? = "32"
         repeat(40) {
             val next = ThreeJsPolicy.pickNextRandomWork(
-                ThreeJsCatalog.BUILT_IN_WORKS,
+                sampleWorks,
                 currentId
             ) { bound -> seeded.nextInt(bound) }
             assertNotNull(next)
@@ -119,5 +122,49 @@ class ThreeJsPolicyTest {
         assertEquals(960, ecoDims.height)
         assertEquals(0, ecoDims.width % 2)
         assertTrue(ecoDims.width < 500)
+    }
+
+    @Test
+    fun driveRootResolverMatchesThreeJsWorksSubfolder() {
+        val subs = listOf(
+            "id_music" to "LunarTune music data",
+            "id_ud" to "user data",
+            "id_3js" to "ThreeJsWorks"
+        )
+        val matched = DriveRootResolver.matchThreeJsWorksSubfolder(subs)
+        assertEquals("id_3js", matched?.first)
+        assertEquals("32", ThreeJsWorkStore.workIdFromSyncFileName("32.json"))
+        assertEquals("u_123_abc.json", ThreeJsWorkStore.syncFileName("u_123_abc"))
+    }
+
+    @Test
+    fun visualSyncPresetCoversThreeJsWorksBothWays() {
+        val cloudWork = VisualSyncItem(
+            id = "cloud_3js_1",
+            kind = VisualSyncKind.CLOUD_ONLY_THREEJS,
+            title = "32.json",
+            subtitle = "",
+            action = VisualSyncAction.SKIP
+        )
+        val phoneWork = VisualSyncItem(
+            id = "phone_3js_1",
+            kind = VisualSyncKind.PHONE_ONLY_THREEJS,
+            title = "my_work.json",
+            subtitle = "",
+            action = VisualSyncAction.SKIP
+        )
+        val items = listOf(cloudWork, phoneWork)
+
+        VisualCloudDiffSync.applyPreset(items, VisualSyncPreset.BIDIRECTIONAL)
+        assertEquals(VisualSyncAction.DRIVE_TO_PHONE, cloudWork.action)
+        assertEquals(VisualSyncAction.PHONE_TO_DRIVE, phoneWork.action)
+
+        VisualCloudDiffSync.applyPreset(items, VisualSyncPreset.PREFER_CLOUD)
+        assertEquals(VisualSyncAction.DRIVE_TO_PHONE, cloudWork.action)
+        assertEquals(VisualSyncAction.SKIP, phoneWork.action)
+
+        VisualCloudDiffSync.applyPreset(items, VisualSyncPreset.PREFER_DEVICE)
+        assertEquals(VisualSyncAction.SKIP, cloudWork.action)
+        assertEquals(VisualSyncAction.PHONE_TO_DRIVE, phoneWork.action)
     }
 }

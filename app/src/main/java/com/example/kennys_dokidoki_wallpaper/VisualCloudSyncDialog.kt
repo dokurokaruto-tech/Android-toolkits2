@@ -370,15 +370,24 @@ internal object VisualCloudSyncDialog {
 
             statsRow.removeAllViews()
             val modCnt = scan.items.count { it.kind == VisualSyncKind.MODIFIED_IMAGE || it.kind == VisualSyncKind.METADATA_BUNDLE }
-            val cloudOnlyCnt = scan.items.count { it.kind == VisualSyncKind.CLOUD_ONLY_IMAGE }
-            val phoneOnlyCnt = scan.items.count { it.kind == VisualSyncKind.PHONE_ONLY_IMAGE || it.kind == VisualSyncKind.PHONE_ONLY_THUMB }
+            val cloudOnlyCnt = scan.items.count { it.kind == VisualSyncKind.CLOUD_ONLY_IMAGE || it.kind == VisualSyncKind.CLOUD_ONLY_THREEJS }
+            val phoneOnlyCnt = scan.items.count {
+                it.kind == VisualSyncKind.PHONE_ONLY_IMAGE ||
+                    it.kind == VisualSyncKind.PHONE_ONLY_THUMB ||
+                    it.kind == VisualSyncKind.PHONE_ONLY_THREEJS
+            }
             if (modCnt > 0) statsRow.addView(makeStatChip("変更あり ${modCnt}件", COLOR_WARN))
             if (cloudOnlyCnt > 0) statsRow.addView(makeStatChip("クラウド新規 ${cloudOnlyCnt}件", COLOR_SUCCESS))
             if (phoneOnlyCnt > 0) statsRow.addView(makeStatChip("未送信 ${phoneOnlyCnt}件", COLOR_ACCENT))
             statsRow.visibility = if (statsRow.childCount > 0) View.VISIBLE else View.GONE
 
             tvStats.visibility = View.VISIBLE
-            tvStats.text = "管理フォルダ画像 ${scan.syncedImageCount} / クラウド画像 ${scan.cloudImageCount} / タグ ${scan.localTagCount}↔${scan.cloudTagCount} / チャット ${scan.localChatCount}↔${scan.cloudChatCount}"
+            val threeJsStats = if (scan.localThreeJsCount > 0 || scan.cloudThreeJsCount > 0) {
+                " / 3D ${scan.localThreeJsCount}↔${scan.cloudThreeJsCount}"
+            } else {
+                ""
+            }
+            tvStats.text = "管理フォルダ画像 ${scan.syncedImageCount} / クラウド画像 ${scan.cloudImageCount} / タグ ${scan.localTagCount}↔${scan.cloudTagCount} / チャット ${scan.localChatCount}↔${scan.cloudChatCount}$threeJsStats"
             adapter.accessToken = scan.accessToken
             syncItems.clear()
             syncItems.addAll(scan.items)
@@ -864,8 +873,10 @@ internal object VisualCloudSyncDialog {
                         VisualSyncKind.MODIFIED_IMAGE -> "● 変更あり" to COLOR_WARN
                         VisualSyncKind.METADATA_BUNDLE -> "● 全体メタデータ差分" to COLOR_WARN
                         VisualSyncKind.CLOUD_ONLY_IMAGE -> "● クラウドの新規画像" to COLOR_SUCCESS
+                        VisualSyncKind.CLOUD_ONLY_THREEJS -> "● クラウドの新規3D作品" to COLOR_SUCCESS
                         VisualSyncKind.PHONE_ONLY_IMAGE,
                         VisualSyncKind.PHONE_ONLY_THUMB -> "● 未アップロード" to COLOR_ACCENT
+                        VisualSyncKind.PHONE_ONLY_THREEJS -> "● 未アップロードの3D作品" to COLOR_ACCENT
                     }
                     holder.tvStatusDot.text = dotLabel
                     holder.tvStatusDot.setTextColor(dotColor)
@@ -977,6 +988,27 @@ internal object VisualCloudSyncDialog {
                 iv.setImageDrawable(null)
                 icon.text = "🗂"
                 icon.visibility = View.VISIBLE
+                return
+            }
+            if (item.kind == VisualSyncKind.CLOUD_ONLY_THREEJS || item.kind == VisualSyncKind.PHONE_ONLY_THREEJS) {
+                val localWorkId = item.localUri.orEmpty()
+                val thumbFile = if (item.kind == VisualSyncKind.PHONE_ONLY_THREEJS && localWorkId.isNotBlank()) {
+                    ThreeJsWorkStore.thumbnailFile(iv.context, localWorkId).takeIf { it.isFile && it.length() > 0L }
+                } else {
+                    null
+                }
+                if (thumbFile != null) {
+                    icon.visibility = View.GONE
+                    Glide.with(iv)
+                        .load(thumbFile)
+                        .centerCrop()
+                        .into(iv)
+                } else {
+                    Glide.with(iv).clear(iv)
+                    iv.setImageDrawable(null)
+                    icon.text = "🧊"
+                    icon.visibility = View.VISIBLE
+                }
                 return
             }
             icon.text = "🖼"

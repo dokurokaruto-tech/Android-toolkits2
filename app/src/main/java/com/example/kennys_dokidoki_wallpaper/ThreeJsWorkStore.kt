@@ -131,6 +131,7 @@ object ThreeJsWorkStore {
             state.works.add(newWork)
             saveManifestLocked(context, state)
         }
+        CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "threejs_$id")
         return Result.success(newWork)
     }
 
@@ -155,6 +156,7 @@ object ThreeJsWorkStore {
             )
             state.works[index] = updated
             saveManifestLocked(context, state)
+            CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "threejs_$workId")
             return updated
         }
     }
@@ -186,6 +188,7 @@ object ThreeJsWorkStore {
             )
             state.works[index] = updated
             saveManifestLocked(context, state)
+            CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "threejs_$workId")
             return Result.success(updated)
         }
     }
@@ -232,6 +235,79 @@ object ThreeJsWorkStore {
             state.deletedBuiltIns.clear()
             saveManifestLocked(context, state)
             return restored
+        }
+    }
+
+    fun syncFileName(workId: String): String {
+        val safeId = sanitizeWorkId(workId).ifEmpty { "work" }
+        return "$safeId.json"
+    }
+
+    fun workIdFromSyncFileName(fileName: String): String {
+        val trimmed = fileName.trim()
+        val withoutExt = if (trimmed.lowercase(Locale.US).endsWith(".json")) {
+            trimmed.dropLast(5)
+        } else {
+            trimmed
+        }
+        return sanitizeWorkId(withoutExt)
+    }
+
+    fun workFileForSync(context: Context, workId: String): File? {
+        val safeId = sanitizeWorkId(workId)
+        if (safeId.isEmpty()) {
+            return null
+        }
+        synchronized(lock) {
+            val file = workJsonFile(context, safeId)
+            return if (file.isFile && file.length() > 0L) file else null
+        }
+    }
+
+    fun upsertCloudWork(
+        context: Context,
+        workId: String,
+        rawJson: String,
+        preferredTitle: String = "",
+        updatedAtMs: Long = System.currentTimeMillis()
+    ): Result<ThreeJsWork> {
+        val safeId = sanitizeWorkId(workId)
+        if (safeId.isEmpty()) {
+            return Result.failure(IllegalArgumentException("無効な作品IDです"))
+        }
+        val inspection = ThreeJsInspectorPolicy.inspectJsonText(rawJson)
+        if (!inspection.kind.isValidJson()) {
+            return Result.failure(IllegalArgumentException(inspection.summaryText))
+        }
+        val ts = if (updatedAtMs > 0L) updatedAtMs else System.currentTimeMillis()
+        synchronized(lock) {
+            val file = workJsonFile(context, safeId)
+            file.parentFile?.mkdirs()
+            file.writeText(rawJson, Charsets.UTF_8)
+            thumbnailFile(context, safeId).delete()
+
+            val state = loadManifestLocked(context)
+            state.deletedBuiltIns.remove(safeId)
+            val index = state.works.indexOfFirst { it.id == safeId }
+            val resolvedTitle = preferredTitle.trim()
+                .ifEmpty { if (index >= 0) state.works[index].title else "" }
+                .ifEmpty { inspection.suggestedTitle }
+                .ifEmpty { safeId }
+            val work = ThreeJsWork(
+                id = safeId,
+                title = resolvedTitle,
+                assetPath = null,
+                dateLabel = formatDateLabel(ts),
+                origin = ThreeJsWorkOrigin.USER,
+                updatedAtMs = ts
+            )
+            if (index >= 0) {
+                state.works[index] = work
+            } else {
+                state.works.add(work)
+            }
+            saveManifestLocked(context, state)
+            return Result.success(work)
         }
     }
 
@@ -409,8 +485,17 @@ object ThreeJsWorkStore {
                         val assetPath = obj.optString("assetPath").ifBlank {
                             builtIn?.assetPath
                         }
-                        if (origin == ThreeJsWorkOrigin.USER && !workJsonFile(context, id).isFile) {
+                        val hasLocalJson = workJsonFile(context, id).isFile
+                        if (origin == ThreeJsWorkOrigin.USER && !hasLocalJson) {
                             continue
+                        }
+                        if (origin == ThreeJsWorkOrigin.BUILT_IN && !hasLocalJson) {
+                            val assetAvailable = !assetPath.isNullOrBlank() && runCatching {
+                                context.assets.open(assetPath).use { true }
+                            }.getOrDefault(false)
+                            if (!assetAvailable) {
+                                continue
+                            }
                         }
                         works.add(
                             ThreeJsWork(
