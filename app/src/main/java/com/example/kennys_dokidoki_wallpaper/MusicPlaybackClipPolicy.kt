@@ -25,7 +25,14 @@ internal enum class PlayerLoopBehavior {
 
 internal enum class ClipPassPhase {
     MAIN,
-    INTRO_PASS
+    INTRO_PASS,
+    UNCLIPPED_PASS
+}
+
+internal enum class ModeTransitionAction {
+    NO_OP,
+    UPDATE_REPEAT_AND_QUEUE_IN_PLACE,
+    REBUILD_SOURCE
 }
 
 internal data class PlaybackClipSpec(
@@ -52,10 +59,10 @@ internal data class PlaybackClipSpec(
         get() = clipEndMs?.let { it.coerceAtLeast(clipStartMs) * US_PER_MS }
 
     fun activeStartMs(phase: ClipPassPhase): Long {
-        return if (phase == ClipPassPhase.INTRO_PASS && hasIntroPass) {
-            introStartMs
-        } else {
-            clipStartMs
+        return when (phase) {
+            ClipPassPhase.UNCLIPPED_PASS -> 0L
+            ClipPassPhase.INTRO_PASS -> if (hasIntroPass) introStartMs else clipStartMs
+            ClipPassPhase.MAIN -> clipStartMs
         }
     }
 
@@ -132,6 +139,42 @@ internal object MusicPlaybackClipPolicy {
         )
     }
 
+    /**
+     * 再生モード切替時に、現在再生中の MediaSource を再 prepare() せず動的キュー操作だけで
+     * 無停止反映できるか、ソース再構築が必要かを判定する。
+     */
+    fun resolveModeTransitionAction(
+        currentSpec: PlaybackClipSpec,
+        nextSpec: PlaybackClipSpec,
+        currentUiPosMs: Long
+    ): ModeTransitionAction {
+        if (currentSpec == nextSpec) {
+            return ModeTransitionAction.NO_OP
+        }
+        if (currentSpec.loopBehavior == PlayerLoopBehavior.NONE &&
+            nextSpec.loopBehavior == PlayerLoopBehavior.NONE
+        ) {
+            return ModeTransitionAction.NO_OP
+        }
+        if (nextSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
+            currentSpec.kind != PlaybackClipKind.CUSTOM_AB_LOOP
+        ) {
+            val endMs = nextSpec.clipEndMs
+            if (endMs != null && currentUiPosMs < endMs) {
+                return ModeTransitionAction.REBUILD_SOURCE
+            }
+            return ModeTransitionAction.UPDATE_REPEAT_AND_QUEUE_IN_PLACE
+        }
+        if (currentSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
+            nextSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
+            (currentSpec.clipStartMs != nextSpec.clipStartMs ||
+                currentSpec.clipEndMs != nextSpec.clipEndMs)
+        ) {
+            return ModeTransitionAction.REBUILD_SOURCE
+        }
+        return ModeTransitionAction.UPDATE_REPEAT_AND_QUEUE_IN_PLACE
+    }
+
     /** 目標 UI 位置に対してイントロ付き1周目（INTRO_PASS）で開始すべきか判定する */
     fun resolvePhase(spec: PlaybackClipSpec, targetUiMs: Long): ClipPassPhase {
         if (spec.hasIntroPass && targetUiMs < spec.clipStartMs) {
@@ -151,6 +194,7 @@ internal object MusicPlaybackClipPolicy {
         val safePlayerPos = playerPositionMs.coerceAtLeast(0L)
         val rawUi = baseStartMs + safePlayerPos
         val upperBound = when {
+            phase == ClipPassPhase.UNCLIPPED_PASS -> if (fullDurationMs > 0L) fullDurationMs else Long.MAX_VALUE
             spec.clipEndMs != null -> spec.clipEndMs
             fullDurationMs > 0L -> fullDurationMs
             else -> Long.MAX_VALUE
@@ -166,7 +210,7 @@ internal object MusicPlaybackClipPolicy {
         phase: ClipPassPhase = ClipPassPhase.MAIN
     ): Long {
         val safeTarget = targetUiMs.coerceAtLeast(0L)
-        if (!spec.isClipped) {
+        if (!spec.isClipped || phase == ClipPassPhase.UNCLIPPED_PASS) {
             val upper = if (fullDurationMs > 0L) fullDurationMs else safeTarget
             return safeTarget.coerceIn(0L, upper)
         }

@@ -138,7 +138,7 @@ object MusicPlayerController {
             val exo = exoPlayer ?: return
             when (playbackState) {
                 Player.STATE_READY -> {
-                    if (!activeClipSpec.isClipped) {
+                    if (!activeClipSpec.isClipped || activeClipPhase == ClipPassPhase.UNCLIPPED_PASS) {
                         val reported = exo.duration
                         if (reported != C.TIME_UNSET && reported > 0L) {
                             activeFullDurationMs = reported
@@ -175,19 +175,28 @@ object MusicPlayerController {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val exo = exoPlayer ?: return
-            // 1周目（イントロ付き）から2周目（ループ用A）へ遷移した瞬間に index 0 を外し、以降は2つのループ用ソースで無限ループする
-            if (activeClipPhase == ClipPassPhase.INTRO_PASS &&
-                mediaItem?.mediaId != MEDIA_ID_INTRO &&
-                exo.mediaItemCount > LOOP_PREROLL_SOURCE_COUNT &&
-                exo.getMediaItemAt(INITIAL_MEDIA_ITEM_INDEX).mediaId == MEDIA_ID_INTRO
+            val isPassOne = activeClipPhase == ClipPassPhase.INTRO_PASS ||
+                activeClipPhase == ClipPassPhase.UNCLIPPED_PASS
+            val enteredLoopItem = mediaItem?.mediaId == MEDIA_ID_LOOP_A ||
+                mediaItem?.mediaId == MEDIA_ID_LOOP_B
+            // 1周目（イントロ付き／無停止移行中のフル再生）から2周目（ループ用ソース）へ遷移した瞬間に index 0 を外し、以降は2つのループ用ソースで無限ループする
+            if (isPassOne &&
+                enteredLoopItem &&
+                exo.mediaItemCount > LOOP_PREROLL_SOURCE_COUNT
             ) {
-                activeClipPhase = ClipPassPhase.MAIN
-                exo.removeMediaItem(INITIAL_MEDIA_ITEM_INDEX)
-                _state.value = _state.value.copy(positionMs = activeClipSpec.clipStartMs)
+                val firstId = exo.getMediaItemAt(INITIAL_MEDIA_ITEM_INDEX).mediaId
+                if (firstId == MEDIA_ID_INTRO || firstId == MEDIA_ID_SINGLE) {
+                    activeClipPhase = ClipPassPhase.MAIN
+                    exo.removeMediaItem(INITIAL_MEDIA_ITEM_INDEX)
+                    _state.value = _state.value.copy(positionMs = activeClipSpec.clipStartMs)
+                }
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (activeSlot == null) {
+                return
+            }
             pauseInternal(PauseMode.IMMEDIATE, FocusReleaseMode.KEEP_FOCUS)
         }
     }
@@ -514,8 +523,9 @@ object MusicPlayerController {
             val fullDur = activeFullDurationMs.coerceAtLeast(_state.value.durationMs)
             val safeTarget = positionMs.coerceIn(0L, fullDur.coerceAtLeast(positionMs.coerceAtLeast(0L)))
 
-            // 冒頭無音スキップ付き REPEAT_ONE 中に冒頭（0:00付近）へ手動シークされた場合はフル音源へ切り替える
+            // 冒頭無音スキップ付きクリップ再生中に冒頭（0:00付近）へ手動シークされた場合はフル音源へ切り替える
             if (activeClipSpec.kind == PlaybackClipKind.LEADING_SILENCE_REPEAT &&
+                activeClipPhase == ClipPassPhase.MAIN &&
                 safeTarget < activeClipSpec.clipStartMs
             ) {
                 val slot = activeSlot
@@ -525,7 +535,7 @@ object MusicPlayerController {
                         clipStartMs = 0L,
                         clipEndMs = null,
                         initialSeekUiMs = safeTarget,
-                        loopBehavior = PlayerLoopBehavior.REPEAT_ONE
+                        loopBehavior = activeClipSpec.loopBehavior
                     )
                     reconfigureActiveSource(
                         exo = exo,
@@ -539,8 +549,39 @@ object MusicPlayerController {
                 }
             }
 
+            // カスタムループ解除後にクリップ範囲外へシークされた場合はフル音源へ切り替える
+            if (activeClipSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
+                activeClipSpec.loopBehavior == PlayerLoopBehavior.NONE &&
+                activeClipPhase != ClipPassPhase.UNCLIPPED_PASS
+            ) {
+                val baseStart = activeClipSpec.activeStartMs(activeClipPhase)
+                val endMs = activeClipSpec.clipEndMs
+                val outsideActiveClip = safeTarget < baseStart || (endMs != null && safeTarget >= endMs)
+                val slot = activeSlot
+                if (slot != null && outsideActiveClip) {
+                    val fullNone = PlaybackClipSpec(
+                        kind = PlaybackClipKind.FULL,
+                        clipStartMs = 0L,
+                        clipEndMs = null,
+                        initialSeekUiMs = safeTarget,
+                        loopBehavior = PlayerLoopBehavior.NONE
+                    )
+                    reconfigureActiveSource(
+                        exo = exo,
+                        slot = slot,
+                        newSpec = fullNone,
+                        targetUiMs = safeTarget,
+                        shouldPlay = _state.value.isPlaying,
+                        volumeMode = ConfigureVolumeMode.KEEP_CURRENT
+                    )
+                    return@runOnMain
+                }
+            }
+
             // カスタムループ中にイントロ区間へ手動シークされた場合、イントロ用ソースが削除済みまたは範囲外なら3アイテム構成を再セットする
             if (activeClipSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
+                activeClipSpec.loopBehavior == PlayerLoopBehavior.REPEAT_ONE &&
+                activeClipPhase != ClipPassPhase.UNCLIPPED_PASS &&
                 safeTarget < activeClipSpec.clipStartMs
             ) {
                 val slot = activeSlot
@@ -745,23 +786,151 @@ object MusicPlayerController {
         if (exo != null && slot != null && activeTrack != null && slot.trackId == activeTrack.id) {
             val fullDur = activeFullDurationMs.coerceAtLeast(activeTrack.durationMs)
             val newSpec = MusicPlaybackClipPolicy.resolveSpec(activeTrack, nextMode, fullDur)
-            if (newSpec != activeClipSpec) {
-                val liveUiPos = getLivePositionMs()
-                val resumeUiMs = MusicPlaybackClipPolicy.resolveResumeUiMs(
-                    oldSpec = activeClipSpec,
-                    newSpec = newSpec,
-                    currentUiPosMs = liveUiPos,
-                    fullDurationMs = fullDur
-                )
-                reconfigureActiveSource(
-                    exo = exo,
-                    slot = slot,
-                    newSpec = newSpec,
-                    targetUiMs = resumeUiMs,
-                    shouldPlay = _state.value.isPlaying,
-                    volumeMode = ConfigureVolumeMode.KEEP_CURRENT
-                )
+            val liveUiPos = getLivePositionMs()
+            when (MusicPlaybackClipPolicy.resolveModeTransitionAction(activeClipSpec, newSpec, liveUiPos)) {
+                ModeTransitionAction.NO_OP -> Unit
+                ModeTransitionAction.UPDATE_REPEAT_AND_QUEUE_IN_PLACE -> {
+                    updateQueueInPlace(exo, slot, newSpec)
+                }
+                ModeTransitionAction.REBUILD_SOURCE -> {
+                    val resumeUiMs = MusicPlaybackClipPolicy.resolveResumeUiMs(
+                        oldSpec = activeClipSpec,
+                        newSpec = newSpec,
+                        currentUiPosMs = liveUiPos,
+                        fullDurationMs = fullDur
+                    )
+                    reconfigureActiveSource(
+                        exo = exo,
+                        slot = slot,
+                        newSpec = newSpec,
+                        targetUiMs = resumeUiMs,
+                        shouldPlay = _state.value.isPlaying,
+                        volumeMode = ConfigureVolumeMode.KEEP_CURRENT
+                    )
+                }
             }
+        }
+    }
+
+    /** 再生中アイテムを止めず・再 prepare() せずに repeatMode と後続アイテムだけを動的に差し替える */
+    private fun updateQueueInPlace(
+        exo: ExoPlayer,
+        slot: PreparedTrackSlot,
+        nextSpec: PlaybackClipSpec
+    ) {
+        val ctx = appContext ?: return
+        val file = File(slot.localPath)
+        val hasAudio = file.isFile || (slot.audioBytes != null && slot.audioBytes.isNotEmpty())
+        if (!hasAudio) {
+            return
+        }
+
+        if (nextSpec.loopBehavior == PlayerLoopBehavior.NONE) {
+            exo.repeatMode = Player.REPEAT_MODE_OFF
+            trimToCurrentItem(exo)
+            val currentId = if (exo.mediaItemCount > 0) {
+                exo.getMediaItemAt(INITIAL_MEDIA_ITEM_INDEX).mediaId
+            } else {
+                ""
+            }
+            if (currentId == MEDIA_ID_SINGLE || activeClipPhase == ClipPassPhase.UNCLIPPED_PASS) {
+                activeClipSpec = nextSpec
+                activeClipPhase = ClipPassPhase.MAIN
+            } else {
+                // クリップ済みアイテム（LEADING_SILENCE_REPEAT 等）を鳴らし続けるため開始オフセットを維持する
+                activeClipSpec = activeClipSpec.copy(loopBehavior = PlayerLoopBehavior.NONE)
+            }
+            return
+        }
+
+        // REPEAT_ONE へ無停止移行：現在再生中アイテムを index 0 に残したまま後続ループ用ソースを追加する
+        trimToCurrentItem(exo)
+        val currentId = if (exo.mediaItemCount > 0) {
+            exo.getMediaItemAt(INITIAL_MEDIA_ITEM_INDEX).mediaId
+        } else {
+            ""
+        }
+        val currentIsUnclipped = currentId == MEDIA_ID_SINGLE ||
+            activeClipPhase == ClipPassPhase.UNCLIPPED_PASS
+
+        when (nextSpec.kind) {
+            PlaybackClipKind.FULL -> {
+                exo.addMediaSource(
+                    buildTaggedSource(ctx, file, slot.audioBytes, nextSpec, ClipPassPhase.MAIN, MEDIA_ID_LOOP_B)
+                )
+                exo.repeatMode = Player.REPEAT_MODE_ALL
+                activeClipSpec = nextSpec
+                activeClipPhase = ClipPassPhase.MAIN
+            }
+            PlaybackClipKind.LEADING_SILENCE_REPEAT -> {
+                val alreadyOnClippedSilence = !currentIsUnclipped &&
+                    activeClipSpec.kind == PlaybackClipKind.LEADING_SILENCE_REPEAT &&
+                    activeClipPhase == ClipPassPhase.MAIN &&
+                    activeClipSpec.clipStartMs == nextSpec.clipStartMs
+                if (alreadyOnClippedSilence) {
+                    exo.addMediaSource(
+                        buildTaggedSource(ctx, file, slot.audioBytes, nextSpec, ClipPassPhase.MAIN, MEDIA_ID_LOOP_B)
+                    )
+                    exo.repeatMode = Player.REPEAT_MODE_ALL
+                    activeClipSpec = nextSpec
+                    activeClipPhase = ClipPassPhase.MAIN
+                } else {
+                    // 1周目（無カット再生中）はそのまま鳴らし切り、後ろに無音スキップ済み2ソースを連結する
+                    exo.addMediaSource(
+                        buildTaggedSource(ctx, file, slot.audioBytes, nextSpec, ClipPassPhase.MAIN, MEDIA_ID_LOOP_A)
+                    )
+                    exo.addMediaSource(
+                        buildTaggedSource(ctx, file, slot.audioBytes, nextSpec, ClipPassPhase.MAIN, MEDIA_ID_LOOP_B)
+                    )
+                    exo.repeatMode = Player.REPEAT_MODE_ALL
+                    activeClipSpec = nextSpec
+                    activeClipPhase = ClipPassPhase.UNCLIPPED_PASS
+                }
+            }
+            PlaybackClipKind.CUSTOM_AB_LOOP -> {
+                val alreadyOnMainLoop = !currentIsUnclipped &&
+                    activeClipSpec.kind == PlaybackClipKind.CUSTOM_AB_LOOP &&
+                    activeClipPhase == ClipPassPhase.MAIN &&
+                    activeClipSpec.clipStartMs == nextSpec.clipStartMs &&
+                    activeClipSpec.clipEndMs == nextSpec.clipEndMs
+                if (alreadyOnMainLoop) {
+                    exo.addMediaSource(
+                        buildTaggedSource(ctx, file, slot.audioBytes, nextSpec, ClipPassPhase.MAIN, MEDIA_ID_LOOP_B)
+                    )
+                    exo.repeatMode = Player.REPEAT_MODE_ALL
+                    activeClipSpec = nextSpec
+                    activeClipPhase = ClipPassPhase.MAIN
+                } else {
+                    exo.addMediaSource(
+                        buildTaggedSource(ctx, file, slot.audioBytes, nextSpec, ClipPassPhase.MAIN, MEDIA_ID_LOOP_A)
+                    )
+                    exo.addMediaSource(
+                        buildTaggedSource(ctx, file, slot.audioBytes, nextSpec, ClipPassPhase.MAIN, MEDIA_ID_LOOP_B)
+                    )
+                    exo.repeatMode = Player.REPEAT_MODE_ALL
+                    activeClipSpec = nextSpec
+                    activeClipPhase = if (currentIsUnclipped) {
+                        ClipPassPhase.UNCLIPPED_PASS
+                    } else {
+                        ClipPassPhase.INTRO_PASS
+                    }
+                }
+            }
+        }
+    }
+
+    /** 現在再生中アイテム以外のプレイリスト要素だけを削除し、再生を止めずに単一アイテム状態へ戻す */
+    private fun trimToCurrentItem(exo: ExoPlayer) {
+        val count = exo.mediaItemCount
+        if (count <= 1) {
+            return
+        }
+        val currentIdx = exo.currentMediaItemIndex.coerceIn(0, count - 1)
+        for (i in count - 1 downTo currentIdx + 1) {
+            exo.removeMediaItem(i)
+        }
+        for (i in currentIdx - 1 downTo 0) {
+            exo.removeMediaItem(i)
         }
     }
 
@@ -1578,7 +1747,7 @@ object MusicPlayerController {
                 val fullDur = activeFullDurationMs.coerceAtLeast(st.durationMs)
                 val rawPos = runCatching { exo.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
                 val uiPos = MusicPlaybackClipPolicy.toUiPositionMs(activeClipSpec, rawPos, fullDur, activeClipPhase)
-                val reportedDur = if (!activeClipSpec.isClipped) {
+                val reportedDur = if (!activeClipSpec.isClipped || activeClipPhase == ClipPassPhase.UNCLIPPED_PASS) {
                     val d = runCatching { exo.duration }.getOrDefault(C.TIME_UNSET)
                     if (d != C.TIME_UNSET && d > 0L) {
                         activeFullDurationMs = d
