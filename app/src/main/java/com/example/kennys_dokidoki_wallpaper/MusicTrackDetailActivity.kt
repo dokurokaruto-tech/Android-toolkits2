@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -28,6 +29,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.switchmaterial.SwitchMaterial
@@ -1127,54 +1130,383 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         }
     }
 
+    private data class ItunesMetadataDiffField(
+        val label: String,
+        val beforeValue: String,
+        val afterValue: String,
+        val targetEdit: EditText,
+        var selected: Boolean = true
+    )
+
     private fun showItunesMetadataConfirmDialog(candidate: ItunesCoverCandidate) {
         if (isFinishing || isDestroyed) {
             return
         }
-        val fields = mutableListOf<Triple<String, String, EditText>>()
+        val currentTitle = etTitle.text?.toString()?.trim().orEmpty()
+        val currentArtist = etArtist.text?.toString()?.trim().orEmpty()
+        val currentAlbum = etAlbum.text?.toString()?.trim().orEmpty()
+
         val candidateTitle = candidate.title.trim()
         val candidateArtist = candidate.artist.trim()
         val candidateAlbum = candidate.album.trim()
 
-        if (candidateTitle.isNotEmpty() && candidateTitle != etTitle.text?.toString()?.trim().orEmpty()) {
-            fields += Triple("Title", candidateTitle, etTitle)
+        val fields = mutableListOf<ItunesMetadataDiffField>()
+        if (candidateTitle.isNotEmpty() && candidateTitle != currentTitle) {
+            fields += ItunesMetadataDiffField("TITLE", currentTitle, candidateTitle, etTitle)
         }
-        if (candidateArtist.isNotEmpty() && candidateArtist != etArtist.text?.toString()?.trim().orEmpty()) {
-            fields += Triple("Artist", candidateArtist, etArtist)
+        if (candidateArtist.isNotEmpty() && candidateArtist != currentArtist) {
+            fields += ItunesMetadataDiffField("ARTIST", currentArtist, candidateArtist, etArtist)
         }
-        if (candidateAlbum.isNotEmpty() && candidateAlbum != etAlbum.text?.toString()?.trim().orEmpty()) {
-            fields += Triple("Album", candidateAlbum, etAlbum)
+        if (candidateAlbum.isNotEmpty() && candidateAlbum != currentAlbum) {
+            fields += ItunesMetadataDiffField("ALBUM", currentAlbum, candidateAlbum, etAlbum)
         }
         if (fields.isEmpty()) {
             return
         }
 
-        val labels = fields.map { (name, value, _) -> "$name: $value" }.toTypedArray()
-        val checked = BooleanArray(fields.size) { true }
+        val dp = resources.displayMetrics.density
+        val accent = ContextCompat.getColor(this, R.color.music_accent)
+        val sheet = BottomSheetDialog(
+            this,
+            com.google.android.material.R.style.Theme_Material3_Dark_BottomSheetDialog
+        )
 
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle("Apply iTunes Info?")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                checked[which] = isChecked
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(0xFF14121B.toInt())
+                cornerRadii = floatArrayOf(22 * dp, 22 * dp, 22 * dp, 22 * dp, 0f, 0f, 0f, 0f)
             }
-            .setPositiveButton("Apply") { _, _ ->
+            setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (24 * dp).toInt())
+        }
+
+        // 上部グラバー
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams((36 * dp).toInt(), (5 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = (14 * dp).toInt()
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = 3 * dp
+                setColor(0xFF4A4658.toInt())
+            }
+        })
+
+        // ヘッダー（適用済みジャケットサムネイル＋タイトル）
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (14 * dp).toInt()
+            }
+        }
+        val thumbSize = (46 * dp).toInt()
+        val thumbBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(thumbSize, thumbSize).apply {
+                marginEnd = (12 * dp).toInt()
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = 10 * dp
+                setColor(0xFF23202E.toInt())
+            }
+            clipToOutline = true
+        }
+        val ivThumb = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        val ivThumbPlaceholder = TextView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            gravity = Gravity.CENTER
+            text = "♪"
+            textSize = 18f
+            setTextColor(0xFF7B778B.toInt())
+        }
+        thumbBox.addView(ivThumbPlaceholder)
+        thumbBox.addView(ivThumb)
+        MusicArtworkBinder.bind(ivThumb, ivThumbPlaceholder, originalTrack.artPath, originalTrack.thumbPath)
+        header.addView(thumbBox)
+
+        val headerTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        headerTextCol.addView(TextView(this).apply {
+            text = "Apply iTunes Info"
+            textSize = 17.5f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        headerTextCol.addView(TextView(this).apply {
+            text = "Tap a card to include or exclude each change"
+            textSize = 12.5f
+            setTextColor(0xFF9A96A8.toInt())
+            setPadding(0, (2 * dp).toInt(), 0, 0)
+        })
+        header.addView(headerTextCol)
+        root.addView(header)
+
+        // フッターの適用ボタン参照（チェック変更時に件数を更新）
+        lateinit var btnApply: TextView
+        fun refreshApplyButton() {
+            val count = fields.count { it.selected }
+            btnApply.text = when (count) {
+                0 -> "Select Fields"
+                1 -> "Apply 1 Field"
+                else -> "Apply $count Fields"
+            }
+            btnApply.isEnabled = count > 0
+            btnApply.alpha = if (count > 0) 1f else 0.42f
+        }
+
+        // 各項目の Before → After カード一覧
+        val cardsScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val cardsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        cardsScroll.addView(cardsContainer)
+
+        fields.forEach { field ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (10 * dp).toInt()
+                }
+                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+            }
+
+            // 上段: フィールド名 + チェック丸バッジ
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (8 * dp).toInt()
+                }
+            }
+            val tvLabel = TextView(this).apply {
+                text = field.label
+                textSize = 11f
+                letterSpacing = 0.08f
+                setTypeface(typeface, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val checkBadge = TextView(this).apply {
+                val size = (22 * dp).toInt()
+                layoutParams = LinearLayout.LayoutParams(size, size)
+                gravity = Gravity.CENTER
+                textSize = 12.5f
+                setTypeface(typeface, Typeface.BOLD)
+            }
+            topRow.addView(tvLabel)
+            topRow.addView(checkBadge)
+            card.addView(topRow)
+
+            // 中段: Before 行
+            val beforeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (6 * dp).toInt()
+                }
+            }
+            val tvBeforeTag = TextView(this).apply {
+                text = "Before"
+                textSize = 10.5f
+                setTextColor(0xFF9A96A8.toInt())
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    cornerRadius = 6 * dp
+                    setColor(0xFF2B2738.toInt())
+                }
+                setPadding((7 * dp).toInt(), (2 * dp).toInt(), (7 * dp).toInt(), (2 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    (52 * dp).toInt(),
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = (8 * dp).toInt()
+                }
+            }
+            val tvBeforeVal = TextView(this).apply {
+                text = field.beforeValue.ifEmpty { "(empty)" }
+                textSize = 13.5f
+                setTextColor(if (field.beforeValue.isEmpty()) 0xFF6E6A7D.toInt() else 0xFFA29EB2.toInt())
+                if (field.beforeValue.isEmpty()) {
+                    setTypeface(typeface, Typeface.ITALIC)
+                }
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            beforeRow.addView(tvBeforeTag)
+            beforeRow.addView(tvBeforeVal)
+            card.addView(beforeRow)
+
+            // 下段: After 行
+            val afterRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val tvAfterTag = TextView(this).apply {
+                text = "After"
+                textSize = 10.5f
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((7 * dp).toInt(), (2 * dp).toInt(), (7 * dp).toInt(), (2 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    (52 * dp).toInt(),
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = (8 * dp).toInt()
+                }
+            }
+            val tvAfterVal = TextView(this).apply {
+                text = field.afterValue
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            afterRow.addView(tvAfterTag)
+            afterRow.addView(tvAfterVal)
+            card.addView(afterRow)
+
+            fun updateCardVisual() {
+                val active = field.selected
+                card.background = GradientDrawable().apply {
+                    cornerRadius = 14 * dp
+                    setColor(if (active) 0xFF211E2D.toInt() else 0xFF191722.toInt())
+                    setStroke(
+                        (if (active) 1.5f else 1f).let { (it * dp).toInt().coerceAtLeast(1) },
+                        if (active) accent else 0xFF2E2B3B.toInt()
+                    )
+                }
+                tvLabel.setTextColor(if (active) accent else 0xFF7E7A8F.toInt())
+                checkBadge.text = if (active) "✓" else ""
+                checkBadge.setTextColor(Color.WHITE)
+                checkBadge.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    if (active) {
+                        setColor(accent)
+                    } else {
+                        setColor(Color.TRANSPARENT)
+                        setStroke((1.5f * dp).toInt().coerceAtLeast(1), 0xFF565266.toInt())
+                    }
+                }
+                if (field.beforeValue.isNotEmpty()) {
+                    tvBeforeVal.paintFlags = if (active) {
+                        tvBeforeVal.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+                    } else {
+                        tvBeforeVal.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+                    }
+                }
+                tvAfterTag.setTextColor(if (active) accent else 0xFF7E7A8F.toInt())
+                tvAfterTag.background = GradientDrawable().apply {
+                    cornerRadius = 6 * dp
+                    setColor(if (active) ((accent and 0x00FFFFFF) or 0x26000000) else 0xFF262332.toInt())
+                }
+                tvAfterVal.setTextColor(if (active) Color.WHITE else 0xFF8A869B.toInt())
+                card.alpha = if (active) 1f else 0.72f
+            }
+
+            updateCardVisual()
+            card.setOnClickListener {
+                field.selected = !field.selected
+                updateCardVisual()
+                refreshApplyButton()
+            }
+            cardsContainer.addView(card)
+        }
+        root.addView(cardsScroll)
+
+        // フッターボタン（Artwork Only / Apply N Fields）
+        val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * dp).toInt()
+            }
+        }
+        val btnKeepOnly = TextView(this).apply {
+            text = "Artwork Only"
+            textSize = 14.5f
+            setTextColor(0xFFC8C4D6.toInt())
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = 14 * dp
+                setColor(0xFF252232.toInt())
+            }
+            setPadding(0, (13 * dp).toInt(), 0, (13 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (10 * dp).toInt()
+            }
+            setOnClickListener { sheet.dismiss() }
+        }
+        btnApply = TextView(this).apply {
+            textSize = 14.5f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = 14 * dp
+                setColor(accent)
+            }
+            setPadding(0, (13 * dp).toInt(), 0, (13 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f)
+            setOnClickListener {
                 var appliedCount = 0
-                fields.forEachIndexed { index, (_, value, editText) ->
-                    if (checked[index]) {
-                        editText.setText(value)
+                fields.forEach { field ->
+                    if (field.selected) {
+                        field.targetEdit.setText(field.afterValue)
                         appliedCount++
                     }
                 }
+                sheet.dismiss()
                 if (appliedCount > 0) {
                     Toast.makeText(
-                        this,
+                        this@MusicTrackDetailActivity,
                         "Filled $appliedCount field(s) from iTunes (tap Save to commit)",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
             }
-            .setNegativeButton("Artwork Only", null)
-            .show()
+        }
+        refreshApplyButton()
+        footer.addView(btnKeepOnly)
+        footer.addView(btnApply)
+        root.addView(footer)
+
+        sheet.setContentView(root)
+        sheet.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        sheet.behavior.skipCollapsed = true
+        sheet.show()
     }
 
     private fun openTagSelector() {
