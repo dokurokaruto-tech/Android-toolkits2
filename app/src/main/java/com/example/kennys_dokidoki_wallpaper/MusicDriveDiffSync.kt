@@ -1375,7 +1375,14 @@ internal object MusicDriveDiffSync {
 
                             val downloaded = runCatching {
                                 runDriveOp(app, gasUrl, gasToken) { token ->
-                                    GoogleDriveClient.downloadFileDirect(token, remote.id, stagedAudio)
+                                    GoogleDriveClient.downloadFileDirect(
+                                        accessToken = token,
+                                        fileId = remote.id,
+                                        destFile = stagedAudio,
+                                        expectedMd5 = remote.md5Checksum.takeIf { it.isNotBlank() },
+                                        expectedSizeBytes = remote.sizeBytes.takeIf { it > 0L },
+                                        validateBeforeCommit = { isValidAudioFileForSync(it, stagedAudio.name) }
+                                    )
                                 }
                                 stagedAudio.isFile && stagedAudio.length() > 0L
                             }.getOrDefault(false)
@@ -1485,7 +1492,14 @@ internal object MusicDriveDiffSync {
         val downloaded = try {
             runCatching {
                 runDriveOp(app, gasUrl, gasToken) { token ->
-                    GoogleDriveClient.downloadFileDirect(token, remote.id, stagedAudio)
+                    GoogleDriveClient.downloadFileDirect(
+                        accessToken = token,
+                        fileId = remote.id,
+                        destFile = stagedAudio,
+                        expectedMd5 = remote.md5Checksum.takeIf { it.isNotBlank() },
+                        expectedSizeBytes = remote.sizeBytes.takeIf { it > 0L },
+                        validateBeforeCommit = { isValidAudioFileForSync(it, stagedAudio.name) }
+                    )
                 }
                 stagedAudio.isFile && stagedAudio.length() > 0L
             }.getOrDefault(false)
@@ -1626,6 +1640,9 @@ internal object MusicDriveDiffSync {
         suspend fun downloadWithRetry(
             fileId: String,
             destFile: File,
+            expectedMd5: String? = null,
+            expectedSizeBytes: Long? = null,
+            validateBeforeCommit: ((File) -> Boolean)? = null,
             onBytesRead: (Long) -> Unit
         ): Pair<File, String> {
             if (downloader != null) {
@@ -1637,6 +1654,9 @@ internal object MusicDriveDiffSync {
                     fileId = fileId,
                     destFile = destFile,
                     computeMd5 = true,
+                    expectedMd5 = expectedMd5,
+                    expectedSizeBytes = expectedSizeBytes,
+                    validateBeforeCommit = validateBeforeCommit,
                     onBytesRead = onBytesRead
                 )
             }
@@ -1646,6 +1666,9 @@ internal object MusicDriveDiffSync {
                     fileId = fileId,
                     destFile = destFile,
                     computeMd5 = true,
+                    expectedMd5 = expectedMd5,
+                    expectedSizeBytes = expectedSizeBytes,
+                    validateBeforeCommit = validateBeforeCommit,
                     onBytesRead = onBytesRead
                 )
             }
@@ -1692,7 +1715,13 @@ internal object MusicDriveDiffSync {
                                     val target = File(workStageDir, "${item.track.id}.$ext")
                                     var receivedBytes = 0L
                                     runCatching {
-                                        val (file, md5) = downloadWithRetry(item.remoteMeta.id, target) { delta ->
+                                        val (file, md5) = downloadWithRetry(
+                                            fileId = item.remoteMeta.id,
+                                            destFile = target,
+                                            expectedMd5 = item.remoteMeta.md5Checksum.takeIf { it.isNotBlank() },
+                                            expectedSizeBytes = item.remoteMeta.sizeBytes.takeIf { it > 0L },
+                                            validateBeforeCommit = { isValidAudioFileForSync(it, target.name) }
+                                        ) { delta ->
                                             tracker?.recordBytes(delta)
                                             receivedBytes += delta
                                             val pct = computeTransferPercent(
@@ -2181,6 +2210,9 @@ internal object MusicDriveDiffSync {
         )
     }
 
+    internal fun isValidAudioFileForSync(file: File, expectedFileName: String = file.name): Boolean =
+        OggVorbisTagWriter.isValidAudioFileForSync(file, expectedFileName)
+
     private suspend fun overwriteTrackDirect(
         app: Context,
         gasUrl: String,
@@ -2190,7 +2222,7 @@ internal object MusicDriveDiffSync {
         itemKey: String? = null
     ): Boolean {
         val localFile = File(item.track.localPath)
-        if (!localFile.isFile) {
+        if (!localFile.isFile || !isValidAudioFileForSync(localFile)) {
             return false
         }
         val ext = MusicDrivePolicy.extensionOf(localFile.name).ifEmpty { "ogg" }
@@ -2254,8 +2286,14 @@ internal object MusicDriveDiffSync {
             )
         }
         for (cand in scan.candidates) {
-            // 未編集曲のタイトル差分はクラウド側を初期選択し、単体ジャケット差分は存在側または新しい側を選ぶ
+            val localFile = File(cand.track.localPath)
+            val localAudioCorrupted = cand.contentChanged &&
+                localFile.isFile &&
+                !isValidAudioFileForSync(localFile)
+            // ローカル音声が破損している場合はタイムスタンプに関わらずクラウド正常版からの修復を強制選択する
             val defaultAction = when {
+                localAudioCorrupted ->
+                    SyncAction.DRIVE_TO_PHONE
                 !cand.contentChanged && cand.coverChanged && cand.remoteJacketFile == null ->
                     SyncAction.PHONE_TO_DRIVE
                 !cand.contentChanged && cand.coverChanged && cand.localArtWidth <= 0 ->
@@ -2411,6 +2449,9 @@ internal object MusicDriveDiffSync {
                                             fileId = remote.id,
                                             destFile = audioFile,
                                             computeMd5 = true,
+                                            expectedMd5 = remote.md5Checksum.takeIf { it.isNotBlank() },
+                                            expectedSizeBytes = remote.sizeBytes.takeIf { it > 0L },
+                                            validateBeforeCommit = { isValidAudioFileForSync(it, audioFile.name) },
                                             onBytesRead = { delta ->
                                                 tracker?.recordBytes(delta)
                                                 receivedBytes += delta
@@ -2802,7 +2843,7 @@ internal object MusicDriveDiffSync {
                                 val taskLabel = "↑ ${track.title.take(TASK_LABEL_MAX_CHARS)}"
                                 tracker?.taskStarted(taskLabel, itemKey)
                                 val localFile = File(track.localPath)
-                                val ok = if (localFile.isFile) {
+                                val ok = if (localFile.isFile && isValidAudioFileForSync(localFile)) {
                                     val fileName = expectedDriveFileName(track)
                                     val ext = MusicDrivePolicy.extensionOf(localFile.name).ifEmpty { "ogg" }
                                     val totalBytes = localFile.length()

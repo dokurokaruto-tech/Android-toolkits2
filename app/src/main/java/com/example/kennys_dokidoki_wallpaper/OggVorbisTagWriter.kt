@@ -36,6 +36,9 @@ object OggVorbisTagWriter {
     private const val MAX_SEGMENTS_PER_PAGE = 255
     private const val MAX_SEGMENT_SIZE = 255
     private const val FLAG_CONTINUATION = 0x01
+    private const val FLAG_BOS = 0x02
+    private const val MIN_VALID_OGG_BYTES = 64L
+    private const val VORBIS_ID_PACKET_TYPE = 0x01
     private const val VORBIS_COMMENT_PACKET_TYPE = 0x03
     private const val VORBIS_SETUP_PACKET_TYPE = 0x05
     private const val VORBIS_SIGNATURE = "vorbis"
@@ -66,6 +69,86 @@ object OggVorbisTagWriter {
         val segments: ByteArray,
         val payload: ByteArray
     )
+
+    /**
+     * 同期前後の破損混入を防ぐための軽量整合性チェック。
+     * .ogg の場合は先頭マジックバイト・BOS 識別ページ・コメントヘッダーまでを検証し、
+     * それ以外の音声拡張子は空ファイルでないことのみを確認する。
+     */
+    fun isValidAudioFileForSync(file: File, expectedFileName: String = file.name): Boolean {
+        if (!file.isFile || file.length() <= 0L) {
+            return false
+        }
+        return if (expectedFileName.endsWith(".ogg", ignoreCase = true)) {
+            isValidOggAudioFile(file)
+        } else {
+            true
+        }
+    }
+
+    /** .ogg ファイルの先頭 OggS 同期・BOS 識別ヘッダー（Vorbis/Opus）・コメントヘッダーを軽量検証する */
+    fun isValidOggAudioFile(oggFile: File): Boolean = validateOggAudioFile(oggFile) == null
+
+    /** 不正な場合は理由文字列を返し、正常なら null を返す */
+    fun validateOggAudioFile(oggFile: File): String? {
+        if (!oggFile.isFile) {
+            return "ファイルが存在しません。"
+        }
+        if (oggFile.length() < MIN_VALID_OGG_BYTES) {
+            return "OGG ファイルサイズが小さすぎます (${oggFile.length()} bytes)。"
+        }
+        return runCatching {
+            val magic = ByteArray(4)
+            oggFile.inputStream().use { input ->
+                if (!readExact(input, magic, 4)) {
+                    return@runCatching "OGG 先頭バイトを読み取れません。"
+                }
+            }
+            if (magic[0] != 'O'.code.toByte() ||
+                magic[1] != 'g'.code.toByte() ||
+                magic[2] != 'g'.code.toByte() ||
+                magic[3] != 'S'.code.toByte()
+            ) {
+                return@runCatching "OGG マジックバイト (OggS) が先頭にありません。"
+            }
+            val pages = readHeaderPages(oggFile)
+            if (pages.size < 2) {
+                return@runCatching "OGG ヘッダーページが不足しています。"
+            }
+            val idPage = pages[0]
+            if ((idPage.headerType and FLAG_BOS) == 0 || idPage.pageSequence != 0) {
+                return@runCatching "OGG 先頭ページ (BOS) フラグまたはシーケンス番号が不正です。"
+            }
+            val isOpus = isOpusHeadPage(idPage)
+            val isVorbis = isVorbisIdPage(idPage)
+            if (!isOpus && !isVorbis) {
+                return@runCatching "Vorbis / Opus 識別ヘッダーが見つかりません。"
+            }
+            val (headerPackets, _) = extractHeaderPackets(pages, 1)
+            val commentPacket = headerPackets.firstOrNull()
+                ?: return@runCatching "コメントヘッダーパケットを抽出できません。"
+            val commentValid = if (isOpus) {
+                commentPacket.size >= 8 &&
+                    String(commentPacket, 0, 8, Charsets.US_ASCII) == OPUS_TAGS_MAGIC
+            } else {
+                commentPacket.size >= 7 &&
+                    (commentPacket[0].toInt() and 0xFF) == VORBIS_COMMENT_PACKET_TYPE &&
+                    String(commentPacket, 1, 6, Charsets.US_ASCII) == VORBIS_SIGNATURE
+            }
+            if (!commentValid) {
+                return@runCatching "Vorbis / Opus コメントヘッダー署名が不正です。"
+            }
+            null
+        }.getOrElse { err ->
+            "OGG ヘッダー解析エラー: ${err.message ?: err.javaClass.simpleName}"
+        }
+    }
+
+    private fun isVorbisIdPage(idPage: OggPage): Boolean {
+        return idPage.payload.size >= 7 &&
+            (idPage.payload[0].toInt() and 0xFF) == VORBIS_ID_PACKET_TYPE &&
+            String(idPage.payload, 1, 6, Charsets.US_ASCII) == VORBIS_SIGNATURE
+    }
 
     fun readCustomMeta(oggFile: File): OggCustomMeta {
         if (!oggFile.isFile || !oggFile.name.endsWith(".ogg", ignoreCase = true)) {

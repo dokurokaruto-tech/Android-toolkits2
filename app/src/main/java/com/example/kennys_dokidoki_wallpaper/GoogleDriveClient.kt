@@ -126,38 +126,39 @@ object GoogleDriveClient {
             if (parent != null && !parent.exists()) {
                 parent.mkdirs()
             }
-            val partFile = File(parent, "${destFile.name}.part")
+            val partFile = File(parent, "${destFile.name}.${java.util.UUID.randomUUID()}.part")
             val totalBytes = connection.contentLengthLong
             var copied = 0L
-
-            BufferedInputStream(connection.inputStream, BUFFER_SIZE).use { input ->
-                FileOutputStream(partFile).use { output ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) {
-                            break
+            try {
+                BufferedInputStream(connection.inputStream, BUFFER_SIZE).use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) {
+                                break
+                            }
+                            output.write(buffer, 0, read)
+                            copied += read
+                            onProgress(copied, totalBytes)
                         }
-                        output.write(buffer, 0, read)
-                        copied += read
-                        onProgress(copied, totalBytes)
+                        output.flush()
                     }
-                    output.flush()
                 }
-            }
-
-            if (copied <= 0L) {
+                commitVerifiedTempFile(
+                    partFile = partFile,
+                    destFile = destFile,
+                    copiedBytes = copied,
+                    actualMd5Hex = "",
+                    expectedMd5 = null,
+                    expectedSizeBytes = if (totalBytes > 0L) totalBytes else null,
+                    validateBeforeCommit = null
+                )
+                return destFile
+            } catch (t: Throwable) {
                 partFile.delete()
-                throw IOException("空のファイルが返されました。")
+                throw t
             }
-            if (destFile.exists()) {
-                destFile.delete()
-            }
-            if (!partFile.renameTo(destFile)) {
-                partFile.copyTo(destFile, overwrite = true)
-                partFile.delete()
-            }
-            return destFile
         } finally {
             connection.disconnect()
         }
@@ -1108,18 +1109,35 @@ object GoogleDriveClient {
         accessToken: String,
         fileId: String,
         destFile: File,
+        expectedMd5: String? = null,
+        expectedSizeBytes: Long? = null,
+        validateBeforeCommit: ((File) -> Boolean)? = null,
         onBytesRead: ((Long) -> Unit)? = null
-    ): File = downloadFileDirectWithMd5(accessToken, fileId, destFile, computeMd5 = false, onBytesRead = onBytesRead).first
+    ): File = downloadFileDirectWithMd5(
+        accessToken = accessToken,
+        fileId = fileId,
+        destFile = destFile,
+        computeMd5 = !expectedMd5.isNullOrBlank(),
+        expectedMd5 = expectedMd5,
+        expectedSizeBytes = expectedSizeBytes,
+        validateBeforeCommit = validateBeforeCommit,
+        onBytesRead = onBytesRead
+    ).first
 
     /**
      * Google Drive API v3 からバイナリを 128KB バッファで直接高速ダウンロードし、
      * 必要に応じて転送ストリーム上で同時に MD5 を計算する（SDカード再読み込み I/O を排除）。
+     * expectedMd5 / expectedSizeBytes / validateBeforeCommit が指定されている場合、
+     * 一時ファイル段階で検証し不一致なら既存ファイルを破壊せず例外を送出する。
      */
     suspend fun downloadFileDirectWithMd5(
         accessToken: String,
         fileId: String,
         destFile: File,
         computeMd5: Boolean = true,
+        expectedMd5: String? = null,
+        expectedSizeBytes: Long? = null,
+        validateBeforeCommit: ((File) -> Boolean)? = null,
         onBytesRead: ((Long) -> Unit)? = null
     ): Pair<File, String> = withContext(Dispatchers.IO) {
         val url = "https://www.googleapis.com/drive/v3/files/" +
@@ -1140,41 +1158,81 @@ object GoogleDriveClient {
             if (parent != null && !parent.exists()) {
                 parent.mkdirs()
             }
-            val partFile = File(parent, "${destFile.name}.part")
+            val partFile = File(parent, "${destFile.name}.${java.util.UUID.randomUUID()}.part")
             val bufSize = 128 * 1024
-            val md = if (computeMd5) java.security.MessageDigest.getInstance("MD5") else null
+            val needMd5 = computeMd5 || !expectedMd5.isNullOrBlank()
+            val md = if (needMd5) java.security.MessageDigest.getInstance("MD5") else null
             var copied = 0L
-            BufferedInputStream(conn.inputStream, bufSize).use { input ->
-                FileOutputStream(partFile).use { output ->
-                    val buffer = ByteArray(bufSize)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) {
-                            break
+            try {
+                BufferedInputStream(conn.inputStream, bufSize).use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(bufSize)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) {
+                                break
+                            }
+                            output.write(buffer, 0, read)
+                            md?.update(buffer, 0, read)
+                            copied += read
+                            onBytesRead?.invoke(read.toLong())
                         }
-                        output.write(buffer, 0, read)
-                        md?.update(buffer, 0, read)
-                        copied += read
-                        onBytesRead?.invoke(read.toLong())
+                        output.flush()
                     }
-                    output.flush()
                 }
-            }
-            if (copied <= 0L) {
+                val md5Hex = md?.digest()?.joinToString("") { "%02x".format(it) }.orEmpty()
+                commitVerifiedTempFile(
+                    partFile = partFile,
+                    destFile = destFile,
+                    copiedBytes = copied,
+                    actualMd5Hex = md5Hex,
+                    expectedMd5 = expectedMd5,
+                    expectedSizeBytes = expectedSizeBytes,
+                    validateBeforeCommit = validateBeforeCommit
+                )
+                destFile to md5Hex
+            } catch (t: Throwable) {
                 partFile.delete()
-                throw IOException("空のファイルが返されました。")
+                throw t
             }
-            if (destFile.exists()) {
-                destFile.delete()
-            }
-            if (!partFile.renameTo(destFile)) {
-                partFile.copyTo(destFile, overwrite = true)
-                partFile.delete()
-            }
-            val md5Hex = md?.digest()?.joinToString("") { "%02x".format(it) }.orEmpty()
-            destFile to md5Hex
         } finally {
             conn.disconnect()
+        }
+    }
+
+    /**
+     * ダウンロード済みの一時ファイルをサイズ・MD5・カスタムバリデータで検証し、
+     * すべて通過した場合のみ destFile へ原子的に置換する（失敗時は既存 destFile を保護）。
+     */
+    internal fun commitVerifiedTempFile(
+        partFile: File,
+        destFile: File,
+        copiedBytes: Long,
+        actualMd5Hex: String,
+        expectedMd5: String? = null,
+        expectedSizeBytes: Long? = null,
+        validateBeforeCommit: ((File) -> Boolean)? = null
+    ) {
+        if (copiedBytes <= 0L || !partFile.isFile || partFile.length() <= 0L) {
+            partFile.delete()
+            throw IOException("空のファイルが返されました。")
+        }
+        if (expectedSizeBytes != null && expectedSizeBytes > 0L && copiedBytes != expectedSizeBytes) {
+            partFile.delete()
+            throw IOException("ダウンロードサイズが一致しません (expected=$expectedSizeBytes, actual=$copiedBytes)。")
+        }
+        if (!expectedMd5.isNullOrBlank() && !actualMd5Hex.equals(expectedMd5, ignoreCase = true)) {
+            partFile.delete()
+            throw IOException("ダウンロード MD5 が一致しません (expected=$expectedMd5, actual=$actualMd5Hex)。")
+        }
+        if (validateBeforeCommit != null && !validateBeforeCommit(partFile)) {
+            partFile.delete()
+            throw IOException("ダウンロード済みファイルの整合性検証に失敗しました (${destFile.name})。")
+        }
+        // POSIX (Android) では既存 destFile を先に delete() せず renameTo() で原子的に置換する
+        if (!partFile.renameTo(destFile)) {
+            partFile.copyTo(destFile, overwrite = true)
+            partFile.delete()
         }
     }
 
