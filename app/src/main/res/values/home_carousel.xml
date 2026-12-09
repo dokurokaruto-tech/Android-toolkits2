@@ -19,6 +19,8 @@
     <color name="home_builder_icon">#FFD6E7</color>
     <color name="home_diary_container">#2F5230</color>
     <color name="home_diary_icon">#C8F0BE</color>
+    <color name="home_scripts_container">#1A3E4C</color>
+    <color name="home_scripts_icon">#9EE9FF</color>
     <color name="home_settings_container">#3A4A5E</color>
     <color name="home_settings_icon">#CFE0F5</color>
 

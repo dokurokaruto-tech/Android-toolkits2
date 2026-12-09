@@ -23,8 +23,27 @@ object HomeSectionOrder {
     }
 
     fun load(context: Context): List<HomeSection> {
-        val raw = prefs(context).getString(KEY_ORDER, null).orEmpty()
+        val p = prefs(context)
+        val raw = p.getString(KEY_ORDER, null).orEmpty()
         val savedNames = raw.split(SEPARATOR).filter { it.isNotBlank() }
+        if (savedNames.isNotEmpty() &&
+            !savedNames.contains(HomeSection.SCRIPTS.name) &&
+            !p.getBoolean("scripts_section_placed_v1", false)
+        ) {
+            val migrated = merge(savedNames, HomeSection.entries).toMutableList()
+            migrated.remove(HomeSection.SCRIPTS)
+            val settingsIdx = migrated.indexOf(HomeSection.SETTINGS)
+            if (settingsIdx >= 0) {
+                migrated.add(settingsIdx, HomeSection.SCRIPTS)
+            } else {
+                migrated.add(HomeSection.SCRIPTS)
+            }
+            p.edit()
+                .putString(KEY_ORDER, migrated.joinToString(SEPARATOR) { it.name })
+                .putBoolean("scripts_section_placed_v1", true)
+                .apply()
+            return migrated
+        }
         return merge(savedNames, HomeSection.entries)
     }
 

@@ -22,7 +22,8 @@ internal data class DriveRootLayout(
     val thumbsMediaFolderId: String? = null,
     val diaryMediaFolderId: String? = null,
     val musicMetaFolderId: String? = null,
-    val threeJsWorksFolderId: String? = null
+    val threeJsWorksFolderId: String? = null,
+    val scriptsFolderId: String? = null
 )
 
 /**
@@ -46,10 +47,12 @@ internal object DriveRootResolver {
     private const val KEY_MUSIC_META_ID = "drive_resolved_music_meta_id"
     private const val KEY_SNAPSHOTS_ID = "drive_resolved_snapshots_id"
     private const val KEY_THREEJS_WORKS_ID = "drive_resolved_threejs_works_id"
+    private const val KEY_SCRIPTS_ID = "drive_resolved_scripts_id"
 
     private const val DIR_MUSIC_EXACT = "lunartune music data"
     private const val DIR_USER_DATA_EXACT = "user data"
     private const val DIR_THREEJS_WORKS_DEFAULT = "ThreeJsWorks"
+    private const val DIR_SCRIPTS_DEFAULT = "scripts"
     private const val DIR_IMAGES = "images"
     private const val DIR_THUMBS = "thumbnails"
     private const val DIR_SNAPSHOTS = "snapshots"
@@ -81,6 +84,10 @@ internal object DriveRootResolver {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_THREEJS_WORKS_ID, null)?.takeIf { it.isNotBlank() }
 
+    fun getCachedScriptsFolderId(context: Context): String? =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SCRIPTS_ID, null)?.takeIf { it.isNotBlank() }
+
     /** 指定 rootFolderId に対する解決済みレイアウトキャッシュを返す（未解決なら null） */
     fun getCachedLayout(context: Context, rootFolderId: String): DriveRootLayout? {
         val cleanRootId = rootFolderId.trim()
@@ -100,6 +107,7 @@ internal object DriveRootResolver {
         val diaryId = prefs.getString(KEY_DIARY_ID, null)?.takeIf { it.isNotBlank() }
         val musicMetaId = prefs.getString(KEY_MUSIC_META_ID, null)?.takeIf { it.isNotBlank() }
         val threeJsWorksId = prefs.getString(KEY_THREEJS_WORKS_ID, null)?.takeIf { it.isNotBlank() }
+        val scriptsId = prefs.getString(KEY_SCRIPTS_ID, null)?.takeIf { it.isNotBlank() }
         if (musicId == null && imagesId == null && thumbsId == null && userDataId == null && threeJsWorksId == null) {
             return null
         }
@@ -116,7 +124,8 @@ internal object DriveRootResolver {
             thumbsMediaFolderId = thumbsId,
             diaryMediaFolderId = diaryId,
             musicMetaFolderId = musicMetaId,
-            threeJsWorksFolderId = threeJsWorksId
+            threeJsWorksFolderId = threeJsWorksId,
+            scriptsFolderId = scriptsId
         )
     }
 
@@ -157,6 +166,7 @@ internal object DriveRootResolver {
             .putString(KEY_MUSIC_META_ID, layout.musicMetaFolderId.orEmpty())
             .putString(KEY_SNAPSHOTS_ID, layout.snapshotsFolderId.orEmpty())
             .putString(KEY_THREEJS_WORKS_ID, layout.threeJsWorksFolderId.orEmpty())
+            .putString(KEY_SCRIPTS_ID, layout.scriptsFolderId.orEmpty())
             .apply()
         val resolvedMusicId = layout.musicFolderId
         if (!resolvedMusicId.isNullOrBlank()) {
@@ -252,6 +262,35 @@ internal object DriveRootResolver {
         if (resolvedId.isNotBlank()) {
             app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putString(KEY_THREEJS_WORKS_ID, resolvedId)
+                .apply()
+        }
+        resolvedId.takeIf { it.isNotBlank() }
+    }
+
+    /** My digital record 直下の scripts フォルダを解決（未作成なら作成）してキャッシュする */
+    suspend fun resolveOrEnsureScriptsFolderId(
+        context: Context,
+        accessToken: String,
+        rootFolderId: String
+    ): String? = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val cleanRootId = rootFolderId.trim()
+        if (cleanRootId.isEmpty()) {
+            return@withContext null
+        }
+        val cached = getCachedLayout(app, cleanRootId)?.scriptsFolderId
+        if (!cached.isNullOrBlank()) {
+            return@withContext cached
+        }
+        val resolvedId = GoogleDriveClient.ensureSubfolderDirect(
+            accessToken = accessToken,
+            parentFolderId = cleanRootId,
+            defaultName = DIR_SCRIPTS_DEFAULT,
+            aliasNames = listOf("Scripts", "scripts", "lunar_scripts")
+        )
+        if (resolvedId.isNotBlank()) {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_SCRIPTS_ID, resolvedId)
                 .apply()
         }
         resolvedId.takeIf { it.isNotBlank() }

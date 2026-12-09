@@ -25,6 +25,10 @@ enum class HomeSection(
         "日記", R.drawable.ic_home_diary,
         R.color.home_diary_container, R.color.home_diary_icon, null
     ),
+    SCRIPTS(
+        "Scripts", R.drawable.ic_home_scripts,
+        R.color.home_scripts_container, R.color.home_scripts_icon, null
+    ),
     SETTINGS(
         "設定", R.drawable.ic_home_settings,
         R.color.home_settings_container, R.color.home_settings_icon, R.id.nav_settings

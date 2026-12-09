@@ -254,6 +254,7 @@ class HomeCarouselActivity : AppCompatActivity() {
     private fun intentFor(section: HomeSection): Intent = when (section) {
         HomeSection.MUSIC -> Intent(this, MusicActivity::class.java)
         HomeSection.DIARY -> Intent(this, DiaryCalendarActivity::class.java)
+        HomeSection.SCRIPTS -> Intent(this, ScriptsActivity::class.java)
         else -> Intent(this, MainActivity::class.java)
             .putExtra(HomeSection.EXTRA_KEY, section.name)
     }

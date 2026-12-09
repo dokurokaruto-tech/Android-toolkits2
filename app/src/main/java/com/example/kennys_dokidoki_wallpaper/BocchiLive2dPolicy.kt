@@ -127,7 +127,7 @@ object BocchiLive2dPolicy {
 
     /** 機能セクションに応じたベース表情を返す */
     fun sectionExpression(section: HomeSection): BocchiExpression = when (section) {
-        HomeSection.VISUAL, HomeSection.MUSIC -> BocchiExpression.AWAKENED_GROOVE
+        HomeSection.VISUAL, HomeSection.MUSIC, HomeSection.SCRIPTS -> BocchiExpression.AWAKENED_GROOVE
         HomeSection.DIARY -> BocchiExpression.HAPPY_SMILE
         HomeSection.SETTINGS -> BocchiExpression.SHY_BASE
     }
