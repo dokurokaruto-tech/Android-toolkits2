@@ -42,7 +42,7 @@ internal class ByteArrayMediaDataSource(
     override fun close() = Unit
 }
 
-internal class PreparedTrackSlot(
+internal data class PreparedTrackSlot(
     val trackId: String,
     val localPath: String,
     val fileLength: Long,
@@ -55,6 +55,37 @@ internal class PreparedTrackSlot(
         localPath == file.absolutePath &&
             fileLength == file.length() &&
             fileLastModified == file.lastModified()
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+
+        other as PreparedTrackSlot
+
+        if (trackId != other.trackId) return false
+        if (localPath != other.localPath) return false
+        if (fileLength != other.fileLength) return false
+        if (fileLastModified != other.fileLastModified) return false
+        if (audioBytes != null) {
+            if (other.audioBytes == null) return false
+            if (!audioBytes.contentEquals(other.audioBytes)) return false
+        } else if (other.audioBytes != null) return false
+        if (durationMs != other.durationMs) return false
+        if (leadingSilenceMs != other.leadingSilenceMs) return false
+
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = trackId.hashCode()
+        result = 31 * result + localPath.hashCode()
+        result = 31 * result + fileLength.hashCode()
+        result = 31 * result + fileLastModified.hashCode()
+        result = 31 * result + (audioBytes?.contentHashCode() ?: 0)
+        result = 31 * result + durationMs.hashCode()
+        result = 31 * result + leadingSilenceMs.hashCode()
+        return result
+    }
 }
 
 internal object MusicTrackMemoryPool {
