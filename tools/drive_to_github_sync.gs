@@ -1,25 +1,21 @@
 /**
- * Google Drive (LunarTerminal) -> GitHub 自動プッシュ用 Google Apps Script
+ * Google Drive (LunarTerminal) -> GitHub 自動プッシュ用 Google Apps Script（高速差分版）
  *
  * 【仕組み】
- * - Drive 内の更新されたファイルだけを抽出し、Git blob SHA-1 で GitHub 側と完全比較。
- * - 差分があるファイルだけを GitHub Git Data API で「1つのコミット」にまとめて push。
+ * - 初回は「直近24時間に更新されたファイル」、2回目以降は「前回同期以降に更新されたファイル」だけを高速抽出。
+ * - テキストファイルは改行コード (CRLF/LF) を正規化したうえで Git blob SHA-1 を完全比較し、
+ *   本当に変わったファイルだけを GitHub Git Data API で「1つのコミット」にまとめて push。
  * - push された瞬間に GitHub Actions (.github/workflows/build-apk.yml) が自動起動し、
  *   最新 APK が GitHub Releases に公開されます。
  *
- * 【初回セットアップ（GAS の「プロジェクトの設定」→「スクリプト プロパティ」に登録）】
+ * 【スクリプト プロパティ】
  *   1. GITHUB_TOKEN         : GitHub の Fine-grained Personal Access Token
- *                             (権限: LunarTerminal に対して Contents: Read & write / Workflows: Read & write)
+ *                             (All repositories or LunarTerminal / Contents: Read & write / Workflows: Read & write)
  *   2. GITHUB_OWNER         : dokurokaruto-tech
  *   3. GITHUB_REPO          : LunarTerminal
  *   4. GITHUB_BRANCH        : main
  *   5. DRIVE_ROOT_FOLDER_ID : 1SC-7GVmCdvsU_ZgzkYJ72WLEM7HQArV3
- *   6. TRIGGER_SECRET       : (任意) WebアプリURLをスマホから叩くときの合言葉（ランダム英数字）
- *
- * 【使い方】
- * - 自動同期: GAS 左メニュー「トリガー」→ 関数 `syncDriveToGitHub` を 5分 or 10分おきに設定
- * - 手動1タップ: GAS 右上「デプロイ」→「ウェブアプリ」として公開し、
- *                `https://script.google.com/.../exec?key=設定したTRIGGER_SECRET` をスマホでブックマーク
+ *   6. TRIGGER_SECRET       : (任意) WebアプリURLをスマホから叩くときの合言葉
  */
 
 const IGNORED_DIRS = new Set([
@@ -28,9 +24,11 @@ const IGNORED_DIRS = new Set([
   ".idea",
   ".kotlin",
   ".cxx",
+  ".artifacts",
   "build",
   "captures",
-  "node_modules"
+  "node_modules",
+  "downloads"
 ]);
 
 const IGNORED_FILES = new Set([
@@ -48,24 +46,32 @@ const IGNORED_EXTENSIONS = [
   ".log"
 ];
 
+const TEXT_EXTENSIONS = [
+  ".kt", ".kts", ".java", ".xml", ".json", ".yml", ".yaml",
+  ".properties", ".gradle", ".gs", ".js", ".html", ".css",
+  ".md", ".txt", ".py", ".sh", ".ps1", ".bat", ".pro", ".gitignore"
+];
+
+const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5MB超の巨大ファイルはスキップ
+const INITIAL_LOOKBACK_MS = 24 * 60 * 60 * 1000; // 初回は直近24時間の更新ファイルのみ対象
+const TIME_BUDGET_MS = 240 * 1000; // 4分ガード（GASの6分タイムアウト前に安全終了）
+
 /**
- * 定期トリガー / 手動実行のメイン関数（差分スキャン）
+ * 定期トリガー / 手動実行のメイン関数（高速差分スキャン）
  */
 function syncDriveToGitHub() {
   return runSyncInternal_(false);
 }
 
 /**
- * 全ファイルを強制スキャンして差分があれば一括コミット（初回や不整合リセット用）
+ * 直近7日分のファイルを対象にスキャン（大きく遡りたいとき用）
  */
-function forceFullSyncDriveToGitHub() {
+function syncLast7DaysToGitHub() {
   return runSyncInternal_(true);
 }
 
 /**
- * スマホのブラウザから 1 タップで同期を実行する Web アプリ用エンドポイント
- * URL 例: https://script.google.com/macros/s/XXXX/exec?key=YOUR_TRIGGER_SECRET
- * 全件スキャンしたい場合は &full=1 を追加
+ * スマホのブラウザ・LunarTerminalアプリから 1 タップで同期を実行する Web アプリ用エンドポイント
  */
 function doGet(e) {
   const props = PropertiesService.getScriptProperties();
@@ -78,8 +84,8 @@ function doGet(e) {
       .setMimeType(ContentService.MimeType.JSON);
   }
 
-  const full = !!(e && e.parameter && e.parameter.full === "1");
-  const result = runSyncInternal_(full);
+  const deep = !!(e && e.parameter && e.parameter.full === "1");
+  const result = runSyncInternal_(deep);
 
   if (e && e.parameter && e.parameter.format === "json") {
     return ContentService
@@ -118,9 +124,10 @@ function doGet(e) {
   return HtmlService.createHtmlOutput(html).setTitle("Drive → GitHub Sync");
 }
 
-function runSyncInternal_(forceFullScan) {
+function runSyncInternal_(lookback7Days) {
+  const startedMs = Date.now();
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(15000)) {
+  if (!lock.tryLock(10000)) {
     return { ok: false, message: "別の同期処理が実行中です。少し待ってから再実行してください。", changedFiles: [] };
   }
 
@@ -137,9 +144,11 @@ function runSyncInternal_(forceFullScan) {
     }
 
     const nowMs = Date.now();
-    const lastSyncMs = forceFullScan ? 0 : Number(props.getProperty("LAST_SYNC_MS") || "0");
-    // 同期ずれを防ぐため 2 分間のオーバーラップを持たせる
-    const cutoffMs = lastSyncMs > 0 ? Math.max(0, lastSyncMs - 120000) : 0;
+    const lastSyncMs = Number(props.getProperty("LAST_SYNC_MS") || "0");
+    // 初回は直近24時間、2回目以降は前回同期の2分前から走査（全件スキャンによる6分タイムアウトを防止）
+    const cutoffMs = lookback7Days
+      ? (nowMs - 7 * 24 * 60 * 60 * 1000)
+      : (lastSyncMs > 0 ? Math.max(0, lastSyncMs - 120000) : (nowMs - INITIAL_LOOKBACK_MS));
 
     // 1. GitHub の最新コミットと全ファイルツリーを取得
     const refData = ghRequest_(token, "GET", "/repos/" + owner + "/" + repo + "/git/ref/heads/" + branch);
@@ -158,7 +167,7 @@ function runSyncInternal_(forceFullScan) {
       }
     }
 
-    // 2. Drive フォルダを走査して更新候補ファイルを収集
+    // 2. Drive フォルダを走査して直近更新ファイルだけを収集
     const rootFolder = DriveApp.getFolderById(rootFolderId);
     const candidates = [];
     collectDriveCandidates_(rootFolder, "", cutoffMs, candidates);
@@ -168,13 +177,24 @@ function runSyncInternal_(forceFullScan) {
       return { ok: true, message: "変更候補はありません（最新状態です）。", changedFiles: [] };
     }
 
+    // 更新日時が新しい順に並べる
+    candidates.sort(function (a, b) { return b.updatedMs - a.updatedMs; });
+
     // 3. Git blob SHA-1 で厳密比較し、本当に変わったファイルだけ blob 作成
     const treeEntries = [];
     const changedFiles = [];
 
     for (let i = 0; i < candidates.length; i++) {
+      if (Date.now() - startedMs > TIME_BUDGET_MS) {
+        Logger.log("Time budget reached; committing " + treeEntries.length + " files so far.");
+        break;
+      }
       const item = candidates[i];
-      const bytes = item.file.getBlob().getBytes();
+      let bytes = item.file.getBlob().getBytes();
+      if (isTextFile_(item.path)) {
+        const lfText = Utilities.newBlob(bytes).getDataAsString("UTF-8").replace(/\r\n/g, "\n");
+        bytes = Utilities.newBlob(lfText, "text/plain", item.path).getBytes();
+      }
       const localSha = computeGitBlobSha1_(bytes);
       if (remoteShaByPath[item.path] === localSha) {
         continue;
@@ -247,15 +267,18 @@ function collectDriveCandidates_(folder, prefix, cutoffMs, outList) {
       continue;
     }
     const mime = file.getMimeType();
-    // Google Docs / Sheets などの仮想ファイルはスキップ
     if (mime && mime.indexOf("application/vnd.google-apps.") === 0) {
+      continue;
+    }
+    if (file.getSize() > MAX_FILE_BYTES) {
       continue;
     }
     const updatedMs = file.getLastUpdated().getTime();
     if (cutoffMs === 0 || updatedMs >= cutoffMs) {
       outList.push({
         path: prefix ? (prefix + "/" + name) : name,
-        file: file
+        file: file,
+        updatedMs: updatedMs
       });
     }
   }
@@ -282,6 +305,19 @@ function shouldIgnoreFile_(name) {
   const low = name.toLowerCase();
   for (let i = 0; i < IGNORED_EXTENSIONS.length; i++) {
     if (low.endsWith(IGNORED_EXTENSIONS[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isTextFile_(path) {
+  const low = path.toLowerCase();
+  if (low === "gradlew") {
+    return true;
+  }
+  for (let i = 0; i < TEXT_EXTENSIONS.length; i++) {
+    if (low.endsWith(TEXT_EXTENSIONS[i])) {
       return true;
     }
   }
