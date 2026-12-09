@@ -85,6 +85,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     private var waveformTarget: WaveformTarget = WaveformTarget.INTRO_SKIP
     private var latestPlaybackPosMs: Long = 0L
     private var waveformAccentColor: Int = Color.parseColor("#FF4F87")
+    private val instantCuePlayer = MusicInstantCuePlayer()
 
     private lateinit var ivArt: ImageView
     private lateinit var waveformView: MusicWaveformTimelineView
@@ -173,6 +174,16 @@ class MusicTrackDetailActivity : AppCompatActivity() {
         loadIntroSkipIfNeeded()
         loadWaveformAsync()
         observePlayback()
+    }
+
+    override fun onPause() {
+        instantCuePlayer.stop()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        instantCuePlayer.release()
+        super.onDestroy()
     }
 
     private fun buildUi(): View {
@@ -693,6 +704,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     }
 
     private fun toggleAuditionTrack() {
+        instantCuePlayer.stop()
         if (isAuditioningThisTrack()) {
             MusicPlayerController.togglePlayPause(this)
             return
@@ -703,6 +715,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     }
 
     private fun testCustomLoop() {
+        instantCuePlayer.stop()
         if (loopEndMs <= loopStartMs + 200L) {
             Toast.makeText(this, "Loop End must be after Loop Start", Toast.LENGTH_SHORT).show()
             return
@@ -765,6 +778,12 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     }
 
     private fun testIntroSkip() {
+        if (instantCuePlayer.canTrigger(introSkipMs)) {
+            MusicPlayerController.pauseImmediately()
+            if (instantCuePlayer.trigger(introSkipMs)) {
+                return
+            }
+        }
         val latest = MusicLibraryStore.snapshot.value.tracks.firstOrNull { it.id == originalTrack.id }
             ?: originalTrack
         val previewTrack = latest.copy(leadingSilenceMs = introSkipMs)
@@ -837,8 +856,12 @@ class MusicTrackDetailActivity : AppCompatActivity() {
 
     private fun loadWaveformAsync() {
         waveformView.setLoading(true)
+        val file = File(originalTrack.localPath)
         lifecycleScope.launch {
-            val file = File(originalTrack.localPath)
+            val pcm = MusicInstantCuePlayer.decodeHeadPcm(file)
+            instantCuePlayer.load(pcm)
+        }
+        lifecycleScope.launch {
             val dur = resolveTrackDurationMs()
             val peaks = MusicWaveformExtractor.extractPeaks(file, dur)
             waveformView.setWaveform(dur, peaks)
@@ -873,6 +896,7 @@ class MusicTrackDetailActivity : AppCompatActivity() {
     private fun applyWaveformTimestamp(target: WaveformTarget, ms: Long) {
         when (target) {
             WaveformTarget.PLAYHEAD -> {
+                instantCuePlayer.stop()
                 latestPlaybackPosMs = ms
                 if (isAuditioningThisTrack()) {
                     MusicPlayerController.seekTo(ms)

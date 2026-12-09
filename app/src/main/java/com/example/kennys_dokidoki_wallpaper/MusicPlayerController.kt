@@ -307,6 +307,15 @@ object MusicPlayerController {
         }
     }
 
+    /** 即時キュー試聴（低遅延 PCM）と音が重ならないよう ExoPlayer を即座に無音一時停止する */
+    internal fun pauseImmediately() {
+        runOnMain {
+            if (_state.value.isPlaying || isExoPlayingSafe()) {
+                pauseInternal(PauseMode.IMMEDIATE, FocusReleaseMode.KEEP_FOCUS)
+            }
+        }
+    }
+
     internal fun currentFullDurationMs(): Long {
         return activeFullDurationMs.coerceAtLeast(_state.value.durationMs)
     }
@@ -382,7 +391,11 @@ object MusicPlayerController {
                         PlayerLoopBehavior.NONE
                     }
                 )
-                if (activeClipSpec != fullSpec) {
+                val needsReconfigure = activeClipSpec.kind != fullSpec.kind ||
+                    activeClipSpec.clipStartMs != fullSpec.clipStartMs ||
+                    activeClipSpec.clipEndMs != fullSpec.clipEndMs ||
+                    activeClipSpec.loopBehavior != fullSpec.loopBehavior
+                if (needsReconfigure) {
                     reconfigureActiveSource(
                         exo = exo,
                         slot = slot,
@@ -395,6 +408,7 @@ object MusicPlayerController {
                     if (!requestAudioFocus()) {
                         return@runOnMain
                     }
+                    activeClipSpec = fullSpec
                     fadeJob?.cancel()
                     fadeJob = null
                     currentVolume = MusicPlaybackFadePolicy.FULL_VOLUME
