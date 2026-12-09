@@ -751,7 +751,7 @@ object MusicPlayerController {
             }
             val prevIndex = if (currentState.queueIndex > 0) {
                 currentState.queueIndex - 1
-            } else if (currentState.repeatMode == RepeatMode.ALL) {
+            } else if (currentState.repeatMode == RepeatMode.ALL || currentState.playbackMode == PlaybackMode.REPEAT_ONE) {
                 currentState.queue.lastIndex
             } else {
                 0
@@ -785,7 +785,8 @@ object MusicPlayerController {
             if (index !in _state.value.queue.indices) {
                 return@runOnMain
             }
-            startTrackAt(index, HistoryMode.RECORD)
+            playHistory.clear()
+            startTrackAt(index, HistoryMode.SKIP)
         }
     }
 
@@ -1917,9 +1918,6 @@ object MusicPlayerController {
     }
 
     private fun resolvePrevPlayable(state: MusicPlaybackState): Pair<Int, MusicTrack>? {
-        if (state.playbackMode == PlaybackMode.REPEAT_ONE) {
-            return null
-        }
         val queue = state.queue
         if (queue.size <= 1 || state.queueIndex !in queue.indices) {
             return null
@@ -1935,7 +1933,7 @@ object MusicPlayerController {
         }
         val prevIdx = if (state.queueIndex > 0) {
             state.queueIndex - 1
-        } else if (state.repeatMode == RepeatMode.ALL) {
+        } else if (state.repeatMode == RepeatMode.ALL || state.playbackMode == PlaybackMode.REPEAT_ONE) {
             queue.lastIndex
         } else {
             return null

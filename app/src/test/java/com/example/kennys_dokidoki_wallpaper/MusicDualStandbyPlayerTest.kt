@@ -219,6 +219,36 @@ class MusicDualStandbyPlayerTest {
         }
     }
 
+    @Test
+    fun playAtQueueIndex_clearsHistorySoPreviousGoesToAdjacentQueueTrack() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tmpDir = File(context.cacheDir, "test_queue_jump_prev_${System.nanoTime()}").apply { mkdirs() }
+        val f1 = File(tmpDir, "q1.ogg").apply { writeBytes(ByteArray(1024) { 0x11 }) }
+        val f2 = File(tmpDir, "q2.ogg").apply { writeBytes(ByteArray(1024) { 0x22 }) }
+        val f3 = File(tmpDir, "q3.ogg").apply { writeBytes(ByteArray(1024) { 0x33 }) }
+        val f4 = File(tmpDir, "q4.ogg").apply { writeBytes(ByteArray(1024) { 0x44 }) }
+        val tracks = listOf(track("q1", f1), track("q2", f2), track("q3", f3), track("q4", f4))
+        try {
+            MusicPlayerController.playQueue(context, tracks, startIndex = 0)
+            awaitActiveTrack("q1")
+
+            // 再生リストから離れた位置（index 3 = q4）の曲を選択して再生開始
+            MusicPlayerController.playAtQueueIndex(context, 3)
+            awaitActiveTrack("q4")
+
+            val prevStandbyIdField = MusicPlayerController::class.java.getDeclaredField("prevStandbyTrackId")
+                .apply { isAccessible = true }
+            assertEquals("q3", prevStandbyIdField.get(MusicPlayerController))
+
+            // 3秒以内に「戻る」を押したとき、最初に再生していた q1 ではなく q4 の前の曲 q3 に戻ること
+            MusicPlayerController.previous(context)
+            awaitActiveTrack("q3")
+            assertEquals(2, MusicPlayerController.state.value.queueIndex)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
     private fun awaitActiveTrack(expectedTrackId: String) {
         val exoField = MusicPlayerController::class.java.getDeclaredField("exoPlayer").apply {
             isAccessible = true
