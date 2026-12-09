@@ -1837,7 +1837,6 @@ class MyWallpaperService : WallpaperService() {
             val layout = MusicWallpaperLayoutStore.activeLayout.value
             return when (val hit = musicRenderer.hitTest(x, y)) {
                 MusicWallpaperHit.PlayPause -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                     MusicLibraryStore.ensureLoaded(applicationContext)
                     if (MusicPlayerController.state.value.currentTrack == null) {
                         val tracks = MusicLibraryStore.snapshot.value.tracks
@@ -1847,21 +1846,22 @@ class MyWallpaperService : WallpaperService() {
                     } else {
                         MusicPlayerController.togglePlayPause(applicationContext)
                     }
+                    MusicTapSoundPlayer.play(applicationContext, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                     true
                 }
                 MusicWallpaperHit.Previous -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                     MusicPlayerController.previous(applicationContext)
+                    MusicTapSoundPlayer.play(applicationContext, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                     true
                 }
                 MusicWallpaperHit.Next -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                     MusicPlayerController.next(applicationContext)
+                    MusicTapSoundPlayer.play(applicationContext, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                     true
                 }
                 MusicWallpaperHit.CyclePlayMode -> {
-                    MusicTapSoundPlayer.play(applicationContext, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                     MusicPlayerController.cyclePlayMode()
+                    MusicTapSoundPlayer.play(applicationContext, layout.effectiveSfx(MusicTapSound.KEYPRESS), layout.sfxVolume)
                     true
                 }
                 MusicWallpaperHit.OpenQueue -> {

@@ -3,6 +3,7 @@ package com.example.kennys_dokidoki_wallpaper
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
+import java.util.concurrent.Executors
 
 enum class MusicTapSound(val key: String, val label: String) {
     NONE("none", "Off"),
@@ -28,6 +29,9 @@ internal object MusicTapSoundPlayer {
     private const val DEFAULT_VOLUME = 0.85f
 
     private val lock = Any()
+    private val sfxExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "MusicTapSfx").apply { isDaemon = true }
+    }
     private var pool: SoundPool? = null
     private var keypressId: Int = 0
     private var notesId: Int = 0
@@ -36,11 +40,18 @@ internal object MusicTapSoundPlayer {
     private var pendingVolume: Float = DEFAULT_VOLUME
 
     fun preload(context: Context) {
-        synchronized(lock) {
-            ensureInitializedLocked(context.applicationContext)
+        val app = context.applicationContext
+        sfxExecutor.execute {
+            synchronized(lock) {
+                ensureInitializedLocked(app)
+            }
         }
     }
 
+    /**
+     * SoundPool.play() の Binder IPC や初回ロードを専用スレッドへ逃がし、
+     * メインスレッド上の曲切替・再生開始レスポンスを 1ms も遅延させない。
+     */
     fun play(context: Context, sound: MusicTapSound, volume: Float = DEFAULT_VOLUME) {
         if (sound == MusicTapSound.NONE) {
             return
@@ -49,18 +60,21 @@ internal object MusicTapSoundPlayer {
         if (clampedVol <= 0.001f) {
             return
         }
-        synchronized(lock) {
-            ensureInitializedLocked(context.applicationContext)
-            val sp = pool ?: return
-            val sampleId = sampleIdFor(sound)
-            if (sampleId == 0) {
-                return
-            }
-            if (sampleId in loadedIds) {
-                sp.play(sampleId, clampedVol, clampedVol, 1, 0, 1.0f)
-            } else {
-                pendingSound = sound
-                pendingVolume = clampedVol
+        val app = context.applicationContext
+        sfxExecutor.execute {
+            synchronized(lock) {
+                ensureInitializedLocked(app)
+                val sp = pool ?: return@synchronized
+                val sampleId = sampleIdFor(sound)
+                if (sampleId == 0) {
+                    return@synchronized
+                }
+                if (sampleId in loadedIds) {
+                    sp.play(sampleId, clampedVol, clampedVol, 1, 0, 1.0f)
+                } else {
+                    pendingSound = sound
+                    pendingVolume = clampedVol
+                }
             }
         }
     }

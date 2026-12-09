@@ -102,24 +102,24 @@ internal class MusicNowPlayingDialog(
 
         btnDismiss.setOnClickListener { dlg.dismiss() }
         btnMode.setOnClickListener {
+            MusicPlayerController.cyclePlayMode()
             val l = MusicWallpaperLayoutStore.activeLayout.value
             MusicTapSoundPlayer.play(context, l.effectiveSfx(MusicTapSound.KEYPRESS), l.sfxVolume)
-            MusicPlayerController.cyclePlayMode()
         }
         btnPrev.setOnClickListener {
+            MusicPlayerController.previous(context)
             val l = MusicWallpaperLayoutStore.activeLayout.value
             MusicTapSoundPlayer.play(context, l.effectiveSfx(MusicTapSound.KEYPRESS), l.sfxVolume)
-            MusicPlayerController.previous(context)
         }
         btnPlayPause.setOnClickListener {
+            MusicPlayerController.togglePlayPause(context)
             val l = MusicWallpaperLayoutStore.activeLayout.value
             MusicTapSoundPlayer.play(context, l.effectiveSfx(MusicTapSound.KEYPRESS), l.sfxVolume)
-            MusicPlayerController.togglePlayPause(context)
         }
         btnNext.setOnClickListener {
+            MusicPlayerController.next(context)
             val l = MusicWallpaperLayoutStore.activeLayout.value
             MusicTapSoundPlayer.play(context, l.effectiveSfx(MusicTapSound.KEYPRESS), l.sfxVolume)
-            MusicPlayerController.next(context)
         }
         btnQueue.setOnClickListener {
             val l = MusicWallpaperLayoutStore.activeLayout.value

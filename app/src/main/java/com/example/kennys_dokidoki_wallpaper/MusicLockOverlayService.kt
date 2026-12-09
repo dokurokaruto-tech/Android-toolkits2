@@ -285,7 +285,6 @@ class MusicLockOverlayService : AccessibilityService() {
         val lockLayout = MusicWallpaperLayoutStore.activeLockLayout.value
         when (hit) {
             MusicWallpaperHit.PlayPause -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
                 if (MusicPlayerController.state.value.currentTrack == null) {
                     val tracks = MusicLibraryStore.snapshot.value.tracks
                     if (tracks.isNotEmpty()) {
@@ -294,18 +293,19 @@ class MusicLockOverlayService : AccessibilityService() {
                 } else {
                     MusicPlayerController.togglePlayPause(applicationContext)
                 }
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
             }
             MusicWallpaperHit.Previous -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
                 MusicPlayerController.previous(applicationContext)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
             }
             MusicWallpaperHit.Next -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
                 MusicPlayerController.next(applicationContext)
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
             }
             MusicWallpaperHit.CyclePlayMode -> {
-                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
                 MusicPlayerController.cyclePlayMode()
+                MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.KEYPRESS), lockLayout.sfxVolume)
             }
             MusicWallpaperHit.OpenQueue -> {
                 MusicTapSoundPlayer.play(applicationContext, lockLayout.effectiveSfx(MusicTapSound.NOTES), lockLayout.sfxVolume)
