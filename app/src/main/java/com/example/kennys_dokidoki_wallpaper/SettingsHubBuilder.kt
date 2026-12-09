@@ -4,9 +4,9 @@ import android.app.Dialog
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.os.Build
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -93,7 +93,7 @@ internal object SettingsHubBuilder {
             titleRow.addView(TextView(context).apply {
                 text = versionLabel
                 textSize = 12f
-                setTextColor(COLOR_TEXT_SECONDARY)
+                setTextColor(ACCENT_CLOUD)
                 setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
                 background = GradientDrawable().apply {
                     cornerRadius = 10 * dp
@@ -101,6 +101,7 @@ internal object SettingsHubBuilder {
                     setStroke((1f * dp).toInt().coerceAtLeast(1), COLOR_BORDER)
                 }
                 setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                setOnClickListener { LunarTerminalUpdater.showUpdateCenterDialog(context) }
             })
             scrollBody.addView(titleRow)
             scrollBody.addView(TextView(context).apply {
@@ -143,7 +144,7 @@ internal object SettingsHubBuilder {
                 idx += 2
             }
 
-            // 下部にもアプリバージョン情報を表示
+            // 下部のアプリバージョン＆ワンタップ更新カード
             scrollBody.addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -159,19 +160,29 @@ internal object SettingsHubBuilder {
                 ).apply {
                     topMargin = (4 * dp).toInt()
                 }
-                addView(TextView(context).apply {
-                    text = "アプリバージョン"
-                    textSize = 14f
-                    setTextColor(COLOR_TEXT_PRIMARY)
-                    setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                val leftCol = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                leftCol.addView(TextView(context).apply {
+                    text = "LunarTerminal アップデート"
+                    textSize = 14.5f
+                    setTextColor(COLOR_TEXT_PRIMARY)
+                    setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
                 })
-                addView(TextView(context).apply {
-                    text = versionLabel
-                    textSize = 13.5f
+                leftCol.addView(TextView(context).apply {
+                    text = "$versionLabel · 更新確認・ビルド送信"
+                    textSize = 12f
                     setTextColor(COLOR_TEXT_SECONDARY)
-                    setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+                    setPadding(0, (2 * dp).toInt(), 0, 0)
                 })
+                addView(leftCol)
+                addView(TextView(context).apply {
+                    text = "›"
+                    textSize = 22f
+                    setTextColor(ACCENT_CLOUD)
+                })
+                setOnClickListener { LunarTerminalUpdater.showUpdateCenterDialog(context) }
             })
         }
 
