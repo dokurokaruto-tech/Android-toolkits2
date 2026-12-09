@@ -94,4 +94,29 @@ class DriveSessionCachePolicyTest {
         assertFalse(DriveSessionCachePolicy.isAuthError("Drive API 一覧取得エラー (HTTP 500): Internal Error"))
         assertFalse(DriveSessionCachePolicy.isAuthError(null))
     }
+
+    @Test
+    fun classifiesTransientRetryableErrorsAndBackoffDelays() {
+        assertTrue(DriveSessionCachePolicy.isTransientRetryableError(java.io.IOException("Drive API error (HTTP 429): Too Many Requests")))
+        assertTrue(DriveSessionCachePolicy.isTransientRetryableError(java.io.IOException("Drive API error (HTTP 503): Service Unavailable")))
+        assertTrue(DriveSessionCachePolicy.isTransientRetryableError(java.io.IOException("Drive API error (HTTP 500): Backend Error")))
+        assertTrue(
+            DriveSessionCachePolicy.isTransientRetryableError(
+                java.io.IOException("Drive API error (HTTP 403): {\"reason\":\"userRateLimitExceeded\"}")
+            )
+        )
+        assertTrue(DriveSessionCachePolicy.isTransientRetryableError(java.net.SocketTimeoutException("Read timed out")))
+
+        assertFalse(DriveSessionCachePolicy.isTransientRetryableError(java.io.IOException("Drive API error (HTTP 401): Unauthorized")))
+        assertFalse(DriveSessionCachePolicy.isTransientRetryableError(java.io.IOException("Drive API error (HTTP 404): File not found")))
+        assertFalse(DriveSessionCachePolicy.isTransientRetryableError(java.io.IOException("Drive API error (HTTP 403): insufficientFilePermissions")))
+        assertFalse(DriveSessionCachePolicy.isTransientRetryableError(java.net.UnknownHostException("offline")))
+
+        assertEquals(1_000L, DriveSessionCachePolicy.retryDelayMs(0))
+        assertEquals(2_000L, DriveSessionCachePolicy.retryDelayMs(1))
+        assertEquals(4_000L, DriveSessionCachePolicy.retryDelayMs(2))
+        assertEquals(8_000L, DriveSessionCachePolicy.retryDelayMs(3))
+        assertEquals(16_000L, DriveSessionCachePolicy.retryDelayMs(4))
+        assertEquals(16_000L, DriveSessionCachePolicy.retryDelayMs(8))
+    }
 }

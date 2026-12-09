@@ -1,6 +1,8 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import org.json.JSONObject
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 
 internal enum class SessionFetchMode {
@@ -25,6 +27,9 @@ internal object DriveSessionCachePolicy {
 
     const val PROACTIVE_REFRESH_MARGIN_MS = 10 * 60 * 1000L
     const val HARD_EXPIRY_MARGIN_MS = 5 * 60 * 1000L
+    const val MAX_TRANSIENT_RETRIES = 3
+    const val BASE_RETRY_DELAY_MS = 1_000L
+    const val MAX_RETRY_DELAY_MS = 16_000L
     const val REAUTH_REQUIRED_MESSAGE =
         "Google Drive の再認証が必要です。同期設定（GAS URL・トークン）を確認して再試行してください。"
 
@@ -88,6 +93,40 @@ internal object DriveSessionCachePolicy {
             lower.contains("invalid credentials") ||
             lower.contains("unauthenticated") ||
             lower.contains("token expired")
+    }
+
+    /** 混雑・一時障害（429 / 5xx / 403レート制限 / タイムアウト）のみ再試行対象と判定する */
+    fun isTransientRetryableError(exc: Throwable): Boolean {
+        if (exc is SocketTimeoutException || exc is InterruptedIOException) {
+            return true
+        }
+        val msg = exc.message
+        if (msg.isNullOrBlank()) {
+            return false
+        }
+        val lower = msg.lowercase()
+        if (lower.contains("http 429") ||
+            lower.contains("http 500") ||
+            lower.contains("http 502") ||
+            lower.contains("http 503") ||
+            lower.contains("http 504")
+        ) {
+            return true
+        }
+        if (lower.contains("http 403")) {
+            return lower.contains("ratelimitexceeded") ||
+                lower.contains("userratelimitexceeded") ||
+                lower.contains("sharingratelimitexceeded") ||
+                lower.contains("backenderror") ||
+                lower.contains("too many requests")
+        }
+        return false
+    }
+
+    /** 指数バックオフ待機時間（1s -> 2s -> 4s ... 上限 16s）を返す */
+    fun retryDelayMs(attemptIndex: Int): Long {
+        val shift = attemptIndex.coerceIn(0, 10)
+        return (BASE_RETRY_DELAY_MS shl shift).coerceAtMost(MAX_RETRY_DELAY_MS)
     }
 
     fun serialize(stored: StoredSession): String {

@@ -5,11 +5,15 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 
 enum class VaultMediaCategory(val wireName: String) {
     IMAGES("images"),
@@ -50,6 +54,13 @@ object GoogleDriveClient {
     private const val MAX_REDIRECTS = 6
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+    // diaryMediaFolderId -> user data/music フォルダ ID をキャッシュし、毎回の親辿り 3 GET を省く
+    private val userDataMusicFolderCache = ConcurrentHashMap<String, String>()
+
+    internal fun invalidateFolderCache() {
+        userDataMusicFolderCache.clear()
+    }
 
     suspend fun fetchFolderListing(folderId: String): DriveFolderListing = withContext(Dispatchers.IO) {
         val url = MusicDrivePolicy.embeddedFolderUrl(folderId)
@@ -481,23 +492,90 @@ object GoogleDriveClient {
         bytes: ByteArray,
         onBytesWritten: ((Long) -> Unit)? = null
     ): String = withContext(Dispatchers.IO) {
+        uploadMultipartDirectJson(
+            accessToken = accessToken,
+            folderId = folderId,
+            fileName = fileName,
+            mimeType = mimeType,
+            contentLength = bytes.size.toLong(),
+            writePayload = { out -> writeBytesWithProgress(out, bytes, onBytesWritten) }
+        ).optString("id")
+    }
+
+    /** Google Drive API v3 へ File から 64KB ストリーミングで直接アップロードする（ヒープ全量読込なし） */
+    suspend fun uploadFileDirect(
+        accessToken: String,
+        folderId: String,
+        fileName: String,
+        mimeType: String,
+        file: File,
+        onBytesWritten: ((Long) -> Unit)? = null
+    ): String = withContext(Dispatchers.IO) {
+        uploadMultipartDirectJson(
+            accessToken = accessToken,
+            folderId = folderId,
+            fileName = fileName,
+            mimeType = mimeType,
+            contentLength = file.length(),
+            writePayload = { out -> writeFileWithProgress(out, file, onBytesWritten) }
+        ).optString("id")
+    }
+
+    /** Google Drive API v3 で既存ファイルの名前とバイナリ内容を直接上書きする（Base64・GAS経由なし） */
+    suspend fun overwriteFileDirect(
+        accessToken: String,
+        fileId: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        onBytesWritten: ((Long) -> Unit)? = null
+    ): String = withContext(Dispatchers.IO) {
+        overwriteMultipartDirectJson(
+            accessToken = accessToken,
+            fileId = fileId,
+            fileName = fileName,
+            mimeType = mimeType,
+            contentLength = bytes.size.toLong(),
+            writePayload = { out -> writeBytesWithProgress(out, bytes, onBytesWritten) }
+        ).optString("name").ifBlank { fileName }
+    }
+
+    /** Google Drive API v3 で既存ファイルを File から 64KB ストリーミングで直接上書きする */
+    suspend fun overwriteFileDirect(
+        accessToken: String,
+        fileId: String,
+        fileName: String,
+        mimeType: String,
+        file: File,
+        onBytesWritten: ((Long) -> Unit)? = null
+    ): String = withContext(Dispatchers.IO) {
+        overwriteMultipartDirectJson(
+            accessToken = accessToken,
+            fileId = fileId,
+            fileName = fileName,
+            mimeType = mimeType,
+            contentLength = file.length(),
+            writePayload = { out -> writeFileWithProgress(out, file, onBytesWritten) }
+        ).optString("name").ifBlank { fileName }
+    }
+
+    private fun uploadMultipartDirectJson(
+        accessToken: String,
+        folderId: String,
+        fileName: String,
+        mimeType: String,
+        contentLength: Long,
+        writePayload: (OutputStream) -> Unit
+    ): JSONObject {
         val boundary = "ltvault_${java.util.UUID.randomUUID().toString().replace("-", "")}"
         val metaJson = JSONObject().apply {
             put("name", fileName)
             put("parents", org.json.JSONArray().put(folderId))
         }.toString()
+        val (headerBytes, footerBytes) = buildMultipartEnvelope(boundary, metaJson, mimeType)
+        val totalLen = headerBytes.size.toLong() + contentLength + footerBytes.size.toLong()
 
-        val headerBytes = (
-            "--$boundary\r\n" +
-                "Content-Type: application/json; charset=UTF-8\r\n\r\n" +
-                "$metaJson\r\n" +
-                "--$boundary\r\n" +
-                "Content-Type: $mimeType\r\n\r\n"
-            ).toByteArray(Charsets.UTF_8)
-        val footerBytes = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
-        val totalLen = headerBytes.size + bytes.size + footerBytes.size
-
-        val url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id"
+        val url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -510,7 +588,7 @@ object GoogleDriveClient {
         try {
             conn.outputStream.use { out ->
                 out.write(headerBytes)
-                writeBytesWithProgress(out, bytes, onBytesWritten)
+                writePayload(out)
                 out.write(footerBytes)
                 out.flush()
             }
@@ -520,37 +598,28 @@ object GoogleDriveClient {
             if (code !in 200..299) {
                 throw IOException("Drive API 直接アップロードエラー (HTTP $code): ${text.take(160)}")
             }
-            JSONObject(text).optString("id")
+            return JSONObject(text)
         } finally {
             conn.disconnect()
         }
     }
 
-    /** Google Drive API v3 で既存ファイルの名前とバイナリ内容を直接上書きする（Base64・GAS経由なし） */
-    suspend fun overwriteFileDirect(
+    private fun overwriteMultipartDirectJson(
         accessToken: String,
         fileId: String,
         fileName: String,
         mimeType: String,
-        bytes: ByteArray,
-        onBytesWritten: ((Long) -> Unit)? = null
-    ): String = withContext(Dispatchers.IO) {
+        contentLength: Long,
+        writePayload: (OutputStream) -> Unit
+    ): JSONObject {
         val boundary = "ltvault_${java.util.UUID.randomUUID().toString().replace("-", "")}"
         val metaJson = JSONObject().apply {
             put("name", fileName)
         }.toString()
+        val (headerBytes, footerBytes) = buildMultipartEnvelope(boundary, metaJson, mimeType)
+        val totalLen = headerBytes.size.toLong() + contentLength + footerBytes.size.toLong()
 
-        val headerBytes = (
-            "--$boundary\r\n" +
-                "Content-Type: application/json; charset=UTF-8\r\n\r\n" +
-                "$metaJson\r\n" +
-                "--$boundary\r\n" +
-                "Content-Type: $mimeType\r\n\r\n"
-            ).toByteArray(Charsets.UTF_8)
-        val footerBytes = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
-        val totalLen = headerBytes.size + bytes.size + footerBytes.size
-
-        val url = "https://www.googleapis.com/upload/drive/v3/files/$fileId?uploadType=multipart&fields=id,name"
+        val url = "https://www.googleapis.com/upload/drive/v3/files/$fileId?uploadType=multipart&fields=id,name,modifiedTime"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -564,7 +633,7 @@ object GoogleDriveClient {
         try {
             conn.outputStream.use { out ->
                 out.write(headerBytes)
-                writeBytesWithProgress(out, bytes, onBytesWritten)
+                writePayload(out)
                 out.write(footerBytes)
                 out.flush()
             }
@@ -574,15 +643,31 @@ object GoogleDriveClient {
             if (code !in 200..299) {
                 throw IOException("Drive API 直接上書きエラー (HTTP $code): ${text.take(160)}")
             }
-            JSONObject(text).optString("name").ifBlank { fileName }
+            return JSONObject(text)
         } finally {
             conn.disconnect()
         }
     }
 
+    internal fun buildMultipartEnvelope(
+        boundary: String,
+        metaJson: String,
+        mimeType: String
+    ): Pair<ByteArray, ByteArray> {
+        val headerBytes = (
+            "--$boundary\r\n" +
+                "Content-Type: application/json; charset=UTF-8\r\n\r\n" +
+                "$metaJson\r\n" +
+                "--$boundary\r\n" +
+                "Content-Type: $mimeType\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val footerBytes = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
+        return headerBytes to footerBytes
+    }
+
     /** 64KB チャンク単位で書き込みつつ送信済みバイト数を進捗コールバックへ通知する */
     internal fun writeBytesWithProgress(
-        out: java.io.OutputStream,
+        out: OutputStream,
         bytes: ByteArray,
         onBytesWritten: ((Long) -> Unit)?
     ) {
@@ -599,6 +684,33 @@ object GoogleDriveClient {
             out.write(bytes, offset, chunkLen)
             offset += chunkLen
             onBytesWritten(chunkLen.toLong())
+        }
+    }
+
+    /** File から 64KB 固定バッファでストリーム送信し、巨大音声でもヒープ消費を一定に抑える */
+    internal fun writeFileWithProgress(
+        out: OutputStream,
+        file: File,
+        onBytesWritten: ((Long) -> Unit)?
+    ) {
+        FileInputStream(file).use { input ->
+            writeStreamWithProgress(out, input, onBytesWritten)
+        }
+    }
+
+    private fun writeStreamWithProgress(
+        out: OutputStream,
+        input: InputStream,
+        onBytesWritten: ((Long) -> Unit)?
+    ) {
+        val buf = ByteArray(UPLOAD_CHUNK_BYTES)
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) {
+                break
+            }
+            out.write(buf, 0, read)
+            onBytesWritten?.invoke(read.toLong())
         }
     }
 
@@ -773,14 +885,23 @@ object GoogleDriveClient {
         CREATE_IF_MISSING
     }
 
-    private suspend fun resolveUserDataMusicFolderId(
+    internal suspend fun resolveMusicFolderCached(
         accessToken: String,
         diaryMediaFolderId: String,
-        mode: FolderLookupMode
+        createIfMissing: Boolean,
+        getJson: (String, String) -> JSONObject = ::getDriveApiJson,
+        createFolder: (String, String, String) -> String = ::createFolderDirect
     ): String? = withContext(Dispatchers.IO) {
+        val cacheKey = diaryMediaFolderId.trim()
+        if (cacheKey.isEmpty()) {
+            return@withContext null
+        }
+        userDataMusicFolderCache[cacheKey]?.let { return@withContext it }
+
+        val mode = if (createIfMissing) FolderLookupMode.CREATE_IF_MISSING else FolderLookupMode.FIND_ONLY
         val diaryParentUrl = "https://www.googleapis.com/drive/v3/files/" +
-            "${java.net.URLEncoder.encode(diaryMediaFolderId, "UTF-8")}?fields=parents"
-        val diaryFolderId = getDriveApiJson(accessToken, diaryParentUrl)
+            "${java.net.URLEncoder.encode(cacheKey, "UTF-8")}?fields=parents"
+        val diaryFolderId = getJson(accessToken, diaryParentUrl)
             .optJSONArray("parents")?.optString(0)?.trim().orEmpty()
         if (diaryFolderId.isEmpty()) {
             return@withContext null
@@ -788,7 +909,7 @@ object GoogleDriveClient {
 
         val userDataParentUrl = "https://www.googleapis.com/drive/v3/files/" +
             "${java.net.URLEncoder.encode(diaryFolderId, "UTF-8")}?fields=parents"
-        val userDataFolderId = getDriveApiJson(accessToken, userDataParentUrl)
+        val userDataFolderId = getJson(accessToken, userDataParentUrl)
             .optJSONArray("parents")?.optString(0)?.trim().orEmpty()
         if (userDataFolderId.isEmpty()) {
             return@withContext null
@@ -798,16 +919,20 @@ object GoogleDriveClient {
             "'$userDataFolderId' in parents and name = 'music' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
             "UTF-8"
         )
-        val dirSearch = getDriveApiJson(
+        val dirSearch = getJson(
             accessToken,
             "https://www.googleapis.com/drive/v3/files?q=$qDir&fields=files(id)&pageSize=1"
         )
         val existingId = dirSearch.optJSONArray("files")?.optJSONObject(0)?.optString("id")?.trim().orEmpty()
-        if (existingId.isNotEmpty() || mode == FolderLookupMode.FIND_ONLY) {
-            return@withContext existingId.ifEmpty { null }
+        val resolvedId = when {
+            existingId.isNotEmpty() -> existingId
+            mode == FolderLookupMode.FIND_ONLY -> null
+            else -> createFolder(accessToken, userDataFolderId, "music").ifBlank { null }
         }
-
-        createFolderDirect(accessToken, userDataFolderId, "music").ifBlank { null }
+        if (!resolvedId.isNullOrBlank()) {
+            userDataMusicFolderCache[cacheKey] = resolvedId
+        }
+        resolvedId
     }
 
     /** 指定親フォルダ配下で候補名に一致するサブフォルダを検索し、無ければ defaultName で新規作成する */
@@ -859,6 +984,37 @@ object GoogleDriveClient {
         }
     }
 
+    private fun findFileInFolderDirect(
+        accessToken: String,
+        folderId: String,
+        fileName: String,
+        getJson: (String, String) -> JSONObject = ::getDriveApiJson
+    ): RemoteDriveFileInfo? {
+        val escapedName = fileName.replace("'", "\\'")
+        val qFile = java.net.URLEncoder.encode(
+            "'$folderId' in parents and name = '$escapedName' and trashed = false",
+            "UTF-8"
+        )
+        val fields = java.net.URLEncoder.encode("files(id,modifiedTime)", "UTF-8")
+        val orderBy = java.net.URLEncoder.encode("modifiedTime desc", "UTF-8")
+        val fileSearch = getJson(
+            accessToken,
+            "https://www.googleapis.com/drive/v3/files?q=$qFile&fields=$fields&orderBy=$orderBy&pageSize=1"
+        )
+        val first = fileSearch.optJSONArray("files")?.optJSONObject(0) ?: return null
+        return parseRemoteFileInfo(first)
+    }
+
+    private fun parseRemoteFileInfo(obj: JSONObject): RemoteDriveFileInfo? {
+        val fileId = obj.optString("id").trim()
+        if (fileId.isEmpty()) {
+            return null
+        }
+        val modifiedIso = obj.optString("modifiedTime").trim()
+        val modifiedMs = runCatching { java.time.Instant.parse(modifiedIso).toEpochMilli() }.getOrDefault(0L)
+        return RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
+    }
+
     /**
      * My digital record/user data/music/ 内の指定JSONファイル（既定: music_library_latest.json）の
      * fileId と modifiedTime を取得する。
@@ -868,83 +1024,83 @@ object GoogleDriveClient {
         diaryMediaFolderId: String,
         fileName: String = "music_library_latest.json"
     ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
-        val musicFolderId = resolveUserDataMusicFolderId(
+        val musicFolderId = resolveMusicFolderCached(
             accessToken = accessToken,
             diaryMediaFolderId = diaryMediaFolderId,
-            mode = FolderLookupMode.FIND_ONLY
+            createIfMissing = false
         ) ?: return@withContext null
-
-        val escapedName = fileName.replace("'", "\\'")
-        val qFile = java.net.URLEncoder.encode(
-            "'$musicFolderId' in parents and name = '$escapedName' and trashed = false",
-            "UTF-8"
-        )
-        val fields = java.net.URLEncoder.encode("files(id,modifiedTime)", "UTF-8")
-        val orderBy = java.net.URLEncoder.encode("modifiedTime desc", "UTF-8")
-        val fileSearch = getDriveApiJson(
-            accessToken,
-            "https://www.googleapis.com/drive/v3/files?q=$qFile&fields=$fields&orderBy=$orderBy&pageSize=1"
-        )
-        val first = fileSearch.optJSONArray("files")?.optJSONObject(0) ?: return@withContext null
-        val fileId = first.optString("id").trim()
-        val modifiedIso = first.optString("modifiedTime").trim()
-        if (fileId.isEmpty()) {
-            return@withContext null
-        }
-        val modifiedMs = runCatching { java.time.Instant.parse(modifiedIso).toEpochMilli() }.getOrDefault(0L)
-        RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
+        findFileInFolderDirect(accessToken, musicFolderId, fileName)
     }
 
     /**
      * My digital record/user data/music/ 内の指定JSONファイルを上書き更新（存在しなければ新規作成）し、
-     * 更新後の fileId と modifiedTime を返す。
+     * 応答から直接 fileId と modifiedTime を返す（フォルダ再探索・事後再検索なし）。
      */
     suspend fun upsertMusicUserDataJsonDirect(
         accessToken: String,
         diaryMediaFolderId: String,
         fileName: String,
         jsonText: String
+    ): RemoteDriveFileInfo? = upsertMusicJsonWithOps(
+        accessToken = accessToken,
+        diaryMediaFolderId = diaryMediaFolderId,
+        fileName = fileName,
+        jsonText = jsonText
+    )
+
+    internal suspend fun upsertMusicJsonWithOps(
+        accessToken: String,
+        diaryMediaFolderId: String,
+        fileName: String,
+        jsonText: String,
+        getJson: (String, String) -> JSONObject = ::getDriveApiJson,
+        createFolder: (String, String, String) -> String = ::createFolderDirect,
+        uploadJson: (String, String, String, String, ByteArray) -> JSONObject = { tok, fid, name, mime, data ->
+            uploadMultipartDirectJson(tok, fid, name, mime, data.size.toLong()) { out ->
+                writeBytesWithProgress(out, data, null)
+            }
+        },
+        overwriteJson: (String, String, String, String, ByteArray) -> JSONObject = { tok, fileId, name, mime, data ->
+            overwriteMultipartDirectJson(tok, fileId, name, mime, data.size.toLong()) { out ->
+                writeBytesWithProgress(out, data, null)
+            }
+        }
     ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
-        val musicFolderId = resolveUserDataMusicFolderId(
+        val musicFolderId = resolveMusicFolderCached(
             accessToken = accessToken,
             diaryMediaFolderId = diaryMediaFolderId,
-            mode = FolderLookupMode.CREATE_IF_MISSING
+            createIfMissing = true,
+            getJson = getJson,
+            createFolder = createFolder
         ) ?: return@withContext null
 
-        val existing = findMusicLibraryLatestDirect(
-            accessToken = accessToken,
-            diaryMediaFolderId = diaryMediaFolderId,
-            fileName = fileName
-        )
+        val existing = findFileInFolderDirect(accessToken, musicFolderId, fileName, getJson)
         val bytes = jsonText.toByteArray(Charsets.UTF_8)
         val mime = "application/json; charset=UTF-8"
-        val fileId = if (existing != null) {
-            overwriteFileDirect(
-                accessToken = accessToken,
-                fileId = existing.fileId,
-                fileName = fileName,
-                mimeType = mime,
-                bytes = bytes
-            )
-            existing.fileId
-        } else {
-            uploadFileDirect(
-                accessToken = accessToken,
-                folderId = musicFolderId,
-                fileName = fileName,
-                mimeType = mime,
-                bytes = bytes
-            )
+        val writeResp = try {
+            if (existing != null) {
+                overwriteJson(accessToken, existing.fileId, fileName, mime, bytes)
+            } else {
+                uploadJson(accessToken, musicFolderId, fileName, mime, bytes)
+            }
+        } catch (exc: IOException) {
+            // キャッシュ済みフォルダが Drive 側で削除された場合はキャッシュ破棄して次回再解決させる
+            if (exc.message.orEmpty().contains("HTTP 404")) {
+                userDataMusicFolderCache.remove(diaryMediaFolderId.trim())
+            }
+            throw exc
         }
-        if (fileId.isBlank()) {
+
+        val parsed = parseRemoteFileInfo(writeResp)
+        if (parsed != null) {
+            val effectiveMod = if (parsed.modifiedTimeMs > 0L) parsed.modifiedTimeMs else System.currentTimeMillis()
+            return@withContext parsed.copy(modifiedTimeMs = effectiveMod)
+        }
+        val fallbackId = existing?.fileId.orEmpty()
+        if (fallbackId.isBlank()) {
             return@withContext null
         }
-        val refreshed = findMusicLibraryLatestDirect(
-            accessToken = accessToken,
-            diaryMediaFolderId = diaryMediaFolderId,
-            fileName = fileName
-        )
-        refreshed ?: RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = System.currentTimeMillis())
+        RemoteDriveFileInfo(fileId = fallbackId, modifiedTimeMs = System.currentTimeMillis())
     }
 
     /** Google Drive API v3 から指定ファイルのバイナリ本体を 128KB バッファで直接高速ダウンロードする */

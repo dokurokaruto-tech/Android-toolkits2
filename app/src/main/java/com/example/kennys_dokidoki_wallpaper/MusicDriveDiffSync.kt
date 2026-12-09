@@ -207,7 +207,6 @@ internal object MusicDriveDiffSync {
     private const val PREVIEW_PARALLELISM = 3
     private const val DOWNLOAD_NET_PARALLELISM = 6
     private const val METADATA_PARSE_PARALLELISM = 3
-    private const val PREVIEW_DOWNLOAD_MAX_ATTEMPTS = 3
     private const val DRIVE_UPLOAD_PARALLELISM = 6
     private const val DRIVE_META_PARALLELISM = 8
     private const val MAX_AUTO_PREVIEW_DOWNLOADS = 30
@@ -232,12 +231,16 @@ internal object MusicDriveDiffSync {
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
+    private val stageSeq = AtomicInteger(0)
+    private val protectedStageCounts = HashMap<String, Int>()
+    private var latestScanStagePath: String? = null
     private var activeSyncJob: Job? = null
     private data class QueuedMusicBatch(
         val items: List<UnifiedSyncItem>,
         val targetFolderId: String?,
         val activeTagDiff: MusicTagSyncDiff?,
-        val activeTagPlan: TagSyncPlan? = null
+        val activeTagPlan: TagSyncPlan? = null,
+        val stageDirs: Set<File> = emptySet()
     )
     private val pendingQueue = ArrayDeque<QueuedMusicBatch>()
     private val queuedKeySet = LinkedHashSet<String>()
@@ -281,7 +284,9 @@ internal object MusicDriveDiffSync {
                 return false
             }
             freshItems.forEach { queuedKeySet.add(it.syncKey()) }
-            val batch = QueuedMusicBatch(freshItems, targetFolderId, effectiveTagDiff, resolvedTagPlan)
+            val batchStageDirs = collectStageDirsForItems(app, freshItems)
+            batchStageDirs.forEach { retainStageDirLocked(it) }
+            val batch = QueuedMusicBatch(freshItems, targetFolderId, effectiveTagDiff, resolvedTagPlan, batchStageDirs)
             val mergedActive = _sessionState.value.activeItems + freshItems
             if (_sessionState.value.running) {
                 pendingQueue.addLast(batch)
@@ -325,38 +330,42 @@ internal object MusicDriveDiffSync {
                             val nextBatch = synchronized(sessionLock) {
                                 if (pendingQueue.isEmpty()) null else pendingQueue.removeFirst()
                             } ?: break
-                            if (nextBatch.activeTagDiff != null) {
-                                val plan = nextBatch.activeTagPlan
-                                    ?: TagSyncPlan(action = TagSyncAction.CLOUD_TO_PHONE)
-                                val phaseTitle = when {
-                                    plan.hasPushItems(nextBatch.activeTagDiff) &&
-                                        plan.hasPullItems(nextBatch.activeTagDiff) ->
-                                        "タグ・Favorite List を双方向同期中..."
-                                    plan.hasPushItems(nextBatch.activeTagDiff) ->
-                                        "タグ・Favorite List をクラウドへ反映中..."
-                                    else ->
-                                        "タグ・Favorite List を端末へ反映中..."
+                            try {
+                                if (nextBatch.activeTagDiff != null) {
+                                    val plan = nextBatch.activeTagPlan
+                                        ?: TagSyncPlan(action = TagSyncAction.CLOUD_TO_PHONE)
+                                    val phaseTitle = when {
+                                        plan.hasPushItems(nextBatch.activeTagDiff) &&
+                                            plan.hasPullItems(nextBatch.activeTagDiff) ->
+                                            "タグ・Favorite List を双方向同期中..."
+                                        plan.hasPushItems(nextBatch.activeTagDiff) ->
+                                            "タグ・Favorite List をクラウドへ反映中..."
+                                        else ->
+                                            "タグ・Favorite List を端末へ反映中..."
+                                    }
+                                    tracker.startPhase(phaseTitle, 1)
+                                    tagUpdated += MusicTagCloudSync.executeTagSync(app, nextBatch.activeTagDiff, plan)
+                                    tracker.taskFinished("タグ・Favorite List")
                                 }
-                                tracker.startPhase(phaseTitle, 1)
-                                tagUpdated += MusicTagCloudSync.executeTagSync(app, nextBatch.activeTagDiff, plan)
-                                tracker.taskFinished("タグ・Favorite List")
-                            }
-                            if (nextBatch.items.isNotEmpty()) {
-                                val res = executeSyncPlan(
-                                    context = app,
-                                    items = nextBatch.items,
-                                    targetFolderId = nextBatch.targetFolderId,
-                                    tracker = tracker
-                                ) { msg ->
-                                    tracker.updateDetail(msg)
+                                if (nextBatch.items.isNotEmpty()) {
+                                    val res = executeSyncPlan(
+                                        context = app,
+                                        items = nextBatch.items,
+                                        targetFolderId = nextBatch.targetFolderId,
+                                        tracker = tracker
+                                    ) { msg ->
+                                        tracker.updateDetail(msg)
+                                    }
+                                    dlNew += res.downloadedNew
+                                    updLocal += res.updatedLocal
+                                    owDrive += res.overwrittenDrive
+                                    renDrive += res.renamedDrive
+                                    upDrive += res.uploadedDrive
+                                    trDrive += res.trashedDrive
+                                    failCnt += res.failed
                                 }
-                                dlNew += res.downloadedNew
-                                updLocal += res.updatedLocal
-                                owDrive += res.overwrittenDrive
-                                renDrive += res.renamedDrive
-                                upDrive += res.uploadedDrive
-                                trDrive += res.trashedDrive
-                                failCnt += res.failed
+                            } finally {
+                                releaseAndDeleteStageDirs(nextBatch.stageDirs)
                             }
                         }
                     }
@@ -393,10 +402,13 @@ internal object MusicDriveDiffSync {
                     tracker.stop()
                     tickerJob.cancel()
                     val finalSnap = tracker.currentSnapshot()
-                    synchronized(sessionLock) {
+                    val droppedDirs = synchronized(sessionLock) {
+                        val dirs = pendingQueue.flatMapTo(LinkedHashSet()) { it.stageDirs }
                         queuedKeySet.clear()
                         pendingQueue.clear()
+                        dirs
                     }
+                    releaseAndDeleteStageDirs(droppedDirs)
                     _sessionState.value = MusicSyncSessionState(
                         running = false,
                         progressMessage = "",
@@ -407,7 +419,7 @@ internal object MusicDriveDiffSync {
                 } finally {
                     tracker.stop()
                     tickerJob.cancel()
-                    clearStage(app)
+                    clearStageInternal(app, StagePurgeScope.NON_LATEST_ONLY)
                 }
             }
             return true
@@ -749,7 +761,7 @@ internal object MusicDriveDiffSync {
         gasToken: String,
         folderIds: Collection<String>,
         sessionExecutor: suspend (suspend (DriveDirectSession) -> Pair<Map<String, DriveFileMeta>, String>) -> Pair<Map<String, DriveFileMeta>, String> = { block ->
-            DriveSessionCache.withValidSession(context.applicationContext, gasUrl, gasToken, block)
+            DriveSessionCache.withRetryableSession(context.applicationContext, gasUrl, gasToken, block = block)
         },
         folderLister: suspend (String, String) -> List<DriveFileMeta> = { accessToken, folderId ->
             GoogleDriveClient.listFolderFileMetaDirect(accessToken, folderId)
@@ -769,17 +781,44 @@ internal object MusicDriveDiffSync {
         }
     }
 
+    private suspend fun <T> runDriveOp(
+        app: Context,
+        gasUrl: String,
+        gasToken: String,
+        block: suspend (String) -> T
+    ): T = DriveSessionCache.withRetryableSession(app, gasUrl, gasToken) { session ->
+        block(session.accessToken)
+    }
+
     suspend fun scanDiffs(
         context: Context,
         onProgress: (String) -> Unit
     ): DiffScanResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         MusicLibraryStore.ensureLoaded(app)
+        val scanStageDir = createSessionStageDir(app, "scan")
+        retainStageDir(scanStageDir)
+        synchronized(sessionLock) {
+            latestScanStagePath = canonicalPathSafe(scanStageDir)
+        }
+        // 実行中同期が参照するステージングディレクトリを保護しつつ、不要な旧ステージのみ掃除する
         clearStage(app)
+        try {
+            scanDiffsInStage(app, scanStageDir, onProgress)
+        } finally {
+            releaseStageDir(scanStageDir)
+        }
+    }
+
+    private suspend fun scanDiffsInStage(
+        app: Context,
+        stageDir: File,
+        onProgress: (String) -> Unit
+    ): DiffScanResult {
 
         val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
         if (gasUrl.isBlank() || gasToken.isBlank()) {
-            return@withContext DiffScanResult(
+            return DiffScanResult(
                 checkedTrackCount = 0,
                 candidates = emptyList(),
                 errorMessage = "Drive Sync Settings (GAS) が未設定です。先に GAS URL とトークンを設定してください。"
@@ -795,17 +834,17 @@ internal object MusicDriveDiffSync {
         var resolvedMusicFolderId: String? = null
         if (configuredRoot != null) {
             val layoutResult = runCatching {
-                DriveSessionCache.withValidSession(app, gasUrl, gasToken) { session ->
+                runDriveOp(app, gasUrl, gasToken) { accessToken ->
                     DriveRootResolver.resolveLayoutCached(
                         app,
-                        session.accessToken,
+                        accessToken,
                         configuredRoot.first,
                         configuredRoot.second
                     )
                 }
             }
             val layout = layoutResult.getOrElse { exc ->
-                return@withContext DiffScanResult(
+                return DiffScanResult(
                     checkedTrackCount = 0,
                     candidates = emptyList(),
                     errorMessage = formatDriveErrorMessage(exc)
@@ -825,7 +864,7 @@ internal object MusicDriveDiffSync {
             localTracks.mapNotNullTo(folderIds) { it.driveFolderId }
         }
         if (folderIds.isEmpty()) {
-            return@withContext DiffScanResult(
+            return DiffScanResult(
                 checkedTrackCount = 0,
                 candidates = emptyList(),
                 errorMessage = "同期先の Google Drive ルートフォルダ (My digital record) が未選択です。総合設定から選択してください。"
@@ -840,8 +879,8 @@ internal object MusicDriveDiffSync {
             gasToken = gasToken,
             folderIds = folderIds
         )
-        val (remoteById, accessToken) = fetchResult.getOrElse { exc ->
-            return@withContext DiffScanResult(
+        val (remoteById, _) = fetchResult.getOrElse { exc ->
+            return DiffScanResult(
                 checkedTrackCount = 0,
                 candidates = emptyList(),
                 errorMessage = formatDriveErrorMessage(exc)
@@ -850,7 +889,7 @@ internal object MusicDriveDiffSync {
 
         val emptyGuardError = checkSuspiciousEmptyRemote(localTracks, remoteById.size)
         if (emptyGuardError != null) {
-            return@withContext DiffScanResult(
+            return DiffScanResult(
                 checkedTrackCount = 0,
                 candidates = emptyList(),
                 errorMessage = emptyGuardError
@@ -906,8 +945,6 @@ internal object MusicDriveDiffSync {
             }.awaitAll()
         }
         MusicFileHashCache.flushIfDirty(app)
-
-        val stageDir = stageDir(app)
         stageDir.mkdirs()
 
         val nameOnlyItems = changedItems.filter { !it.third }
@@ -926,7 +963,9 @@ internal object MusicDriveDiffSync {
             onProgress("Drive の「ジャケット」フォルダを確認中...")
             for (jf in jacketFolders) {
                 val entries = runCatching {
-                    GoogleDriveClient.listFolderFileMetaDirect(accessToken, jf.id)
+                    runDriveOp(app, gasUrl, gasToken) { token ->
+                        GoogleDriveClient.listFolderFileMetaDirect(token, jf.id)
+                    }
                 }.getOrDefault(emptyList())
                 jacketFiles.addAll(entries)
             }
@@ -988,7 +1027,7 @@ internal object MusicDriveDiffSync {
         }
 
         if (changedItems.isEmpty() && jacketDownloadDiffs.isEmpty() && jacketUploadDiffs.isEmpty()) {
-            return@withContext DiffScanResult(
+            return DiffScanResult(
                 checkedTrackCount = checkedCount,
                 candidates = emptyList(),
                 phoneOnlyTracks = phoneOnlyTracks,
@@ -1096,19 +1135,12 @@ internal object MusicDriveDiffSync {
                             val jacketMeta = decision.remoteFile!!
                             val ext = MusicDrivePolicy.extensionOf(jacketMeta.name).ifEmpty { "jpg" }
                             val rawFile = File(stageDir, "${track.id}_jacket_raw.$ext")
-                            var downloaded = false
-                            for (attempt in 1..PREVIEW_DOWNLOAD_MAX_ATTEMPTS) {
-                                downloaded = runCatching {
-                                    GoogleDriveClient.downloadFileDirect(accessToken, jacketMeta.id, rawFile)
-                                    rawFile.isFile && rawFile.length() > 0L
-                                }.getOrDefault(false)
-                                if (downloaded) {
-                                    break
+                            val downloaded = runCatching {
+                                runDriveOp(app, gasUrl, gasToken) { token ->
+                                    GoogleDriveClient.downloadFileDirect(token, jacketMeta.id, rawFile)
                                 }
-                                if (attempt < PREVIEW_DOWNLOAD_MAX_ATTEMPTS) {
-                                    delay(400L * attempt)
-                                }
-                            }
+                                rawFile.isFile && rawFile.length() > 0L
+                            }.getOrDefault(false)
                             var stagedArt: File? = null
                             var stagedThumb: File? = null
                             var remoteArtW = 0
@@ -1296,19 +1328,12 @@ internal object MusicDriveDiffSync {
                             val matchedJacket = track.artDriveFileId?.let { jacketById[it] }
                                 ?: findBestJacketMatch(track, remote, jacketIndex)
 
-                            var downloaded = false
-                            for (attempt in 1..PREVIEW_DOWNLOAD_MAX_ATTEMPTS) {
-                                downloaded = runCatching {
-                                    GoogleDriveClient.downloadFileDirect(accessToken, remote.id, stagedAudio)
-                                    stagedAudio.isFile && stagedAudio.length() > 0L
-                                }.getOrDefault(false)
-                                if (downloaded) {
-                                    break
+                            val downloaded = runCatching {
+                                runDriveOp(app, gasUrl, gasToken) { token ->
+                                    GoogleDriveClient.downloadFileDirect(token, remote.id, stagedAudio)
                                 }
-                                if (attempt < PREVIEW_DOWNLOAD_MAX_ATTEMPTS) {
-                                    delay(500L * attempt)
-                                }
-                            }
+                                stagedAudio.isFile && stagedAudio.length() > 0L
+                            }.getOrDefault(false)
                             val localFile = File(track.localPath)
                             if (downloaded && stagedAudio.isFile) {
                                 candidates.add(
@@ -1384,7 +1409,7 @@ internal object MusicDriveDiffSync {
                 .thenBy { it.track.title.lowercase(Locale.ROOT) }
         )
 
-        DiffScanResult(
+        return DiffScanResult(
             checkedTrackCount = checkedCount,
             candidates = sortedCandidates,
             phoneOnlyTracks = phoneOnlyTracks,
@@ -1403,7 +1428,8 @@ internal object MusicDriveDiffSync {
         if (gasUrl.isBlank() || gasToken.isBlank()) {
             return@withContext null
         }
-        val stageDir = stageDir(app).apply { mkdirs() }
+        val stageDir = createSessionStageDir(app, "inspect")
+        retainStageDir(stageDir)
         val track = candidate.track
         val remote = candidate.remoteMeta
         val ext = MusicDrivePolicy.extensionOf(remote.name).ifEmpty { "ogg" }
@@ -1411,12 +1437,16 @@ internal object MusicDriveDiffSync {
         val stagedArt = File(stageDir, "${track.id}_art.jpg")
         val stagedThumb = File(stageDir, "${track.id}_thumb.jpg")
 
-        val downloaded = runCatching {
-            DriveSessionCache.withValidSession(app, gasUrl, gasToken) { session ->
-                GoogleDriveClient.downloadFileDirect(session.accessToken, remote.id, stagedAudio)
-            }
-            stagedAudio.isFile && stagedAudio.length() > 0L
-        }.getOrDefault(false)
+        val downloaded = try {
+            runCatching {
+                runDriveOp(app, gasUrl, gasToken) { token ->
+                    GoogleDriveClient.downloadFileDirect(token, remote.id, stagedAudio)
+                }
+                stagedAudio.isFile && stagedAudio.length() > 0L
+            }.getOrDefault(false)
+        } finally {
+            releaseStageDir(stageDir)
+        }
         if (!downloaded) {
             return@withContext null
         }
@@ -1518,18 +1548,15 @@ internal object MusicDriveDiffSync {
         }
 
         val needDownload = contentItems.any { it.stagedAudioFile == null || !it.stagedAudioFile.isFile }
-        val accessToken = if (!needDownload) {
-            ""
-        } else if (!accessTokenOverride.isNullOrBlank()) {
-            accessTokenOverride
-        } else {
-            val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
-            runCatching {
-                DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
-            }.getOrNull().orEmpty()
-        }
+        val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
+        val hasGasConfig = gasUrl.isNotBlank() && gasToken.isNotBlank()
+        val fixedToken = accessTokenOverride?.takeIf { it.isNotBlank() }
+        val canDownload = !needDownload || downloader != null || fixedToken != null || (
+            hasGasConfig && runCatching { DriveSessionCache.acquire(app, gasUrl, gasToken) }.isSuccess
+            )
 
-        val stageDir = stageDir(app).apply { mkdirs() }
+        val workStageDir = createSessionStageDir(app, "apply")
+        retainStageDir(workStageDir)
         val netDlSem = Semaphore(DOWNLOAD_NET_PARALLELISM)
         val parseSem = Semaphore(METADATA_PARSE_PARALLELISM)
         val total = contentItems.size
@@ -1551,8 +1578,24 @@ internal object MusicDriveDiffSync {
             MusicFileHashCache.flushIfDirty(app)
         }
 
-        val effectiveDownloader: suspend (String, String, File, (Long) -> Unit) -> Pair<File, String> =
-            downloader ?: { token, fileId, destFile, onBytesRead ->
+        suspend fun downloadWithRetry(
+            fileId: String,
+            destFile: File,
+            onBytesRead: (Long) -> Unit
+        ): Pair<File, String> {
+            if (downloader != null) {
+                return downloader(fixedToken.orEmpty(), fileId, destFile, onBytesRead)
+            }
+            if (fixedToken != null) {
+                return GoogleDriveClient.downloadFileDirectWithMd5(
+                    accessToken = fixedToken,
+                    fileId = fileId,
+                    destFile = destFile,
+                    computeMd5 = true,
+                    onBytesRead = onBytesRead
+                )
+            }
+            return runDriveOp(app, gasUrl, gasToken) { token ->
                 GoogleDriveClient.downloadFileDirectWithMd5(
                     accessToken = token,
                     fileId = fileId,
@@ -1561,6 +1604,22 @@ internal object MusicDriveDiffSync {
                     onBytesRead = onBytesRead
                 )
             }
+        }
+
+        val fallbackJacketFetcher: (suspend (String, File) -> Boolean)? = when {
+            downloader != null -> null
+            fixedToken != null -> { fileId, destFile ->
+                GoogleDriveClient.downloadFileDirect(fixedToken, fileId, destFile)
+                destFile.isFile && destFile.length() > 0L
+            }
+            hasGasConfig -> { fileId, destFile ->
+                runDriveOp(app, gasUrl, gasToken) { token ->
+                    GoogleDriveClient.downloadFileDirect(token, fileId, destFile)
+                }
+                destFile.isFile && destFile.length() > 0L
+            }
+            else -> null
+        }
 
         tracker?.startPhase("クラウドの変更を端末へ6並列反映中", total)
         onProgress?.invoke("クラウドの変更を端末へ並列反映中 (0/$total)...")
@@ -1581,18 +1640,14 @@ internal object MusicDriveDiffSync {
                         } else {
                             netDlSem.withPermit {
                                 tracker?.taskStarted(taskLabel, itemKey)
-                                if (accessToken.isBlank() && downloader == null) {
+                                if (!canDownload) {
                                     null to null
                                 } else {
                                     val ext = MusicDrivePolicy.extensionOf(item.remoteMeta.name).ifEmpty { "ogg" }
-                                    val target = File(stageDir, "${item.track.id}.$ext")
+                                    val target = File(workStageDir, "${item.track.id}.$ext")
                                     var receivedBytes = 0L
                                     runCatching {
-                                        val (file, md5) = effectiveDownloader(
-                                            accessToken,
-                                            item.remoteMeta.id,
-                                            target
-                                        ) { delta ->
+                                        val (file, md5) = downloadWithRetry(item.remoteMeta.id, target) { delta ->
                                             tracker?.recordBytes(delta)
                                             receivedBytes += delta
                                             val pct = computeTransferPercent(
@@ -1620,7 +1675,8 @@ internal object MusicDriveDiffSync {
                                     item = item,
                                     stagedFile = stagedFile,
                                     knownMd5 = downloadedMd5,
-                                    accessToken = if (downloader == null) accessToken else ""
+                                    workStageDir = workStageDir,
+                                    fallbackJacketFetcher = fallbackJacketFetcher
                                 )
                             }
                         } else {
@@ -1647,6 +1703,7 @@ internal object MusicDriveDiffSync {
         } finally {
             withContext(NonCancellable) {
                 flushPendingTracks()
+                releaseAndDeleteStageDirs(setOf(workStageDir))
             }
         }
 
@@ -1666,7 +1723,8 @@ internal object MusicDriveDiffSync {
         item: TrackDiffCandidate,
         stagedFile: File,
         knownMd5: String?,
-        accessToken: String = ""
+        workStageDir: File,
+        fallbackJacketFetcher: (suspend (String, File) -> Boolean)? = null
     ): MusicTrack? {
         val destAudio = File(item.track.localPath)
         val copied = runCatching {
@@ -1705,11 +1763,11 @@ internal object MusicDriveDiffSync {
         if (!hasLocalArt) {
             val driveJacketId = item.track.artDriveFileId?.takeIf { it.isNotBlank() }
                 ?: item.remoteJacketFile?.id?.takeIf { it.isNotBlank() }
-            if (driveJacketId != null && accessToken.isNotBlank()) {
-                val tmpJacket = File(stageDir(app).apply { mkdirs() }, "${item.track.id}_fallback_jacket.img")
+            if (driveJacketId != null && fallbackJacketFetcher != null) {
+                workStageDir.mkdirs()
+                val tmpJacket = File(workStageDir, "${item.track.id}_fallback_jacket.img")
                 val dlOk = runCatching {
-                    GoogleDriveClient.downloadFileDirect(accessToken, driveJacketId, tmpJacket)
-                    tmpJacket.isFile && tmpJacket.length() > 0L
+                    fallbackJacketFetcher(driveJacketId, tmpJacket)
                 }.getOrDefault(false)
                 if (dlOk) {
                     val rawBytes = runCatching { tmpJacket.readBytes() }.getOrNull()
@@ -1843,8 +1901,8 @@ internal object MusicDriveDiffSync {
         if (DriveSessionCache.peekValid(app, gasUrl, gasToken) == null) {
             onProgress("Google Drive 認証中...")
         }
-        val accessToken = runCatching {
-            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
+        runCatching {
+            DriveSessionCache.acquire(app, gasUrl, gasToken)
         }.getOrElse {
             return@withContext 0 to selected.size
         }
@@ -1867,18 +1925,20 @@ internal object MusicDriveDiffSync {
                             tracker?.taskStarted(taskLabel, itemKey)
                             tracker?.updateItemProgress(itemKey, META_OP_PROGRESS_PCT)
                             runCatching {
-                                GoogleDriveClient.renameFileDirect(
-                                    accessToken,
-                                    item.remoteMeta.id,
-                                    item.expectedDriveName
-                                )
+                                runDriveOp(app, gasUrl, gasToken) { token ->
+                                    GoogleDriveClient.renameFileDirect(
+                                        token,
+                                        item.remoteMeta.id,
+                                        item.expectedDriveName
+                                    )
+                                }
                                 true
                             }.getOrDefault(false)
                         }
                     } else {
                         uploadSem.withPermit {
                             tracker?.taskStarted(taskLabel, itemKey)
-                            overwriteTrackDirect(accessToken, item, tracker, itemKey)
+                            overwriteTrackDirect(app, gasUrl, gasToken, item, tracker, itemKey)
                         }
                     }
                     if (ok) {
@@ -1914,8 +1974,8 @@ internal object MusicDriveDiffSync {
         if (DriveSessionCache.peekValid(app, gasUrl, gasToken) == null) {
             onProgress("Google Drive 認証中...")
         }
-        val accessToken = runCatching {
-            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
+        runCatching {
+            DriveSessionCache.acquire(app, gasUrl, gasToken)
         }.getOrElse {
             return@withContext MirrorDriveResult(failed = 1)
         }
@@ -1944,11 +2004,13 @@ internal object MusicDriveDiffSync {
                     async(Dispatchers.IO) {
                         metaSem.withPermit {
                             val ok = runCatching {
-                                GoogleDriveClient.renameFileDirect(
-                                    accessToken,
-                                    item.remoteMeta.id,
-                                    item.expectedDriveName
-                                )
+                                runDriveOp(app, gasUrl, gasToken) { token ->
+                                    GoogleDriveClient.renameFileDirect(
+                                        token,
+                                        item.remoteMeta.id,
+                                        item.expectedDriveName
+                                    )
+                                }
                                 true
                             }.getOrDefault(false)
                             if (ok) {
@@ -1978,10 +2040,16 @@ internal object MusicDriveDiffSync {
                     async(Dispatchers.IO) {
                         metaSem.withPermit {
                             val ok = runCatching {
-                                GoogleDriveClient.trashFileDirect(accessToken, remote.id)
+                                runDriveOp(app, gasUrl, gasToken) { token ->
+                                    GoogleDriveClient.trashFileDirect(token, remote.id)
+                                }
                                 true
                             }.getOrDefault(false)
-                            if (ok) trashed.incrementAndGet() else failed.incrementAndGet()
+                            if (ok) {
+                                trashed.incrementAndGet()
+                            } else {
+                                failed.incrementAndGet()
+                            }
                             val n = done.incrementAndGet()
                             if (n % 5 == 0 || n == total) {
                                 onProgress("Drive 余剰ファイルを並列でゴミ箱へ移動中 ($n/$total)...")
@@ -2001,7 +2069,7 @@ internal object MusicDriveDiffSync {
                 contentTargets.map { item ->
                     async(Dispatchers.IO) {
                         uploadSem.withPermit {
-                            val ok = overwriteTrackDirect(accessToken, item)
+                            val ok = overwriteTrackDirect(app, gasUrl, gasToken, item)
                             if (ok) {
                                 if (item.track.titleEditedLocally) {
                                     MusicLibraryStore.upsertTrack(app, item.track.copy(titleEditedLocally = false))
@@ -2018,7 +2086,7 @@ internal object MusicDriveDiffSync {
             }
         }
 
-        // 3. スマホのみの曲を直接バイナリで並列アップロード
+        // 3. スマホのみの曲を 64KB ストリーミングで並列アップロード（ヒープ圧迫なし）
         val folderId = scan.targetDriveFolderId
         if (!folderId.isNullOrBlank() && uploadTargets.isNotEmpty()) {
             val done = AtomicInteger(0)
@@ -2033,13 +2101,15 @@ internal object MusicDriveDiffSync {
                                 val fileName = expectedDriveFileName(track)
                                 val ext = MusicDrivePolicy.extensionOf(localFile.name).ifEmpty { "ogg" }
                                 val newId = runCatching {
-                                    GoogleDriveClient.uploadFileDirect(
-                                        accessToken = accessToken,
-                                        folderId = folderId,
-                                        fileName = fileName,
-                                        mimeType = mimeTypeForExt(ext),
-                                        bytes = localFile.readBytes()
-                                    )
+                                    runDriveOp(app, gasUrl, gasToken) { token ->
+                                        GoogleDriveClient.uploadFileDirect(
+                                            accessToken = token,
+                                            folderId = folderId,
+                                            fileName = fileName,
+                                            mimeType = mimeTypeForExt(ext),
+                                            file = localFile
+                                        )
+                                    }
                                 }.getOrNull()
                                 if (!newId.isNullOrBlank()) {
                                     MusicLibraryStore.updateTrackDriveId(app, track.id, newId)
@@ -2067,7 +2137,9 @@ internal object MusicDriveDiffSync {
     }
 
     private suspend fun overwriteTrackDirect(
-        accessToken: String,
+        app: Context,
+        gasUrl: String,
+        gasToken: String,
         item: TrackDiffCandidate,
         tracker: SyncTransferTracker? = null,
         itemKey: String? = null
@@ -2077,24 +2149,25 @@ internal object MusicDriveDiffSync {
             return false
         }
         val ext = MusicDrivePolicy.extensionOf(localFile.name).ifEmpty { "ogg" }
-        val bytes = runCatching { localFile.readBytes() }.getOrNull() ?: return false
-        val totalBytes = bytes.size.toLong()
-        var sentBytes = 0L
+        val totalBytes = localFile.length()
         return runCatching {
-            GoogleDriveClient.overwriteFileDirect(
-                accessToken = accessToken,
-                fileId = item.remoteMeta.id,
-                fileName = item.expectedDriveName,
-                mimeType = mimeTypeForExt(ext),
-                bytes = bytes,
-                onBytesWritten = { delta ->
-                    tracker?.recordBytes(delta)
-                    sentBytes += delta
-                    if (!itemKey.isNullOrBlank()) {
-                        tracker?.updateItemProgress(itemKey, computeTransferPercent(sentBytes, totalBytes))
+            runDriveOp(app, gasUrl, gasToken) { token ->
+                var sentBytes = 0L
+                GoogleDriveClient.overwriteFileDirect(
+                    accessToken = token,
+                    fileId = item.remoteMeta.id,
+                    fileName = item.expectedDriveName,
+                    mimeType = mimeTypeForExt(ext),
+                    file = localFile,
+                    onBytesWritten = { delta ->
+                        tracker?.recordBytes(delta)
+                        sentBytes += delta
+                        if (!itemKey.isNullOrBlank()) {
+                            tracker?.updateItemProgress(itemKey, computeTransferPercent(sentBytes, totalBytes))
+                        }
                     }
-                }
-            )
+                )
+            }
             if (!itemKey.isNullOrBlank()) {
                 tracker?.updateItemProgress(itemKey, APPLY_STAGE_PCT)
             }
@@ -2227,8 +2300,8 @@ internal object MusicDriveDiffSync {
         if (DriveSessionCache.peekValid(app, gasUrl, gasToken) == null) {
             onProgress("Google Drive 認証中...")
         }
-        val accessToken = runCatching {
-            DriveSessionCache.acquire(app, gasUrl, gasToken).accessToken
+        runCatching {
+            DriveSessionCache.acquire(app, gasUrl, gasToken)
         }.getOrElse {
             return@withContext SyncPlanResult(failed = activeItems.size)
         }
@@ -2285,21 +2358,23 @@ internal object MusicDriveDiffSync {
                             // Stage 1: ネットワーク枠だけで高速ストリーム取得＋同時 MD5 計算し、完了即解放
                             val downloadedMd5 = netDlSem.withPermit {
                                 tracker?.taskStarted(taskLabel, itemKey)
-                                var receivedBytes = 0L
                                 runCatching {
-                                    val (file, md5) = GoogleDriveClient.downloadFileDirectWithMd5(
-                                        accessToken = accessToken,
-                                        fileId = remote.id,
-                                        destFile = audioFile,
-                                        computeMd5 = true,
-                                        onBytesRead = { delta ->
-                                            tracker?.recordBytes(delta)
-                                            receivedBytes += delta
-                                            val pct = computeTransferPercent(receivedBytes, remote.sizeBytes)
-                                            tracker?.updateItemProgress(itemKey, pct)
-                                        }
-                                    )
-                                    if (file.isFile && file.length() > 0L) md5 else null
+                                    runDriveOp(app, gasUrl, gasToken) { token ->
+                                        var receivedBytes = 0L
+                                        val (file, md5) = GoogleDriveClient.downloadFileDirectWithMd5(
+                                            accessToken = token,
+                                            fileId = remote.id,
+                                            destFile = audioFile,
+                                            computeMd5 = true,
+                                            onBytesRead = { delta ->
+                                                tracker?.recordBytes(delta)
+                                                receivedBytes += delta
+                                                val pct = computeTransferPercent(receivedBytes, remote.sizeBytes)
+                                                tracker?.updateItemProgress(itemKey, pct)
+                                            }
+                                        )
+                                        if (file.isFile && file.length() > 0L) md5 else null
+                                    }
                                 }.getOrNull()
                             }
 
@@ -2359,7 +2434,7 @@ internal object MusicDriveDiffSync {
                 context = app,
                 selected = localContentUpdates,
                 tracker = tracker,
-                accessTokenOverride = accessToken,
+                accessTokenOverride = null,
                 stageCleanup = StageCleanupMode.KEEP_FOR_CALLER,
                 onProgress = onProgress
             )
@@ -2370,83 +2445,21 @@ internal object MusicDriveDiffSync {
             }
         }
         if (localJacketOnlyUpdates.isNotEmpty()) {
-            val total = localJacketOnlyUpdates.size
-            var done = 0
-            tracker?.startPhase("クラウドのジャケットを端末へ反映中", total)
-            onProgress("クラウドのジャケットを反映中 (0/$total)...")
-            val stageDir = stageDir(app).apply { mkdirs() }
-            for (cand in localJacketOnlyUpdates) {
-                val itemKey = modifiedSyncKey(cand.track.id)
-                val taskLabel = "↓ ${shortTrackLabel(cand.track.title, cand.remoteMeta.name)}"
-                tracker?.taskStarted(taskLabel, itemKey)
-                val jacketMeta = cand.remoteJacketFile
-                var savedOk = false
-                if (jacketMeta != null) {
-                    var bytes = cand.stagedArtFile?.takeIf { it.isFile }?.let { runCatching { it.readBytes() }.getOrNull() }
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        tracker?.updateItemProgress(itemKey, PRESTAGED_READY_PCT)
-                    } else {
-                        val tmpFile = File(stageDir, "${cand.track.id}_apply_jacket.img")
-                        var receivedBytes = 0L
-                        val ok = runCatching {
-                            GoogleDriveClient.downloadFileDirect(
-                                accessToken = accessToken,
-                                fileId = jacketMeta.id,
-                                destFile = tmpFile,
-                                onBytesRead = { delta ->
-                                    tracker?.recordBytes(delta)
-                                    receivedBytes += delta
-                                    tracker?.updateItemProgress(
-                                        itemKey,
-                                        computeTransferPercent(receivedBytes, jacketMeta.sizeBytes)
-                                    )
-                                }
-                            )
-                            tmpFile.isFile && tmpFile.length() > 0L
-                        }.getOrDefault(false)
-                        if (ok) {
-                            bytes = runCatching { tmpFile.readBytes() }.getOrNull()
-                        }
-                    }
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        tracker?.updateItemProgress(itemKey, APPLY_STAGE_PCT)
-                        val artKey = "${cand.track.id}_${System.currentTimeMillis()}"
-                        val artDest = MusicLibraryStore.artFileFor(app, artKey)
-                        val thumbDest = MusicLibraryStore.thumbFileFor(app, artKey)
-                        val (savedArt, savedThumb) = MusicMetadataReader.saveArtFromBytes(
-                            bytes = bytes,
-                            artDestFile = artDest,
-                            thumbDestFile = thumbDest
-                        )
-                        if (savedArt != null) {
-                            deleteOldFile(cand.track.artPath, savedArt)
-                            deleteOldFile(cand.track.thumbPath, savedThumb)
-                            val resolvedMd5 = jacketMeta.md5Checksum.ifBlank { bytesMd5(bytes) }
-                            MusicLibraryStore.upsertTrack(
-                                app,
-                                cand.track.copy(
-                                    artPath = savedArt,
-                                    thumbPath = savedThumb,
-                                    artDriveFileId = jacketMeta.id,
-                                    artMd5 = resolvedMd5
-                                )
-                            )
-                            updatedLocal++
-                            savedOk = true
-                        }
-                    }
-                }
-                if (!savedOk) {
-                    failed.incrementAndGet()
-                }
-                tracker?.taskFinished(taskLabel, itemKey, success = savedOk)
-                done++
-                onProgress("クラウドのジャケットを反映中 ($done/$total)...")
+            val (jacketUpdated, jacketFailed) = applyJacketUpdates(
+                context = app,
+                updates = localJacketOnlyUpdates,
+                tracker = tracker,
+                onProgress = onProgress
+            )
+            updatedLocal += jacketUpdated
+            if (jacketFailed > 0) {
+                failed.addAndGet(jacketFailed)
             }
         }
         if (localNameOnlyUpdates.isNotEmpty()) {
             val total = localNameOnlyUpdates.size
             var done = 0
+            val nameBatch = ArrayList<MusicTrack>(total)
             tracker?.startPhase("クラウドの曲名を端末へ反映中", total)
             onProgress("クラウドの曲名を端末へ反映中 (0/$total)...")
             for (cand in localNameOnlyUpdates) {
@@ -2455,10 +2468,7 @@ internal object MusicDriveDiffSync {
                 tracker?.taskStarted(taskLabel, itemKey)
                 val remoteTitle = cand.remoteMeta.name.substringBeforeLast('.').trim()
                 val ok = if (remoteTitle.isNotEmpty()) {
-                    MusicLibraryStore.upsertTrack(
-                        app,
-                        cand.track.copy(title = remoteTitle, titleEditedLocally = false)
-                    )
+                    nameBatch.add(cand.track.copy(title = remoteTitle, titleEditedLocally = false))
                     updatedLocal++
                     true
                 } else {
@@ -2468,6 +2478,9 @@ internal object MusicDriveDiffSync {
                 tracker?.taskFinished(taskLabel, itemKey, success = ok)
                 done++
                 onProgress("クラウドの曲名を端末へ反映中 ($done/$total)...")
+            }
+            if (nameBatch.isNotEmpty()) {
+                MusicLibraryStore.upsertTracksBatch(app, nameBatch, triggerAutoBackup = false)
             }
         }
 
@@ -2491,7 +2504,9 @@ internal object MusicDriveDiffSync {
                             tracker?.updateItemProgress(itemKey, META_OP_PROGRESS_PCT)
                             val targetName = expectedDriveFileName(cand.track)
                             val ok = runCatching {
-                                GoogleDriveClient.renameFileDirect(accessToken, cand.remoteMeta.id, targetName)
+                                runDriveOp(app, gasUrl, gasToken) { token ->
+                                    GoogleDriveClient.renameFileDirect(token, cand.remoteMeta.id, targetName)
+                                }
                                 true
                             }.getOrDefault(false)
                             if (ok) {
@@ -2530,7 +2545,9 @@ internal object MusicDriveDiffSync {
                             tracker?.taskStarted(taskLabel, itemKey)
                             tracker?.updateItemProgress(itemKey, META_OP_PROGRESS_PCT)
                             val ok = runCatching {
-                                GoogleDriveClient.trashFileDirect(accessToken, remote.id)
+                                runDriveOp(app, gasUrl, gasToken) { token ->
+                                    GoogleDriveClient.trashFileDirect(token, remote.id)
+                                }
                                 true
                             }.getOrDefault(false)
                             if (ok) {
@@ -2566,15 +2583,19 @@ internal object MusicDriveDiffSync {
             }
             val parentId = targetFolderId?.takeIf { it.isNotBlank() } ?: return null
             val folderId = runCatching {
-                GoogleDriveClient.ensureSubfolderDirect(
-                    accessToken = accessToken,
-                    parentFolderId = parentId,
-                    defaultName = JACKET_FOLDER_DEFAULT_NAME,
-                    aliasNames = JACKET_FOLDER_ALIASES
-                )
+                runDriveOp(app, gasUrl, gasToken) { token ->
+                    GoogleDriveClient.ensureSubfolderDirect(
+                        accessToken = token,
+                        parentFolderId = parentId,
+                        defaultName = JACKET_FOLDER_DEFAULT_NAME,
+                        aliasNames = JACKET_FOLDER_ALIASES
+                    )
+                }
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
             val existing = runCatching {
-                GoogleDriveClient.listFolderFileMetaDirect(accessToken, folderId)
+                runDriveOp(app, gasUrl, gasToken) { token ->
+                    GoogleDriveClient.listFolderFileMetaDirect(token, folderId)
+                }
             }.getOrDefault(emptyList())
             synchronized(jacketIndexLock) {
                 jacketFolderCache[0] = folderId
@@ -2607,26 +2628,28 @@ internal object MusicDriveDiffSync {
             }
             val cleanTitle = track.title.trim().replace(INVALID_FILENAME_CHARS, "_").ifEmpty { track.id }
             val fileName = "$cleanTitle.jpg"
-            var sentBytes = 0L
             val totalBytes = bytes.size.toLong()
             val uploadedId = runCatching {
-                GoogleDriveClient.uploadFileDirect(
-                    accessToken = accessToken,
-                    folderId = jacketFolderId,
-                    fileName = fileName,
-                    mimeType = MIME_IMAGE_JPEG,
-                    bytes = bytes,
-                    onBytesWritten = { delta ->
-                        tracker?.recordBytes(delta)
-                        sentBytes += delta
-                        if (itemKey != null) {
-                            tracker?.updateItemProgress(
-                                itemKey,
-                                computeTransferPercent(sentBytes, totalBytes)
-                            )
+                runDriveOp(app, gasUrl, gasToken) { token ->
+                    var sentBytes = 0L
+                    GoogleDriveClient.uploadFileDirect(
+                        accessToken = token,
+                        folderId = jacketFolderId,
+                        fileName = fileName,
+                        mimeType = MIME_IMAGE_JPEG,
+                        bytes = bytes,
+                        onBytesWritten = { delta ->
+                            tracker?.recordBytes(delta)
+                            sentBytes += delta
+                            if (itemKey != null) {
+                                tracker?.updateItemProgress(
+                                    itemKey,
+                                    computeTransferPercent(sentBytes, totalBytes)
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
             synchronized(jacketIndexLock) {
                 jacketMd5Index[md5] = uploadedId
@@ -2688,7 +2711,7 @@ internal object MusicDriveDiffSync {
                             val itemKey = modifiedSyncKey(cand.track.id)
                             val taskLabel = "↑ ${shortTrackLabel(cand.track.title, cand.remoteMeta.name)}"
                             tracker?.taskStarted(taskLabel, itemKey)
-                            val ok = overwriteTrackDirect(accessToken, cand, tracker, itemKey)
+                            val ok = overwriteTrackDirect(app, gasUrl, gasToken, cand, tracker, itemKey)
                             if (ok) {
                                 if (cand.track.titleEditedLocally) {
                                     MusicLibraryStore.upsertTrack(app, cand.track.copy(titleEditedLocally = false))
@@ -2706,7 +2729,7 @@ internal object MusicDriveDiffSync {
             }
         }
 
-        // 5. 端末 → Drive（端末のみ曲の新規アップロード＋単体ジャケット同時送信）
+        // 5. 端末 → Drive（端末のみ曲の 64KB ストリーミング新規アップロード＋単体ジャケット同時送信）
         val uploads = activeItems
             .filter { it.kind == SyncItemKind.PHONE_ONLY && it.action == SyncAction.PHONE_TO_DRIVE }
             .mapNotNull { it.phoneTrack }
@@ -2737,17 +2760,16 @@ internal object MusicDriveDiffSync {
                                 val ok = if (localFile.isFile) {
                                     val fileName = expectedDriveFileName(track)
                                     val ext = MusicDrivePolicy.extensionOf(localFile.name).ifEmpty { "ogg" }
-                                    val bytes = runCatching { localFile.readBytes() }.getOrNull()
-                                    val newId = if (bytes != null) {
-                                        var sentBytes = 0L
-                                        val totalBytes = bytes.size.toLong()
-                                        runCatching {
+                                    val totalBytes = localFile.length()
+                                    val newId = runCatching {
+                                        runDriveOp(app, gasUrl, gasToken) { token ->
+                                            var sentBytes = 0L
                                             GoogleDriveClient.uploadFileDirect(
-                                                accessToken = accessToken,
+                                                accessToken = token,
                                                 folderId = targetFolderId,
                                                 fileName = fileName,
                                                 mimeType = mimeTypeForExt(ext),
-                                                bytes = bytes,
+                                                file = localFile,
                                                 onBytesWritten = { delta ->
                                                     tracker?.recordBytes(delta)
                                                     sentBytes += delta
@@ -2757,10 +2779,8 @@ internal object MusicDriveDiffSync {
                                                     )
                                                 }
                                             )
-                                        }.getOrNull()
-                                    } else {
-                                        null
-                                    }
+                                        }
+                                    }.getOrNull()
                                     if (!newId.isNullOrBlank()) {
                                         tracker?.updateItemProgress(itemKey, APPLY_STAGE_PCT)
                                         MusicLibraryStore.updateTrackDriveId(app, track.id, newId)
@@ -2796,7 +2816,7 @@ internal object MusicDriveDiffSync {
         if (downloadedNew.get() > 0 || updatedLocal > 0) {
             MusicPlayerController.syncLibrary(MusicLibraryStore.snapshot.value.tracks)
         }
-        clearStage(app)
+        clearStageInternal(app, StagePurgeScope.NON_LATEST_ONLY)
         SyncPlanResult(
             downloadedNew = downloadedNew.get(),
             updatedLocal = updatedLocal,
@@ -2806,6 +2826,153 @@ internal object MusicDriveDiffSync {
             trashedDrive = trashedDrive.get(),
             failed = failed.get()
         )
+    }
+
+    /** クラウドの単体ジャケット更新を並列取得＋バッチコミットで端末へ反映する */
+    internal suspend fun applyJacketUpdates(
+        context: Context,
+        updates: List<TrackDiffCandidate>,
+        tracker: SyncTransferTracker? = null,
+        onProgress: ((String) -> Unit)? = null,
+        jacketDownloader: (suspend (DriveFileMeta, File, (Long) -> Unit) -> Boolean)? = null
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        if (updates.isEmpty()) {
+            return@withContext 0 to 0
+        }
+        val (gasUrl, gasToken) = MusicLibraryStore.loadDriveSyncConfig(app)
+        val workStageDir = createSessionStageDir(app, "jacket_apply")
+        retainStageDir(workStageDir)
+
+        val netDlSem = Semaphore(DOWNLOAD_NET_PARALLELISM)
+        val parseSem = Semaphore(METADATA_PARSE_PARALLELISM)
+        val total = updates.size
+        val done = AtomicInteger(0)
+        val updated = AtomicInteger(0)
+        val failed = AtomicInteger(0)
+        val pendingLock = Any()
+        val pendingCommit = ArrayList<MusicTrack>(INCREMENTAL_COMMIT_BATCH)
+
+        fun flushPending() {
+            val batch: List<MusicTrack>
+            synchronized(pendingLock) {
+                if (pendingCommit.isEmpty()) {
+                    return
+                }
+                batch = ArrayList(pendingCommit)
+                pendingCommit.clear()
+            }
+            MusicLibraryStore.upsertTracksBatch(app, batch, triggerAutoBackup = false)
+        }
+
+        val effectiveDownloader: suspend (DriveFileMeta, File, (Long) -> Unit) -> Boolean =
+            jacketDownloader ?: { meta, destFile, onBytesRead ->
+                runDriveOp(app, gasUrl, gasToken) { token ->
+                    GoogleDriveClient.downloadFileDirect(
+                        accessToken = token,
+                        fileId = meta.id,
+                        destFile = destFile,
+                        onBytesRead = onBytesRead
+                    )
+                }
+                destFile.isFile && destFile.length() > 0L
+            }
+
+        tracker?.startPhase("クラウドのジャケットを端末へ並列反映中", total)
+        onProgress?.invoke("クラウドのジャケットを反映中 (0/$total)...")
+        try {
+            coroutineScope {
+                updates.map { cand ->
+                    async(Dispatchers.IO) {
+                        val itemKey = modifiedSyncKey(cand.track.id)
+                        val taskLabel = "↓ ${shortTrackLabel(cand.track.title, cand.remoteMeta.name)}"
+                        val jacketMeta = cand.remoteJacketFile
+                        var savedTrack: MusicTrack? = null
+                        if (jacketMeta != null) {
+                            val preStagedBytes = cand.stagedArtFile?.takeIf { it.isFile }?.let {
+                                runCatching { it.readBytes() }.getOrNull()
+                            }
+                            val bytes = if (preStagedBytes != null && preStagedBytes.isNotEmpty()) {
+                                tracker?.taskStarted(taskLabel, itemKey)
+                                tracker?.updateItemProgress(itemKey, PRESTAGED_READY_PCT)
+                                preStagedBytes
+                            } else {
+                                netDlSem.withPermit {
+                                    tracker?.taskStarted(taskLabel, itemKey)
+                                    val tmpFile = File(workStageDir, "${cand.track.id}_apply_jacket.img")
+                                    var receivedBytes = 0L
+                                    val ok = runCatching {
+                                        effectiveDownloader(jacketMeta, tmpFile) { delta ->
+                                            tracker?.recordBytes(delta)
+                                            receivedBytes += delta
+                                            tracker?.updateItemProgress(
+                                                itemKey,
+                                                computeTransferPercent(receivedBytes, jacketMeta.sizeBytes)
+                                            )
+                                        }
+                                    }.getOrDefault(false)
+                                    if (ok) {
+                                        runCatching { tmpFile.readBytes() }.getOrNull()
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                tracker?.updateItemProgress(itemKey, APPLY_STAGE_PCT)
+                                savedTrack = parseSem.withPermit {
+                                    val artKey = "${cand.track.id}_${System.currentTimeMillis()}_${stageSeq.incrementAndGet()}"
+                                    val artDest = MusicLibraryStore.artFileFor(app, artKey)
+                                    val thumbDest = MusicLibraryStore.thumbFileFor(app, artKey)
+                                    val (savedArt, savedThumb) = MusicMetadataReader.saveArtFromBytes(
+                                        bytes = bytes,
+                                        artDestFile = artDest,
+                                        thumbDestFile = thumbDest
+                                    )
+                                    if (savedArt != null) {
+                                        deleteOldFile(cand.track.artPath, savedArt)
+                                        deleteOldFile(cand.track.thumbPath, savedThumb)
+                                        val resolvedMd5 = jacketMeta.md5Checksum.ifBlank { bytesMd5(bytes) }
+                                        cand.track.copy(
+                                            artPath = savedArt,
+                                            thumbPath = savedThumb,
+                                            artDriveFileId = jacketMeta.id,
+                                            artMd5 = resolvedMd5
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }
+                        } else {
+                            tracker?.taskStarted(taskLabel, itemKey)
+                        }
+
+                        if (savedTrack != null) {
+                            updated.incrementAndGet()
+                            val shouldFlush = synchronized(pendingLock) {
+                                pendingCommit.add(savedTrack)
+                                pendingCommit.size >= INCREMENTAL_COMMIT_BATCH
+                            }
+                            if (shouldFlush) {
+                                flushPending()
+                            }
+                        } else {
+                            failed.incrementAndGet()
+                        }
+                        tracker?.taskFinished(taskLabel, itemKey, success = savedTrack != null)
+                        val n = done.incrementAndGet()
+                        onProgress?.invoke("クラウドのジャケットを反映中 ($n/$total)...")
+                    }
+                }.awaitAll()
+            }
+        } finally {
+            withContext(NonCancellable) {
+                flushPending()
+                releaseAndDeleteStageDirs(setOf(workStageDir))
+            }
+        }
+        updated.get() to failed.get()
     }
 
     private suspend fun buildDownloadedTrack(
@@ -2860,14 +3027,113 @@ internal object MusicDriveDiffSync {
         else -> "application/octet-stream"
     }
 
+    private enum class StagePurgeScope {
+        ALL_UNPROTECTED,
+        NON_LATEST_ONLY
+    }
+
+    /** 実行中同期が参照しているステージング領域を保護しつつ、不要な一時ファイルのみ掃除する */
     fun clearStage(context: Context) {
+        clearStageInternal(context.applicationContext, StagePurgeScope.ALL_UNPROTECTED)
+    }
+
+    private fun clearStageInternal(app: Context, scope: StagePurgeScope) {
         runCatching {
-            val dir = stageDir(context.applicationContext)
-            if (dir.exists()) {
-                dir.deleteRecursively()
+            val root = stageDir(app)
+            if (!root.exists()) {
+                return
+            }
+            val (protectedPaths, latestScan) = synchronized(sessionLock) {
+                HashSet(protectedStageCounts.keys) to latestScanStagePath
+            }
+            val children = root.listFiles().orEmpty()
+            for (child in children) {
+                val path = canonicalPathSafe(child)
+                if (path in protectedPaths) {
+                    continue
+                }
+                if (scope == StagePurgeScope.NON_LATEST_ONLY && path == latestScan) {
+                    continue
+                }
+                child.deleteRecursively()
+            }
+            if (root.listFiles().isNullOrEmpty() && protectedPaths.isEmpty()) {
+                root.delete()
             }
         }
     }
+
+    internal fun createSessionStageDir(app: Context, prefix: String): File {
+        val dir = File(stageDir(app), "${prefix}_${System.currentTimeMillis()}_${stageSeq.incrementAndGet()}")
+        dir.mkdirs()
+        return dir
+    }
+
+    internal fun retainStageDir(dir: File) {
+        synchronized(sessionLock) {
+            retainStageDirLocked(dir)
+        }
+    }
+
+    internal fun releaseStageDir(dir: File) {
+        synchronized(sessionLock) {
+            releaseStageDirLocked(dir)
+        }
+    }
+
+    private fun retainStageDirLocked(dir: File) {
+        val path = canonicalPathSafe(dir)
+        protectedStageCounts[path] = (protectedStageCounts[path] ?: 0) + 1
+    }
+
+    private fun releaseStageDirLocked(dir: File): Boolean {
+        val path = canonicalPathSafe(dir)
+        val next = (protectedStageCounts[path] ?: 0) - 1
+        if (next <= 0) {
+            protectedStageCounts.remove(path)
+            return true
+        }
+        protectedStageCounts[path] = next
+        return false
+    }
+
+    private fun releaseAndDeleteStageDirs(dirs: Set<File>) {
+        if (dirs.isEmpty()) {
+            return
+        }
+        val toDelete = ArrayList<File>(dirs.size)
+        synchronized(sessionLock) {
+            for (dir in dirs) {
+                val droppedToZero = releaseStageDirLocked(dir)
+                if (droppedToZero && canonicalPathSafe(dir) != latestScanStagePath) {
+                    toDelete.add(dir)
+                }
+            }
+        }
+        for (dir in toDelete) {
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    private fun collectStageDirsForItems(app: Context, items: List<UnifiedSyncItem>): Set<File> {
+        val rootPath = canonicalPathSafe(stageDir(app))
+        val out = LinkedHashSet<File>()
+        for (item in items) {
+            val cand = item.diffCandidate ?: continue
+            val files = listOfNotNull(cand.stagedAudioFile, cand.stagedArtFile, cand.stagedThumbFile)
+            for (f in files) {
+                val parent = f.parentFile ?: continue
+                val parentPath = canonicalPathSafe(parent)
+                if (parentPath != rootPath && parentPath.startsWith("$rootPath${File.separator}")) {
+                    out.add(parent)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun canonicalPathSafe(file: File): String =
+        runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
 
     private fun stageDir(app: Context): File = File(app.cacheDir, DIR_STAGE)
 

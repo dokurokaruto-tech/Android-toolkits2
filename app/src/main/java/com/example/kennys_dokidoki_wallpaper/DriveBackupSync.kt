@@ -598,7 +598,7 @@ internal object DriveBackupSync {
                 }.onFailure { Log.w(TAG, "Auto snapshot sync failed: ${it.message}") }
             }
         }
-        ensureBackgroundMediaWorker(app)
+        // メタデータ更新時は軽量スナップショットのみ同期し、重いメディア Vault 全走査は起動しない
     }
 
     private fun ensureBackgroundMediaWorker(app: Context) {

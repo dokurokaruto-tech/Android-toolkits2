@@ -9,6 +9,9 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 enum class SilenceUpdateMode {
@@ -33,13 +36,17 @@ object MusicLibraryStore {
     private const val KEY_GAS_URL = "gas_web_app_url"
     private const val KEY_GAS_TOKEN = "gas_secret_token"
     private const val PERSIST_THREAD_NAME = "MusicLibraryPersist"
+    private const val PERSIST_DEBOUNCE_MS = 800L
 
     private val lock = Any()
+    private val persistLock = Any()
     private var loaded = false
-    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+    private val persistExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, PERSIST_THREAD_NAME).apply { isDaemon = true }
     }
     private val pendingPersist = AtomicReference<Pair<Context, MusicLibrarySnapshot>?>(null)
+    private var scheduledPersist: ScheduledFuture<*>? = null
+    private val persistWriteCount = AtomicInteger(0)
 
     private val _snapshot = MutableStateFlow(MusicLibrarySnapshot())
     val snapshot: StateFlow<MusicLibrarySnapshot> = _snapshot.asStateFlow()
@@ -60,6 +67,8 @@ object MusicLibraryStore {
     fun reloadFromStorage(context: Context) {
         val app = context.applicationContext
         synchronized(lock) {
+            // リロード前に未書き出しの遅延保存を破棄し、復元済み library.json の古い値での上書きを防ぐ
+            cancelPendingPersist()
             loadFromDiskLocked(app)
             loaded = true
         }
@@ -617,6 +626,7 @@ object MusicLibraryStore {
         val target = _snapshot.value.tracks.firstOrNull { it.id == trackId }
         if (target != null) {
             runCatching { File(target.localPath).delete() }
+            MusicFileHashCache.removePath(target.localPath)
             target.artPath?.let { path -> runCatching { File(path).delete() } }
             target.thumbPath?.let { path -> runCatching { File(path).delete() } }
         }
@@ -775,19 +785,48 @@ object MusicLibraryStore {
         }
     }
 
+    // 連続更新（無音解析・再生履歴・一括編集）を 800ms デバウンスで 1 回の書込へ合流させる
     private fun enqueuePersist(app: Context, snapshot: MusicLibrarySnapshot) {
-        val prev = pendingPersist.getAndSet(app to snapshot)
-        if (prev != null) {
-            return
+        pendingPersist.set(app to snapshot)
+        synchronized(persistLock) {
+            scheduledPersist?.cancel(false)
+            scheduledPersist = persistExecutor.schedule(
+                { drainPendingPersist() },
+                PERSIST_DEBOUNCE_MS,
+                TimeUnit.MILLISECONDS
+            )
         }
-        persistExecutor.execute {
-            while (true) {
-                val item = pendingPersist.getAndSet(null) ?: break
-                runCatching {
-                    val json = serializeSnapshot(item.second)
-                    AtomicFiles.writeUtf8(libraryFile(item.first), json)
-                    AtomicFiles.writeUtf8(libraryBackupFile(item.first), json)
-                }
+    }
+
+    /** 遅延中のディスク保存を即座に確定させる（テスト・明示フラッシュ用） */
+    internal fun flushPersistNow() {
+        synchronized(persistLock) {
+            scheduledPersist?.cancel(false)
+            scheduledPersist = null
+        }
+        runCatching {
+            persistExecutor.submit { drainPendingPersist() }.get()
+        }
+    }
+
+    internal fun persistWriteCountForTest(): Int = persistWriteCount.get()
+
+    private fun cancelPendingPersist() {
+        pendingPersist.set(null)
+        synchronized(persistLock) {
+            scheduledPersist?.cancel(false)
+            scheduledPersist = null
+        }
+    }
+
+    private fun drainPendingPersist() {
+        while (true) {
+            val item = pendingPersist.getAndSet(null) ?: break
+            runCatching {
+                val json = serializeSnapshot(item.second)
+                AtomicFiles.writeUtf8(libraryFile(item.first), json)
+                AtomicFiles.writeUtf8(libraryBackupFile(item.first), json)
+                persistWriteCount.incrementAndGet()
             }
         }
     }

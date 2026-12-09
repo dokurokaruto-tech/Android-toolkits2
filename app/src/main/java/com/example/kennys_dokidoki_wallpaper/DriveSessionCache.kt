@@ -1,9 +1,11 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -126,6 +128,36 @@ internal object DriveSessionCache {
         }
     }
 
+    /**
+     * 401 時のトークン自動再取得に加え、429 / 5xx / 403 レート制限 / タイムアウト時は
+     * 指数バックオフで自動再試行する。大量並列転送の中断耐性を高める。
+     */
+    suspend fun <T> withRetryableSession(
+        context: Context,
+        webAppUrl: String,
+        token: String,
+        maxTransientRetries: Int = DriveSessionCachePolicy.MAX_TRANSIENT_RETRIES,
+        delayFn: suspend (Long) -> Unit = { delay(it) },
+        block: suspend (DriveDirectSession) -> T
+    ): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return withValidSession(context, webAppUrl, token, block)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (exc: Exception) {
+                val canRetry = attempt < maxTransientRetries &&
+                    DriveSessionCachePolicy.isTransientRetryableError(exc)
+                if (!canRetry) {
+                    throw exc
+                }
+                delayFn(DriveSessionCachePolicy.retryDelayMs(attempt))
+                attempt++
+            }
+        }
+    }
+
     /** 起動時・フォアグラウンド復帰時に期限切れまたは残り10分未満のときだけ裏で1回認証を済ませる */
     fun warmUpInBackground(context: Context) {
         val app = context.applicationContext
@@ -148,6 +180,7 @@ internal object DriveSessionCache {
             cachedEntry = null
             memoryLoaded = true
         }
+        GoogleDriveClient.invalidateFolderCache()
         app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_STORED_SESSION)

@@ -45,7 +45,18 @@ internal object MusicFileHashCache {
             }
             val raw = runCatching { AtomicFiles.readUtf8(cacheFile(context)) }.getOrNull()
             if (!raw.isNullOrBlank()) {
-                entries.putAll(decode(raw))
+                val decoded = decode(raw)
+                var pruned = false
+                for ((path, hash) in decoded) {
+                    if (File(path).isFile) {
+                        entries[path] = hash
+                    } else {
+                        pruned = true
+                    }
+                }
+                if (pruned) {
+                    dirty.set(true)
+                }
             }
             loaded = true
         }
@@ -105,8 +116,25 @@ internal object MusicFileHashCache {
         flushIfDirty(context)
     }
 
-    /** メモリ上のキャッシュ更新があれば 1 回だけディスクへ原子的に書き出す */
+    /** 削除済みトラック等のパスをキャッシュから即時除外する */
+    fun removePath(path: String) {
+        if (path.isBlank()) {
+            return
+        }
+        if (entries.remove(path) != null) {
+            dirty.set(true)
+        }
+    }
+
+    /** 既にディスク上に存在しないファイルのキャッシュ項目を掃除する */
+    fun pruneMissing(context: Context): Int {
+        ensureLoaded(context)
+        return pruneMissingInMemory()
+    }
+
+    /** メモリ上のキャッシュ更新があれば存在しないファイルを掃除した上でディスクへ原子的に書き出す */
     fun flushIfDirty(context: Context) {
+        pruneMissingInMemory()
         if (!dirty.compareAndSet(true, false)) {
             return
         }
@@ -114,6 +142,22 @@ internal object MusicFileHashCache {
         runCatching {
             AtomicFiles.writeUtf8(cacheFile(context), encode(snapshot))
         }
+    }
+
+    private fun pruneMissingInMemory(): Int {
+        var removed = 0
+        val iter = entries.keys.iterator()
+        while (iter.hasNext()) {
+            val path = iter.next()
+            if (!File(path).isFile) {
+                iter.remove()
+                removed++
+            }
+        }
+        if (removed > 0) {
+            dirty.set(true)
+        }
+        return removed
     }
 
     fun encode(map: Map<String, CachedFileHash>): String {
