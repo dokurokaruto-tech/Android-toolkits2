@@ -96,7 +96,7 @@ class MusicSyncForegroundService : Service() {
             val tel = state.telemetry
             val title = tel.phaseTitle.ifBlank { "Google Drive と音楽を同期中..." }
             val detail = state.progressMessage.ifBlank { tel.detailMessage.ifBlank { "同期を準備しています..." } }
-            val hasDeterminate = tel.totalTasks > 0
+            val hasDeterminate = tel.totalCount > 0
 
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
@@ -115,8 +115,8 @@ class MusicSyncForegroundService : Service() {
                 )
 
             if (hasDeterminate) {
-                val max = tel.totalTasks.coerceAtLeast(1)
-                val cur = tel.completedTasks.coerceIn(0, max)
+                val max = tel.totalCount.coerceAtLeast(1)
+                val cur = tel.completedCount.coerceIn(0, max)
                 builder.setProgress(max, cur, false)
             } else {
                 builder.setProgress(0, 0, true)

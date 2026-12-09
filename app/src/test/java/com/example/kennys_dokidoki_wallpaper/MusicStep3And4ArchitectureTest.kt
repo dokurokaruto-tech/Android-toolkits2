@@ -111,7 +111,7 @@ class MusicStep3And4ArchitectureTest {
             DriveSessionCache.sessionFetcher = { _, _ ->
                 DriveDirectSession(
                     accessToken = "ya29.super-secret-oauth-token",
-                    folderId = "folder_1",
+                    folderIds = emptyMap(),
                     expiresAtMs = System.currentTimeMillis() + 3_600_000L
                 )
             }
@@ -138,8 +138,8 @@ class MusicStep3And4ArchitectureTest {
                 running = true,
                 phaseTitle = "音声ファイルをアップロード中...",
                 detailMessage = "3 / 10 曲を送信中...",
-                totalTasks = 10,
-                completedTasks = 3
+                totalCount = 10,
+                completedCount = 3
             )
         )
         val notification = MusicSyncForegroundService.buildSyncNotification(context, state)
@@ -162,8 +162,8 @@ class MusicStep3And4ArchitectureTest {
 
             val item = UnifiedSyncItem(
                 kind = SyncItemKind.DRIVE_ONLY,
-                driveOnlyFile = DriveFileMeta(id = "f1", name = "song.ogg", md5Checksum = "abc", sizeBytes = 1024L),
-                action = SyncAction.CLOUD_TO_PHONE
+                remoteMeta = DriveFileMeta(id = "f1", name = "song.ogg", md5Checksum = "abc", sizeBytes = 1024L),
+                action = SyncAction.DRIVE_TO_PHONE
             )
             val started = MusicDriveDiffSync.startBackgroundSync(
                 context = context,

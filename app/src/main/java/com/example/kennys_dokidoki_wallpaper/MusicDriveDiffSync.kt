@@ -232,6 +232,7 @@ internal object MusicDriveDiffSync {
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
+    private val stageSeq = AtomicInteger(0)
     private var activeSyncJob: Job? = null
     private data class QueuedMusicBatch(
         val items: List<UnifiedSyncItem>,
@@ -1745,7 +1746,7 @@ internal object MusicDriveDiffSync {
                 }.awaitAll()
             }
         } finally {
-            withContext(NonCancellable) {
+            withContext<Unit>(NonCancellable) {
                 flushPendingTracks()
                 releaseAndDeleteStageDirs(setOf(workStageDir))
             }
@@ -3076,12 +3077,18 @@ internal object MusicDriveDiffSync {
         MusicSyncStageManager.clear(context.applicationContext, StagePurgeScope.ALL_UNPROTECTED)
     }
 
+    internal fun clearStageInternal(context: Context, scope: StagePurgeScope) {
+        MusicSyncStageManager.clear(context.applicationContext, scope)
+    }
+
     internal fun createSessionStageDir(app: Context, prefix: String): File =
         MusicSyncStageManager.createDir(app, prefix)
 
     internal fun retainStageDir(dir: File) = MusicSyncStageManager.retain(dir)
 
     internal fun releaseStageDir(dir: File) = MusicSyncStageManager.release(dir)
+
+    internal fun releaseAndDeleteStageDirs(dirs: Set<File>) = MusicSyncStageManager.releaseAndDelete(dirs)
 
     private fun deleteOldFile(oldPath: String?, newPath: String?) {
         if (!oldPath.isNullOrBlank() && oldPath != newPath) {
