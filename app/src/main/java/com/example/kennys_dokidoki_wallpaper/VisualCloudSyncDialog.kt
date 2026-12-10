@@ -753,6 +753,14 @@ internal object VisualCloudSyncDialog {
                     throw ce
                 } catch (e: Exception) {
                     VisualDiffScanResult(
+                        items = emptyList(),
+                        localImageCount = 0,
+                        cloudImageCount = 0,
+                        syncedImageCount = 0,
+                        localTagCount = 0,
+                        cloudTagCount = 0,
+                        localChatCount = 0,
+                        cloudChatCount = 0,
                         errorMessage = "スキャン中にエラーが発生しました: ${e.message ?: e.javaClass.simpleName}"
                     )
                 }
