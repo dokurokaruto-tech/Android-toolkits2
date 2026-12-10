@@ -1129,6 +1129,7 @@ internal object VisualCloudDiffSync {
         val managedFileNames = HashSet<String>()
         val managedCanonicalKeys = HashSet<String>()
         val managedBaseNames = HashSet<String>()
+        var managedDirPrefixes: List<String> = emptyList()
 
         val localThreeJsWorks = coroutineScope {
             val sessionDef = async(Dispatchers.IO) {
@@ -1192,7 +1193,9 @@ internal object VisualCloudDiffSync {
                     ThreeJsWorkStore.workFileForSync(app, it.id) != null
                 }
                 localThreeJsIds = works.map { it.id }.toHashSet()
-                for (visualDir in ManagedVisualStorage.managedImageDirs(app)) {
+                val dirs = ManagedVisualStorage.managedImageDirs(app)
+                managedDirPrefixes = buildManagedDirPrefixesFromDirs(dirs)
+                for (visualDir in dirs) {
                     visualDir.listFiles()?.forEach { f ->
                         if (f.isFile && f.length() > 0L) {
                             managedFileNames.add(f.name)
@@ -1268,10 +1271,11 @@ internal object VisualCloudDiffSync {
 
         // 案C: ローカルの未送信候補（manifest未登録の管理画像）をネットワーク待ち0秒で先行表示
         if (manifestObj.length() > 0) {
+            val tInstant = profiler.now()
             val instantUnuploaded = ArrayList<VisualSyncItem>()
             for (entry in localImages) {
                 val uriStr = entry.uri.toString()
-                if (!ManagedVisualStorage.isManagedUri(app, entry.uri)) continue
+                if (!isManagedUriFast(entry.uri, managedDirPrefixes)) continue
                 if (manifestObj.optJSONObject(uriStr) != null) continue
                 val displayName = extractDisplayNameFast(app, entry.uri, isManaged = true)
                 instantUnuploaded.add(
@@ -1291,6 +1295,7 @@ internal object VisualCloudDiffSync {
                 }
                 emitPartialUpdate()
             }
+            profiler.record("起動: 未送信候補の先行抽出", tInstant, "${instantUnuploaded.size}件")
         }
 
         coroutineScope {
@@ -1640,6 +1645,7 @@ internal object VisualCloudDiffSync {
                 // 管理フォルダ内の全ファイルMD5セットを構築（キャッシュ未登録分のみ4並列で高速計算）
                 val tMd5 = profiler.now()
                 val managedMd5Set = HashSet<String>()
+                val managedMd5ByPath = HashMap<String, String>()
                 val managedFilesList = ArrayList<File>()
                 for (visualDir in ManagedVisualStorage.managedImageDirs(app)) {
                     visualDir.listFiles()?.forEach { f ->
@@ -1653,6 +1659,7 @@ internal object VisualCloudDiffSync {
                     val cached = fileHashCache[f.absolutePath]
                     if (cached != null && cached.size == f.length() && cached.lastModified == f.lastModified()) {
                         managedMd5Set.add(cached.md5)
+                        managedMd5ByPath[f.absolutePath] = cached.md5
                     } else {
                         uncachedFiles.add(f)
                     }
@@ -1670,17 +1677,19 @@ internal object VisualCloudDiffSync {
                                     if (done % 25 == 0 || done == totalUncached) {
                                         onProgress("新規画像のハッシュを計算中 ($done / $totalUncached 枚)...")
                                     }
-                                    md5
+                                    f.absolutePath to md5
                                 }
                             }
                         }.awaitAll()
                     }
-                    for (md5 in md5Results) {
+                    for ((path, md5) in md5Results) {
                         if (!md5.isNullOrBlank()) {
                             managedMd5Set.add(md5)
+                            managedMd5ByPath[path] = md5
                         }
                     }
                 }
+                profiler.record("並列: ローカルMD5テーブル構築", tMd5, "全${managedFilesList.size}件/新規計算${uncachedFiles.size}件")
 
                 // ローカル管理画像の2ハッシュ照合テーブルを準備
                 data class PreparedLocalImg(
@@ -1704,7 +1713,7 @@ internal object VisualCloudDiffSync {
 
                 for (entry in localImages) {
                     val uriStr = entry.uri.toString()
-                    val isManaged = ManagedVisualStorage.isManagedUri(app, entry.uri)
+                    val isManaged = isManagedUriFast(entry.uri, managedDirPrefixes)
                     val recObj = manifestObj.optJSONObject(uriStr)
                     val mappedCloudName = recObj?.optString("fileName").orEmpty()
                     val displayName = extractDisplayNameFast(app, entry.uri, isManaged)
@@ -1713,8 +1722,13 @@ internal object VisualCloudDiffSync {
                         ImageTimestampPolicy.extractTimestampMs(displayName)
                     ).orEmpty()
                     val canonicalKey = canonicalImageMatchKey(displayName)
-                    val localFile = if (isManaged) resolveLocalFile(app, entry.uri) else null
-                    val imageMd5 = localFile?.let { getOrComputeFileMd5(it) }
+                    val imageMd5 = if (isManaged) {
+                        val directPath = entry.uri.path
+                        (if (!directPath.isNullOrBlank()) managedMd5ByPath[directPath] ?: fileHashCache[directPath]?.md5 else null)
+                            ?: resolveLocalFile(app, entry.uri)?.let { getOrComputeFileMd5(it) }
+                    } else {
+                        null
+                    }
                     if (!imageMd5.isNullOrBlank()) {
                         managedMd5Set.add(imageMd5)
                     }
@@ -3883,11 +3897,17 @@ internal object VisualCloudDiffSync {
         ensureFileHashCacheLoaded(app)
         val manifestObj = DriveBackupSync.exportManifestJson(app)
         val localImages = DataManager.allImages.toList()
+        val managedDirPrefixes = buildManagedDirPrefixesFromDirs(ManagedVisualStorage.managedImageDirs(app))
         val itemsArr = JSONArray()
         for (entry in localImages) {
-            val isManaged = ManagedVisualStorage.isManagedUri(app, entry.uri)
-            val file = if (isManaged) resolveLocalFile(app, entry.uri) else null
-            val md5 = file?.let { getOrComputeFileMd5(it) }
+            val isManaged = isManagedUriFast(entry.uri, managedDirPrefixes)
+            val md5 = if (isManaged) {
+                val directPath = entry.uri.path
+                (if (!directPath.isNullOrBlank()) fileHashCache[directPath]?.md5 else null)
+                    ?: resolveLocalFile(app, entry.uri)?.let { getOrComputeFileMd5(it) }
+            } else {
+                null
+            }
             val fileName = extractDisplayNameFast(app, entry.uri, isManaged)
             if (md5.isNullOrBlank() && fileName.isBlank()) continue
             val driveId = manifestObj.optJSONObject(entry.uri.toString())?.optString("fileId").orEmpty()
@@ -4039,6 +4059,26 @@ internal object VisualCloudDiffSync {
             }
             syncCacheFile(app, FILE_HASH_CACHE_FILE_NAME).writeText(root.toString(), Charsets.UTF_8)
         }
+    }
+
+    /** 管理フォルダ一覧から前方一致用プレフィックスを1回だけ生成（ループ内I/Oをゼロ化） */
+    private fun buildManagedDirPrefixesFromDirs(dirs: List<File>): List<String> {
+        val out = LinkedHashSet<String>()
+        for (dir in dirs) {
+            val abs = dir.absolutePath.trimEnd('/') + "/"
+            out.add(abs)
+            runCatching { dir.canonicalPath.trimEnd('/') + "/" }.getOrNull()?.let(out::add)
+        }
+        return out.toList()
+    }
+
+    /** ストレージI/Oなしで管理フォルダ配下の file:// URI かを高速判定する */
+    private fun isManagedUriFast(uri: Uri, managedDirPrefixes: List<String>): Boolean {
+        if (!uri.scheme.equals("file", ignoreCase = true)) {
+            return false
+        }
+        val path = uri.path ?: return false
+        return managedDirPrefixes.any { prefix -> path.startsWith(prefix) }
     }
 
     private fun resolveLocalFile(app: Context, uri: Uri): File? {
