@@ -29,8 +29,14 @@ param(
     [string]$RepoDir,
     [string]$OutZip,
     [int]$MaxMb = 10,
-    [switch]$Quiet
+    [switch]$Quiet,
+    [switch]$Force
 )
+
+if (-not $Force) {
+    # 無効化済み: git hook 等からの自動実行時は何もせず正常終了する
+    exit 0
+}
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'

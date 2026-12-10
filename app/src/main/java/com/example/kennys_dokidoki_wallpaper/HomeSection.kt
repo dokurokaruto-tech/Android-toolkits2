@@ -26,7 +26,7 @@ enum class HomeSection(
         R.color.home_diary_container, R.color.home_diary_icon, null
     ),
     SCRIPTS(
-        "Scripts", R.drawable.ic_home_scripts,
+        "Terminal", R.drawable.ic_home_scripts,
         R.color.home_scripts_container, R.color.home_scripts_icon, null
     ),
     SETTINGS(
