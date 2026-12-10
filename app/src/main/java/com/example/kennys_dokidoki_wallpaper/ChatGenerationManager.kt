@@ -371,186 +371,248 @@ object ChatGenerationManager {
                 }
             }
 
-            val stream = ChatReplyStreamState()
-            val cloudOutcome = withContext(Dispatchers.IO) {
-                var rawReply = ""
-                var rawReasoning = ""
-                var reasoningStartedAt = 0L
-                var visibleStarted = false
-                try {
-                    val url = URL(apiUrl)
-                    val conn = url.openConnection() as HttpURLConnection
-                    // 中断要求から強制切断できるよう捕まえておく
-                    activeConnection = conn
-                    conn.apply {
-                        requestMethod = "POST"
-                        setRequestProperty("Authorization", "Bearer $apiKey")
-                        setRequestProperty("Content-Type", "application/json")
-                        if (provider == "OPENROUTER") {
-                            setRequestProperty("HTTP-Referer", "https://github.com/example/android-toolkits")
-                            setRequestProperty("X-Title", "Android Toolkits")
+            val maxAutoRetries = 3
+            val retryBackoffsMs = longArrayOf(2_000L, 4_000L, 7_000L)
+            var finalStream = ChatReplyStreamState()
+            var cloudOutcome: Triple<ChatReasoningPolicy.ExtractedReasoning, Long?, Boolean>? = null
+            var terminalErrorText: String? = null
+            var terminalErrorRaw: String? = null
+
+            for (attempt in 0..maxAutoRetries) {
+                if (epoch != generationEpoch || epoch in interruptedEpochs) {
+                    return
+                }
+                val stream = ChatReplyStreamState()
+                finalStream = stream
+                var retryReason: String? = null
+                var retryAfterMs: Long? = null
+
+                val attemptOutcome = withContext(Dispatchers.IO) {
+                    var rawReply = ""
+                    var rawReasoning = ""
+                    var reasoningStartedAt = 0L
+                    var visibleStarted = false
+                    var conn: HttpURLConnection? = null
+                    try {
+                        val url = URL(apiUrl)
+                        conn = url.openConnection() as HttpURLConnection
+                        // 中断要求から強制切断できるよう捕まえておく
+                        activeConnection = conn
+                        conn.apply {
+                            requestMethod = "POST"
+                            setRequestProperty("Authorization", "Bearer $apiKey")
+                            setRequestProperty("Content-Type", "application/json")
+                            if (provider == "OPENROUTER") {
+                                setRequestProperty("HTTP-Referer", "https://github.com/example/android-toolkits")
+                                setRequestProperty("X-Title", "Android Toolkits")
+                            }
+                            doOutput = true
                         }
-                        doOutput = true
-                    }
 
-                    OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(requestBody.toString()) }
+                        OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(requestBody.toString()) }
 
-                    if (conn.responseCode == 200) {
-                        // 「返信中」表示は最初の可視文字が届くまで残す
-                        var usageCounted = false
-                        val reader = conn.inputStream.bufferedReader()
-                        reader.useLines { lines ->
-                            lines.forEach { line ->
-                                if (!isActive) return@useLines
-                                if (line.startsWith("data: ")) {
-                                    val data = line.substring(6).trim()
-                                    if (data == "[DONE]") {
-                                        stream.done()
-                                        return@forEach
-                                    }
-                                    
-                                    try {
-                                        val json = JSONObject(data)
-                                        if (!json.isNull("error")) {
-                                            stream.fail()
+                        val code = conn.responseCode
+                        if (code == 200) {
+                            // 「返信中」表示は最初の可視文字が届くまで残す
+                            var usageCounted = false
+                            val reader = conn.inputStream.bufferedReader()
+                            reader.useLines { lines ->
+                                lines.forEach { line ->
+                                    if (!isActive) return@useLines
+                                    if (line.startsWith("data: ")) {
+                                        val data = line.substring(6).trim()
+                                        if (data == "[DONE]") {
+                                            stream.done()
                                             return@forEach
                                         }
-                                        val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return@forEach
-                                        stream.finishReason(if (choice.isNull("finish_reason")) { null } else { choice.optString("finish_reason") })
-                                        val delta = choice.optJSONObject("delta") ?: return@forEach
 
-                                        val reasoningDelta = ChatReasoningPolicy.reasoningDeltaFromChunk(delta)
-                                        if (reasoningDelta.isNotEmpty()) {
-                                            if (reasoningStartedAt == 0L) {
-                                                reasoningStartedAt = android.os.SystemClock.elapsedRealtime()
-                                            }
-                                            rawReasoning += reasoningDelta
-                                            if (!usageCounted) {
-                                                usageCounted = true
-                                                if (provider == "OPENROUTER") {
-                                                    OpenRouterManager.countFreeUsage(context, apiKey, modelName)
-                                                }
-                                            }
-                                            val extracted = ChatReasoningPolicy.extract(
-                                                rawReasoning,
-                                                rawReply,
-                                                ChatReasoningPolicy.StreamStage.STREAMING
-                                            )
-                                            withContext(Dispatchers.Main) {
-                                                if (epoch != generationEpoch || epoch in interruptedEpochs) {
-                                                    return@withContext
-                                                }
-                                                aiNode.reasoningText = extracted.reasoning
-                                                aiNode.reasoningPhase = extracted.phase
-                                                notifyProgress(epoch, aiNode.text, false)
-                                            }
-                                        }
-
-                                        if (delta.has("content") && !delta.isNull("content")) {
-                                            val content = delta.getString("content")
-                                            if (content.isEmpty()) {
+                                        try {
+                                            val json = JSONObject(data)
+                                            if (!json.isNull("error")) {
+                                                stream.fail()
                                                 return@forEach
                                             }
-                                            rawReply += content
-                                            if (!usageCounted) {
-                                                // 1文字でも受け取れば無料枠を消費したとみなす。停止しても減らす
-                                                usageCounted = true
-                                                if (provider == "OPENROUTER") {
-                                                    OpenRouterManager.countFreeUsage(context, apiKey, modelName)
-                                                }
-                                            }
-                                            val extracted = ChatReasoningPolicy.extract(
-                                                rawReasoning,
-                                                rawReply,
-                                                ChatReasoningPolicy.StreamStage.STREAMING
-                                            )
-                                            if (extracted.phase != ChatReasoningPolicy.Phase.NONE && reasoningStartedAt == 0L) {
-                                                reasoningStartedAt = android.os.SystemClock.elapsedRealtime()
-                                            }
-                                            val finishedMs = if (
-                                                extracted.phase == ChatReasoningPolicy.Phase.FINISHED &&
-                                                reasoningStartedAt > 0L
-                                            ) {
-                                                (android.os.SystemClock.elapsedRealtime() - reasoningStartedAt).coerceAtLeast(1L)
-                                            } else {
-                                                null
-                                            }
-                                            val visible = extracted.visibleContent
-                                            if (!visibleStarted) {
-                                                if (visible.isBlank()) {
-                                                    if (extracted.phase != ChatReasoningPolicy.Phase.NONE) {
-                                                        withContext(Dispatchers.Main) {
-                                                            if (epoch != generationEpoch || epoch in interruptedEpochs) {
-                                                                return@withContext
-                                                            }
-                                                            aiNode.reasoningText = extracted.reasoning
-                                                            aiNode.reasoningPhase = extracted.phase
-                                                            notifyProgress(epoch, aiNode.text, false)
-                                                        }
-                                                    }
-                                                    return@forEach
-                                                }
-                                                visibleStarted = true
-                                                thinkingJob.cancel()
-                                            }
+                                            val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return@forEach
+                                            stream.finishReason(if (choice.isNull("finish_reason")) { null } else { choice.optString("finish_reason") })
+                                            val delta = choice.optJSONObject("delta") ?: return@forEach
 
-                                            withContext(Dispatchers.Main) {
-                                                if (epoch != generationEpoch || epoch in interruptedEpochs) {
-                                                    return@withContext
+                                            val reasoningDelta = ChatReasoningPolicy.reasoningDeltaFromChunk(delta)
+                                            if (reasoningDelta.isNotEmpty()) {
+                                                if (reasoningStartedAt == 0L) {
+                                                    reasoningStartedAt = android.os.SystemClock.elapsedRealtime()
                                                 }
-                                                if (extracted.phase != ChatReasoningPolicy.Phase.NONE) {
+                                                rawReasoning += reasoningDelta
+                                                if (!usageCounted) {
+                                                    usageCounted = true
+                                                    if (provider == "OPENROUTER") {
+                                                        OpenRouterManager.countFreeUsage(context, apiKey, modelName)
+                                                    }
+                                                }
+                                                val extracted = ChatReasoningPolicy.extract(
+                                                    rawReasoning,
+                                                    rawReply,
+                                                    ChatReasoningPolicy.StreamStage.STREAMING
+                                                )
+                                                withContext(Dispatchers.Main) {
+                                                    if (epoch != generationEpoch || epoch in interruptedEpochs) {
+                                                        return@withContext
+                                                    }
                                                     aiNode.reasoningText = extracted.reasoning
                                                     aiNode.reasoningPhase = extracted.phase
-                                                    if (finishedMs != null && aiNode.reasoningDurationMs == null) {
-                                                        aiNode.reasoningDurationMs = finishedMs
+                                                    notifyProgress(epoch, aiNode.text, false)
+                                                }
+                                            }
+
+                                            if (delta.has("content") && !delta.isNull("content")) {
+                                                val content = delta.getString("content")
+                                                if (content.isEmpty()) {
+                                                    return@forEach
+                                                }
+                                                rawReply += content
+                                                if (!usageCounted) {
+                                                    // 1文字でも受け取れば無料枠を消費したとみなす。停止しても減らす
+                                                    usageCounted = true
+                                                    if (provider == "OPENROUTER") {
+                                                        OpenRouterManager.countFreeUsage(context, apiKey, modelName)
                                                     }
                                                 }
-                                                aiNode.text = visible
-                                                ChatReplyNotifications.content(context, aiNode.id, content)
-                                                notifyProgress(epoch, visible, false)
+                                                val extracted = ChatReasoningPolicy.extract(
+                                                    rawReasoning,
+                                                    rawReply,
+                                                    ChatReasoningPolicy.StreamStage.STREAMING
+                                                )
+                                                if (extracted.phase != ChatReasoningPolicy.Phase.NONE && reasoningStartedAt == 0L) {
+                                                    reasoningStartedAt = android.os.SystemClock.elapsedRealtime()
+                                                }
+                                                val finishedMs = if (
+                                                    extracted.phase == ChatReasoningPolicy.Phase.FINISHED &&
+                                                    reasoningStartedAt > 0L
+                                                ) {
+                                                    (android.os.SystemClock.elapsedRealtime() - reasoningStartedAt).coerceAtLeast(1L)
+                                                } else {
+                                                    null
+                                                }
+                                                val visible = extracted.visibleContent
+                                                if (!visibleStarted) {
+                                                    if (visible.isBlank()) {
+                                                        if (extracted.phase != ChatReasoningPolicy.Phase.NONE) {
+                                                            withContext(Dispatchers.Main) {
+                                                                if (epoch != generationEpoch || epoch in interruptedEpochs) {
+                                                                    return@withContext
+                                                                }
+                                                                aiNode.reasoningText = extracted.reasoning
+                                                                aiNode.reasoningPhase = extracted.phase
+                                                                notifyProgress(epoch, aiNode.text, false)
+                                                            }
+                                                        }
+                                                        return@forEach
+                                                    }
+                                                    visibleStarted = true
+                                                    thinkingJob.cancel()
+                                                }
+
+                                                withContext(Dispatchers.Main) {
+                                                    if (epoch != generationEpoch || epoch in interruptedEpochs) {
+                                                        return@withContext
+                                                    }
+                                                    if (extracted.phase != ChatReasoningPolicy.Phase.NONE) {
+                                                        aiNode.reasoningText = extracted.reasoning
+                                                        aiNode.reasoningPhase = extracted.phase
+                                                        if (finishedMs != null && aiNode.reasoningDurationMs == null) {
+                                                            aiNode.reasoningDurationMs = finishedMs
+                                                        }
+                                                    }
+                                                    aiNode.text = visible
+                                                    ChatReplyNotifications.content(context, aiNode.id, content)
+                                                    notifyProgress(epoch, visible, false)
+                                                }
                                             }
+                                        } catch (e: Exception) {
+                                            // パースエラー無視
                                         }
-                                    } catch (e: Exception) {
-                                        // パースエラー無視
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        val errorMsg = conn.errorStream?.bufferedReader()?.readText() ?: "Unknown error"
-                        withContext(Dispatchers.Main) {
-                            thinkingJob.cancel()
-                            val friendlyMsg = when(conn.responseCode) {
-                                429 -> "【エラー】リクエストが制限されました (HTTP 429)。\n対象のモデルは現在、一時的に利用制限がかかっています。"
+                        } else {
+                            val errorMsg = conn.errorStream?.bufferedReader()?.readText() ?: "Unknown error"
+                            val retryHeaderSec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+                            if (retryHeaderSec != null && retryHeaderSec in 1L..15L) {
+                                retryAfterMs = retryHeaderSec * 1000L
+                            }
+                            if ((code == 429 || code == 502 || code == 503 || code == 504) && attempt < maxAutoRetries) {
+                                retryReason = if (code == 429) "レート制限 (HTTP 429)" else "サーバー混雑 (HTTP $code)"
+                                return@withContext null
+                            }
+                            val retryNote = if (attempt > 0) "（自動再試行${attempt}回後）" else ""
+                            terminalErrorText = when (code) {
+                                429 -> "【エラー】リクエストが制限されました (HTTP 429)$retryNote。\n対象のモデルは現在、一時的に利用制限がかかっています。"
                                 401 -> "【エラー】認証に失敗しました (HTTP 401)。"
                                 404 -> "【エラー】指定されたモデルが見つかりません (HTTP 404)。"
-                                else -> "【エラー】通信エラーが発生しました (Code: ${conn.responseCode}): $errorMsg"
+                                else -> "【エラー】通信エラーが発生しました (Code: $code)$retryNote: $errorMsg"
                             }
-                            aiNode.text = friendlyMsg
-                            saveAndNotify(epoch, context, sessionId, chatTree, aiNode, isComplete = true, error = errorMsg)
+                            terminalErrorRaw = errorMsg
+                            return@withContext null
                         }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (e: Exception) {
+                        if (!visibleStarted && attempt < maxAutoRetries && epoch == generationEpoch && epoch !in interruptedEpochs) {
+                            retryReason = "通信エラー (${e.javaClass.simpleName})"
+                            return@withContext null
+                        }
+                        val retryNote = if (attempt > 0) "（自動再試行${attempt}回後）" else ""
+                        terminalErrorText = "【エラー】通信エラー$retryNote: ${e.message}"
+                        terminalErrorRaw = e.message ?: "返信処理に失敗しました"
                         return@withContext null
+                    } finally {
+                        conn?.disconnectQuietly()
+                        if (activeConnection === conn) {
+                            activeConnection = null
+                        }
                     }
-                    conn.disconnect()
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        thinkingJob.cancel()
-                        aiNode.text = "【エラー】通信エラー: ${e.message}"
-                        saveAndNotify(epoch, context, sessionId, chatTree, aiNode, isComplete = true, error = e.message ?: "返信処理に失敗しました")
+                    val finalExtracted = ChatReasoningPolicy.extract(
+                        rawReasoning,
+                        rawReply,
+                        ChatReasoningPolicy.StreamStage.COMPLETED
+                    )
+                    val finalDuration = if (reasoningStartedAt > 0L) {
+                        (android.os.SystemClock.elapsedRealtime() - reasoningStartedAt).coerceAtLeast(1L)
+                    } else {
+                        null
                     }
-                    return@withContext null
+                    Triple(finalExtracted, finalDuration, true)
                 }
-                val finalExtracted = ChatReasoningPolicy.extract(
-                    rawReasoning,
-                    rawReply,
-                    ChatReasoningPolicy.StreamStage.COMPLETED
-                )
-                val finalDuration = if (reasoningStartedAt > 0L) {
-                    (android.os.SystemClock.elapsedRealtime() - reasoningStartedAt).coerceAtLeast(1L)
+
+                if (attemptOutcome != null) {
+                    val replyText = attemptOutcome.first.visibleContent
+                    if (stream.completed(replyText)) {
+                        cloudOutcome = attemptOutcome
+                        break
+                    }
+                    if (replyText.isBlank() && attempt < maxAutoRetries) {
+                        retryReason = "空レスポンス"
+                    } else {
+                        cloudOutcome = attemptOutcome
+                        break
+                    }
+                }
+
+                if (retryReason != null && attempt < maxAutoRetries) {
+                    val waitMs = retryAfterMs ?: retryBackoffsMs[attempt.coerceAtMost(retryBackoffsMs.lastIndex)]
+                    val nextAttempt = attempt + 1
+                    LlmForegroundService.updateNotification(
+                        context,
+                        "$modelName $retryReason のため自動再試行中 ($nextAttempt/$maxAutoRetries)..."
+                    )
+                    aiNode.reasoningText = ""
+                    aiNode.reasoningPhase = ChatReasoningPolicy.Phase.NONE
+                    aiNode.reasoningDurationMs = null
+                    aiNode.text = "${ChatPendingBubble.text(tick)}\n（$retryReason のため自動再試行 $nextAttempt/$maxAutoRetries...）"
+                    notifyProgress(epoch, aiNode.text, false)
+                    delay(waitMs)
                 } else {
-                    null
+                    break
                 }
-                Triple(finalExtracted, finalDuration, true)
             }
 
             thinkingJob.cancel()
@@ -568,11 +630,19 @@ object ChatGenerationManager {
                 val fullReply = finalExtracted.visibleContent
                 aiNode.text = fullReply
                 aiNode.modelName = modelName
-                val error = if (stream.completed(fullReply)) { null } else { "返信が空か、正常終了を確認できませんでした。" }
+                val error = if (finalStream.completed(fullReply)) {
+                    null
+                } else {
+                    "返信が空か、正常終了を確認できませんでした（自動再試行${maxAutoRetries}回後）。"
+                }
                 if (error != null) {
                     aiNode.text = fullReply + "\n【エラー】$error"
                 }
                 saveAndNotify(epoch, context, sessionId, chatTree, aiNode, isComplete = true, error = error)
+            } else if (terminalErrorText != null) {
+                aiNode.text = terminalErrorText
+                aiNode.modelName = modelName
+                saveAndNotify(epoch, context, sessionId, chatTree, aiNode, isComplete = true, error = terminalErrorRaw ?: terminalErrorText)
             }
 
         } catch (cancel: CancellationException) {
