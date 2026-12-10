@@ -85,18 +85,19 @@ internal data class VisualSyncItem(
     val id: String,
     val kind: VisualSyncKind,
     val title: String,
-    val subtitle: String,
+    var subtitle: String,
     val localUri: String? = null,
     val cloudFileName: String? = null,
     val driveFileId: String? = null,
     val thumbnailUrl: String? = null,
     val cloudMeta: CloudImageMeta? = null,
-    val changeReasons: List<String> = emptyList(),
+    var changeReasons: List<String> = emptyList(),
     val localUpdatedAtMs: Long = 0L,
     val cloudUpdatedAtMs: Long = 0L,
     val imageMd5: String? = null,
     val localMetaHash: String? = null,
     val cloudMetaHash: String? = null,
+    var editedTags: Set<String>? = null,
     var action: VisualSyncAction,
     val defaultAction: VisualSyncAction = action
 ) {
@@ -242,6 +243,82 @@ internal object VisualCloudDiffSync {
     fun invalidateScanCache() {
         lastCompletedScan = null
         lastCompletedScanMs = 0L
+    }
+
+    /** 同期画面のプレビュー用に、現在このアイテムに適用されているタグ一覧を返す */
+    fun getCurrentTagsForItem(context: Context, item: VisualSyncItem): Set<String> {
+        item.editedTags?.let { return it }
+        if (!item.localUri.isNullOrBlank()) {
+            val app = context.applicationContext
+            if (!DataManager.isLoaded) {
+                DataManager.loadData(app)
+            }
+            DataManager.findImageByUri(item.localUri)?.let { entry ->
+                return entry.tags.map { it.trim() }.filter { it.isNotEmpty() }.toCollection(LinkedHashSet())
+            }
+        }
+        return item.cloudMeta?.tags
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toCollection(LinkedHashSet())
+            ?: emptySet()
+    }
+
+    /** 同期画面の全画面プレビューからタグを編集した内容をアイテム（およびローカル画像）へ即座に反映する */
+    fun applyInlineTagEdit(context: Context, item: VisualSyncItem, rawTags: Collection<String>) {
+        val app = context.applicationContext
+        val cleaned = rawTags.map { it.trim() }.filter { it.isNotEmpty() }.toCollection(LinkedHashSet())
+        item.editedTags = cleaned
+        if (cleaned.isNotEmpty()) {
+            ensureTagsRegistered(app, cleaned)
+        }
+        if (!item.localUri.isNullOrBlank()) {
+            if (!DataManager.isLoaded) {
+                DataManager.loadData(app)
+            }
+            DataManager.findImageByUri(item.localUri)?.let { target ->
+                target.tags.clear()
+                target.tags.addAll(cleaned)
+                target.updatedAtMs = System.currentTimeMillis()
+                DataManager.saveData(app, createBackup = false)
+            }
+        }
+        val preview = cleaned.take(6).joinToString(", ")
+        val more = if (cleaned.size > 6) " ほか${cleaned.size - 6}件" else ""
+        when (item.kind) {
+            VisualSyncKind.CLOUD_ONLY_IMAGE -> {
+                item.subtitle = if (cleaned.isNotEmpty()) {
+                    "クラウドのみ · タグ${cleaned.size}件（編集済み）"
+                } else {
+                    "クラウドのみ · タグなし（編集済み）"
+                }
+                item.changeReasons = if (cleaned.isNotEmpty()) {
+                    listOf("同期時に付与するタグ (${cleaned.size}件): $preview$more")
+                } else {
+                    listOf("タグなしで端末へ取得（編集済み）")
+                }
+            }
+            VisualSyncKind.PHONE_ONLY_IMAGE -> {
+                item.subtitle = if (cleaned.isNotEmpty()) {
+                    "端末のみ · タグ${cleaned.size}件（編集済み）"
+                } else {
+                    "端末のみ（未バックアップ）"
+                }
+                item.changeReasons = if (cleaned.isNotEmpty()) {
+                    listOf("同期時に送信するタグ (${cleaned.size}件): $preview$more")
+                } else {
+                    emptyList()
+                }
+            }
+            VisualSyncKind.MODIFIED_IMAGE -> {
+                item.subtitle = "タグ編集済み (${cleaned.size}件) · 同期時に反映"
+                val baseReasons = item.changeReasons.filterNot { it.startsWith("編集済みタグ") }
+                item.changeReasons = listOf(
+                    if (cleaned.isNotEmpty()) "編集済みタグ (${cleaned.size}件): $preview$more" else "編集済みタグ: なし"
+                ) + baseReasons
+            }
+            else -> Unit
+        }
     }
 
     fun isSyncRunning(): Boolean = _sessionState.value.running
@@ -1646,8 +1723,9 @@ internal object VisualCloudDiffSync {
                     val target = DataManager.findImageByUri(item.localUri)
                     tracker?.taskStarted("↓ ${item.title.take(32)}", item.id)
                     if (meta != null && target != null) {
+                        val effectiveTags = item.editedTags ?: meta.tags
                         target.tags.clear()
-                        target.tags.addAll(meta.tags)
+                        target.tags.addAll(effectiveTags)
                         target.description = meta.description
                         target.linkedChatId = meta.linkedChatId
                         target.isActive = meta.isActive
@@ -1656,7 +1734,7 @@ internal object VisualCloudDiffSync {
                             target.createdAtMs = meta.createdAtMs
                         }
                         target.updatedAtMs = meta.updatedAtMs
-                        addedTags.addAll(meta.tags)
+                        addedTags.addAll(effectiveTags)
                         updatedImages++
                         changedAny = true
                         tracker?.taskFinished("↓ ${item.title.take(32)}", item.id, success = true)
@@ -1800,8 +1878,27 @@ internal object VisualCloudDiffSync {
                                 }
                                 if (ok) {
                                     dlSuccess.incrementAndGet()
+                                    val effectiveCloudMeta = item.editedTags?.let { edited ->
+                                        val nowMs = System.currentTimeMillis()
+                                        item.cloudMeta?.copy(
+                                            tags = edited,
+                                            updatedAtMs = nowMs,
+                                            metaHash = null
+                                        ) ?: CloudImageMeta(
+                                            uri = "",
+                                            fileName = fileName,
+                                            tags = edited,
+                                            description = null,
+                                            linkedChatId = null,
+                                            isActive = true,
+                                            cropRect = null,
+                                            createdAtMs = ImageTimestampPolicy.extractTimestampMs(fileName) ?: nowMs,
+                                            updatedAtMs = nowMs,
+                                            imageMd5 = item.imageMd5
+                                        )
+                                    } ?: item.cloudMeta
                                     val shouldFlush = synchronized(listLock) {
-                                        pendingFiles.add(destFile to item.cloudMeta)
+                                        pendingFiles.add(destFile to effectiveCloudMeta)
                                         pendingFiles.size >= INCREMENTAL_IMAGE_COMMIT
                                     }
                                     if (shouldFlush) {

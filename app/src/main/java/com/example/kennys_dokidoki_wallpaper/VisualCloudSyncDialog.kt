@@ -15,9 +15,14 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.graphics.drawable.Drawable
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.bumptech.glide.request.target.DrawableImageViewTarget
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.GridLayoutManager
@@ -193,15 +198,50 @@ internal object VisualCloudSyncDialog {
         val userSelectedActions = HashMap<String, VisualSyncAction>()
         var isScanning = false
         var onActionUpdated: () -> Unit = {}
-        val adapter = SyncItemAdapter(displayedItems, dp, currentLayout) {
-            for (it in syncItems) {
-                if (it.action != it.defaultAction) {
-                    userSelectedActions[it.id] = it.action
-                } else {
-                    userSelectedActions.remove(it.id)
+        var openPreview: (VisualSyncItem, Int) -> Unit = { _, _ -> }
+        val adapter = SyncItemAdapter(
+            items = displayedItems,
+            dp = dp,
+            layoutMode = currentLayout,
+            onThumbClick = { item, pos -> openPreview(item, pos) },
+            onChanged = {
+                for (it in syncItems) {
+                    if (it.action != it.defaultAction) {
+                        userSelectedActions[it.id] = it.action
+                    } else {
+                        userSelectedActions.remove(it.id)
+                    }
                 }
+                onActionUpdated()
             }
-            onActionUpdated()
+        )
+        openPreview = { item, pos ->
+            val isImageKind = item.kind == VisualSyncKind.CLOUD_ONLY_IMAGE ||
+                item.kind == VisualSyncKind.PHONE_ONLY_IMAGE ||
+                item.kind == VisualSyncKind.MODIFIED_IMAGE ||
+                item.kind == VisualSyncKind.PHONE_ONLY_THUMB
+            if (isImageKind) {
+                showImagePreviewDialog(
+                    context = context,
+                    dp = dp,
+                    item = item,
+                    accessToken = adapter.accessToken,
+                    isQueued = item.id in VisualCloudDiffSync.queuedKeys(),
+                    onUpdated = {
+                        if (item.action != item.defaultAction) {
+                            userSelectedActions[item.id] = item.action
+                        } else {
+                            userSelectedActions.remove(item.id)
+                        }
+                        if (pos in displayedItems.indices) {
+                            adapter.notifyItemChanged(pos)
+                        } else {
+                            adapter.notifyDataSetChanged()
+                        }
+                        onActionUpdated()
+                    }
+                )
+            }
         }
         val gridLm = GridLayoutManager(context, currentLayout.spanCount).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
@@ -771,10 +811,484 @@ internal object VisualCloudSyncDialog {
         }
     }
 
+    /**
+     * サムネイルタップ時に画像を全画面表示し、その場で3つの同期アクション選択と
+     * タグの追加・削除を行えるプレビューダイアログ。
+     */
+    private fun showImagePreviewDialog(
+        context: Context,
+        dp: Float,
+        item: VisualSyncItem,
+        accessToken: String?,
+        isQueued: Boolean,
+        onUpdated: () -> Unit
+    ) {
+        val previewDialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        previewDialog.window?.apply {
+            statusBarColor = Color.BLACK
+            navigationBarColor = Color.BLACK
+        }
+
+        val root = FrameLayout(context).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+
+        val fullImage = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val loadingSpinner = ProgressBar(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                (44 * dp).toInt(),
+                (44 * dp).toInt(),
+                Gravity.CENTER
+            )
+        }
+        root.addView(fullImage)
+        root.addView(loadingSpinner)
+
+        // フル解像度読み込み（Glide バージョン非依存の DrawableImageViewTarget を使用）
+        val imageTarget = object : DrawableImageViewTarget(fullImage) {
+            override fun setResource(resource: Drawable?) {
+                super.setResource(resource)
+                if (resource != null) {
+                    loadingSpinner.visibility = View.GONE
+                }
+            }
+
+            override fun onLoadFailed(errorDrawable: Drawable?) {
+                super.onLoadFailed(errorDrawable)
+                loadingSpinner.visibility = View.GONE
+            }
+        }
+        if (!item.localUri.isNullOrBlank()) {
+            Glide.with(context)
+                .load(Uri.parse(item.localUri))
+                .fitCenter()
+                .into(imageTarget)
+        } else {
+            val effectiveUrl = item.driveFileId?.takeIf { it.isNotBlank() && !accessToken.isNullOrBlank() }?.let { fid ->
+                "https://www.googleapis.com/drive/v3/files/$fid?alt=media"
+            } ?: item.thumbnailUrl
+            if (!effectiveUrl.isNullOrBlank()) {
+                val model: Any = if (!accessToken.isNullOrBlank() && effectiveUrl.contains("googleapis.com")) {
+                    GlideUrl(
+                        effectiveUrl,
+                        LazyHeaders.Builder().addHeader("Authorization", "Bearer $accessToken").build()
+                    )
+                } else {
+                    effectiveUrl
+                }
+                Glide.with(context)
+                    .load(model)
+                    .fitCenter()
+                    .into(imageTarget)
+            } else {
+                loadingSpinner.visibility = View.GONE
+            }
+        }
+
+        // 上部バー（閉じる ＋ ファイル名）
+        val topBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(0xB8000000.toInt())
+            setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        }
+        val btnClose = TextView(context).apply {
+            text = "✕ 閉じる"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((12 * dp).toInt(), (7 * dp).toInt(), (12 * dp).toInt(), (7 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * dp
+                setColor(0x663A3A3C)
+            }
+            setOnClickListener { previewDialog.dismiss() }
+        }
+        val tvHeaderTitle = TextView(context).apply {
+            text = item.title
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = (12 * dp).toInt()
+            }
+        }
+        topBar.addView(btnClose)
+        topBar.addView(tvHeaderTitle)
+        root.addView(topBar)
+
+        // 下部コントロールパネル（タグ編集 ＋ 3つのアクションボタン）
+        val bottomPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xE6141416.toInt())
+            setPadding((16 * dp).toInt(), (14 * dp).toInt(), (16 * dp).toInt(), (18 * dp).toInt())
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+
+        // タグヘッダー行
+        val tagHeaderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val tvTagHeader = TextView(context).apply {
+            textSize = 13f
+            setTextColor(COLOR_SECONDARY)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnAddTag = TextView(context).apply {
+            text = "＋ タグを追加"
+            textSize = 12.5f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(COLOR_ACCENT)
+            }
+        }
+        tagHeaderRow.addView(tvTagHeader)
+        tagHeaderRow.addView(btnAddTag)
+        bottomPanel.addView(tagHeaderRow)
+
+        // タグチップの横スクロール行
+        val tagScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * dp).toInt()
+            }
+        }
+        val tagChipRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        tagScroll.addView(tagChipRow)
+        bottomPanel.addView(tagScroll)
+
+        val currentTags = LinkedHashSet(VisualCloudDiffSync.getCurrentTagsForItem(context, item))
+
+        fun refreshTagChips() {
+            tvTagHeader.text = "タグ（${currentTags.size}件・タップで削除）"
+            tagChipRow.removeAllViews()
+            if (currentTags.isEmpty()) {
+                val emptyHint = TextView(context).apply {
+                    text = "タグ未設定（右上の「＋ タグを追加」から追加できます）"
+                    textSize = 12f
+                    setTextColor(COLOR_TERTIARY)
+                    setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
+                }
+                tagChipRow.addView(emptyHint)
+            } else {
+                for (tag in currentTags) {
+                    val chip = TextView(context).apply {
+                        text = "#$tag  ✕"
+                        textSize = 12.5f
+                        setTextColor(Color.WHITE)
+                        setPadding((11 * dp).toInt(), (6 * dp).toInt(), (11 * dp).toInt(), (6 * dp).toInt())
+                        background = GradientDrawable().apply {
+                            cornerRadius = 14f * dp
+                            setColor(COLOR_ELEVATED)
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            marginEnd = (6 * dp).toInt()
+                        }
+                        setOnClickListener {
+                            currentTags.remove(tag)
+                            VisualCloudDiffSync.applyInlineTagEdit(context, item, currentTags)
+                            refreshTagChips()
+                            onUpdated()
+                        }
+                    }
+                    tagChipRow.addView(chip)
+                }
+            }
+        }
+        refreshTagChips()
+
+        btnAddTag.setOnClickListener {
+            showTagPickerDialog(context, dp, currentTags) { updatedSet ->
+                currentTags.clear()
+                currentTags.addAll(updatedSet)
+                VisualCloudDiffSync.applyInlineTagEdit(context, item, currentTags)
+                refreshTagChips()
+                onUpdated()
+            }
+        }
+
+        // アクションボタン行（前のUIと同じ3ボタン）
+        val actionRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (14 * dp).toInt()
+            }
+        }
+        fun makeActionBtn(label: String): TextView = TextView(context).apply {
+            text = label
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((10 * dp).toInt(), (11 * dp).toInt(), (10 * dp).toInt(), (11 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+        }
+        fun styleActionBtn(tv: TextView, selected: Boolean, activeColor: Int) {
+            tv.setTextColor(if (selected) Color.WHITE else COLOR_SECONDARY)
+            tv.background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(if (selected) activeColor else COLOR_ELEVATED)
+            }
+        }
+
+        val btnPrimary = makeActionBtn("")
+        val btnSecondary = makeActionBtn("")
+        val btnSkip = makeActionBtn("スキップ").apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = 0
+        }
+
+        val isBidirectional = item.kind == VisualSyncKind.MODIFIED_IMAGE ||
+            item.kind == VisualSyncKind.METADATA_BUNDLE
+        val isCloudOnly = item.kind == VisualSyncKind.CLOUD_ONLY_IMAGE ||
+            item.kind == VisualSyncKind.CLOUD_ONLY_THREEJS
+
+        fun refreshActionButtons() {
+            if (isBidirectional) {
+                btnPrimary.text = "クラウドを採用"
+                btnSecondary.text = "端末を採用"
+                btnSecondary.visibility = View.VISIBLE
+                styleActionBtn(btnPrimary, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_SUCCESS)
+                styleActionBtn(btnSecondary, item.action == VisualSyncAction.PHONE_TO_DRIVE, COLOR_ACCENT)
+                styleActionBtn(btnSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
+            } else if (isCloudOnly) {
+                btnPrimary.text = "↓ 端末へ取得"
+                btnSecondary.text = "× クラウド削除"
+                btnSecondary.visibility = View.VISIBLE
+                styleActionBtn(btnPrimary, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_SUCCESS)
+                styleActionBtn(btnSecondary, item.action == VisualSyncAction.TRASH_DRIVE, COLOR_DANGER)
+                styleActionBtn(btnSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
+            } else {
+                btnPrimary.text = "↑ クラウドへ保存"
+                btnSecondary.visibility = View.GONE
+                styleActionBtn(btnPrimary, item.action == VisualSyncAction.PHONE_TO_DRIVE, COLOR_UPLOAD)
+                styleActionBtn(btnSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
+            }
+        }
+
+        if (!isQueued) {
+            btnPrimary.setOnClickListener {
+                item.action = if (isBidirectional || isCloudOnly) {
+                    VisualSyncAction.DRIVE_TO_PHONE
+                } else {
+                    VisualSyncAction.PHONE_TO_DRIVE
+                }
+                refreshActionButtons()
+                onUpdated()
+            }
+            btnSecondary.setOnClickListener {
+                item.action = if (isBidirectional) {
+                    VisualSyncAction.PHONE_TO_DRIVE
+                } else {
+                    VisualSyncAction.TRASH_DRIVE
+                }
+                refreshActionButtons()
+                onUpdated()
+            }
+            btnSkip.setOnClickListener {
+                item.action = VisualSyncAction.SKIP
+                refreshActionButtons()
+                onUpdated()
+            }
+        } else {
+            btnPrimary.alpha = 0.45f
+            btnSecondary.alpha = 0.45f
+            btnSkip.alpha = 0.45f
+        }
+        refreshActionButtons()
+
+        actionRow.addView(btnPrimary)
+        actionRow.addView(btnSecondary)
+        actionRow.addView(btnSkip)
+        bottomPanel.addView(actionRow)
+        root.addView(bottomPanel)
+
+        // 画像タップで上下オーバーレイの表示/非表示を切り替え
+        var chromeVisible = true
+        fullImage.setOnClickListener {
+            chromeVisible = !chromeVisible
+            val v = if (chromeVisible) View.VISIBLE else View.GONE
+            topBar.visibility = v
+            bottomPanel.visibility = v
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            topBar.setPadding(
+                (14 * dp).toInt(),
+                bars.top + (12 * dp).toInt(),
+                (14 * dp).toInt(),
+                (12 * dp).toInt()
+            )
+            bottomPanel.setPadding(
+                (16 * dp).toInt(),
+                (14 * dp).toInt(),
+                (16 * dp).toInt(),
+                bars.bottom + (16 * dp).toInt()
+            )
+            insets
+        }
+
+        previewDialog.setContentView(root)
+        previewDialog.show()
+    }
+
+    /** 既存タグの選択 ＋ 新規タグ名の手入力ができるタグピッカーダイアログ */
+    private fun showTagPickerDialog(
+        context: Context,
+        dp: Float,
+        initialTags: Set<String>,
+        onApply: (Set<String>) -> Unit
+    ) {
+        val app = context.applicationContext
+        if (TagManager.allTags.isEmpty()) {
+            TagManager.loadTags(app)
+        }
+        val working = LinkedHashSet(initialTags)
+        val allCandidates = LinkedHashSet<String>().apply {
+            addAll(initialTags)
+            addAll(TagManager.allTags)
+        }.toMutableList()
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * dp).toInt(), (14 * dp).toInt(), (18 * dp).toInt(), (8 * dp).toInt())
+        }
+
+        // 新規タグ入力行
+        val inputRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val etNewTag = EditText(context).apply {
+            hint = "新しいタグ名を入力..."
+            setSingleLine(true)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnCreate = TextView(context).apply {
+            text = "追加"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 10f * dp
+                setColor(COLOR_ACCENT)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = (8 * dp).toInt()
+            }
+        }
+        inputRow.addView(etNewTag)
+        inputRow.addView(btnCreate)
+        container.addView(inputRow)
+
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (320 * dp).toInt()
+            ).apply {
+                topMargin = (10 * dp).toInt()
+            }
+        }
+        val listCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(listCol)
+        container.addView(scroll)
+
+        fun rebuildCheckList() {
+            listCol.removeAllViews()
+            val sorted = allCandidates.sortedWith(
+                compareByDescending<String> { it in working }.thenBy { it.lowercase() }
+            )
+            for (tag in sorted) {
+                val cb = CheckBox(context).apply {
+                    text = tag
+                    isChecked = tag in working
+                    textSize = 14.5f
+                    setPadding((6 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt())
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) working.add(tag) else working.remove(tag)
+                    }
+                }
+                listCol.addView(cb)
+            }
+        }
+        rebuildCheckList()
+
+        btnCreate.setOnClickListener {
+            val raw = etNewTag.text?.toString()?.trim().orEmpty()
+            if (raw.isNotEmpty()) {
+                working.add(raw)
+                if (raw !in allCandidates) {
+                    allCandidates.add(0, raw)
+                }
+                etNewTag.setText("")
+                rebuildCheckList()
+            }
+        }
+
+        android.app.AlertDialog.Builder(context)
+            .setTitle("タグを編集")
+            .setView(container)
+            .setPositiveButton("反映する") { _, _ ->
+                val pendingText = etNewTag.text?.toString()?.trim().orEmpty()
+                if (pendingText.isNotEmpty()) {
+                    working.add(pendingText)
+                }
+                onApply(working)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
     private class SyncItemAdapter(
         private val items: List<VisualSyncItem>,
         private val dp: Float,
         var layoutMode: SyncViewLayout,
+        private val onThumbClick: (VisualSyncItem, Int) -> Unit,
         private val onChanged: () -> Unit
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -1174,6 +1688,9 @@ internal object VisualCloudSyncDialog {
                         holder.progressBar.visibility = View.GONE
                     }
                     bindThumbnail(holder.ivThumb, holder.tvThumbIcon, item)
+                    holder.ivThumb.setOnClickListener {
+                        onThumbClick(item, position)
+                    }
                     holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.55f else 1f
                     holder.card.setOnClickListener {
                         if (isQueued) {
@@ -1206,15 +1723,21 @@ internal object VisualCloudSyncDialog {
                         holder.progressBar.visibility = View.GONE
                     }
                     bindThumbnail(holder.ivThumb, holder.tvThumbIcon, item)
-                    holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.45f else 1f
-                    holder.card.setOnClickListener {
+                    holder.ivThumb.setOnClickListener {
+                        onThumbClick(item, position)
+                    }
+                    val toggleGridAction = View.OnClickListener {
                         if (isQueued) {
-                            return@setOnClickListener
+                            return@OnClickListener
                         }
                         item.cycleAction()
                         notifyItemChanged(position)
                         onChanged()
                     }
+                    holder.tvBadge.setOnClickListener(toggleGridAction)
+                    holder.tvTitle.setOnClickListener(toggleGridAction)
+                    holder.card.setOnClickListener(toggleGridAction)
+                    holder.card.alpha = if (item.action == VisualSyncAction.SKIP) 0.45f else 1f
                 }
             }
         }
