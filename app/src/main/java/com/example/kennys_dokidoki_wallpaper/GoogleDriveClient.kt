@@ -1239,7 +1239,7 @@ object GoogleDriveClient {
     /**
      * 指定フォルダ内のファイル一覧を fileId・thumbnailLink 付きで取得する（ビジュアル同期サムネイル用）。
      */
-    internal data class DriveFileChange(
+    data class DriveFileChange(
         val fileId: String,
         val removed: Boolean,
         val trashed: Boolean,
@@ -1247,7 +1247,7 @@ object GoogleDriveClient {
         val parents: Set<String>
     )
 
-    internal data class DriveChangesBatch(
+    data class DriveChangesBatch(
         val changes: List<DriveFileChange>,
         val newStartPageToken: String
     )
