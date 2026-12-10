@@ -1239,18 +1239,81 @@ object GoogleDriveClient {
     /**
      * 指定フォルダ内のファイル一覧を fileId・thumbnailLink 付きで取得する（ビジュアル同期サムネイル用）。
      */
+    data class DriveRemoteFileEntry(
+        val id: String,
+        val name: String,
+        val md5Checksum: String? = null,
+        val sizeBytes: Long? = null
+    )
+
     data class DriveFileChange(
         val fileId: String,
         val removed: Boolean,
         val trashed: Boolean,
         val name: String,
-        val parents: Set<String>
+        val parents: Set<String>,
+        val md5Checksum: String? = null,
+        val sizeBytes: Long? = null
     )
 
     data class DriveChangesBatch(
         val changes: List<DriveFileChange>,
         val newStartPageToken: String
     )
+
+    /**
+     * 指定フォルダ内のファイル一覧を id・name・md5Checksum・size 付きで
+     * ページ単位にストリーミング取得する（2ハッシュ完全整合用）。
+     */
+    suspend fun listFolderFileEntriesPagedDirect(
+        accessToken: String,
+        folderId: String,
+        firstPageSize: Int = 50,
+        nextPageSize: Int = 250,
+        onPage: suspend (pageFiles: List<DriveRemoteFileEntry>, pageIndex: Int) -> Unit
+    ): List<DriveRemoteFileEntry> = withContext(Dispatchers.IO) {
+        val all = ArrayList<DriveRemoteFileEntry>()
+        val safeFolder = folderId.trim().replace("'", "\\'")
+        val q = java.net.URLEncoder.encode("'$safeFolder' in parents and trashed = false", "UTF-8")
+        val fields = java.net.URLEncoder.encode("nextPageToken,files(id,name,md5Checksum,size)", "UTF-8")
+        var pageToken: String? = null
+        var pageIndex = 0
+        do {
+            val size = if (pageIndex == 0) firstPageSize else nextPageSize
+            val tokenPart = if (!pageToken.isNullOrBlank()) {
+                "&pageToken=${java.net.URLEncoder.encode(pageToken, "UTF-8")}"
+            } else {
+                ""
+            }
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=$fields&pageSize=$size$tokenPart"
+            val root = getDriveApiJson(accessToken, url)
+            val files = root.optJSONArray("files")
+            val pageList = ArrayList<DriveRemoteFileEntry>()
+            if (files != null) {
+                for (i in 0 until files.length()) {
+                    val obj = files.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        val md5 = obj.optString("md5Checksum", "").trim().lowercase().ifBlank { null }
+                        val sizeBytes = obj.optString("size", "").trim().toLongOrNull()
+                        val entry = DriveRemoteFileEntry(
+                            id = id,
+                            name = name,
+                            md5Checksum = md5,
+                            sizeBytes = sizeBytes
+                        )
+                        pageList.add(entry)
+                        all.add(entry)
+                    }
+                }
+            }
+            onPage(pageList, pageIndex)
+            pageIndex++
+            pageToken = root.optString("nextPageToken", "").ifBlank { null }
+        } while (pageToken != null)
+        all
+    }
 
     /**
      * 指定フォルダ内のファイル一覧を thumbnailLink なしの超軽量クエリ (files(id,name)) で
@@ -1314,7 +1377,7 @@ object GoogleDriveClient {
     ): DriveChangesBatch = withContext(Dispatchers.IO) {
         val out = ArrayList<DriveFileChange>()
         val fields = java.net.URLEncoder.encode(
-            "nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,trashed,parents))",
+            "nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,trashed,parents,md5Checksum,size))",
             "UTF-8"
         )
         var pageToken: String? = startPageToken.trim()
@@ -1343,13 +1406,17 @@ object GoogleDriveClient {
                             if (p.isNotEmpty()) parents.add(p)
                         }
                     }
+                    val md5 = fileObj?.optString("md5Checksum", "")?.trim()?.lowercase()?.ifBlank { null }
+                    val sizeBytes = fileObj?.optString("size", "")?.trim()?.toLongOrNull()
                     out.add(
                         DriveFileChange(
                             fileId = fileId,
                             removed = removed,
                             trashed = trashed,
                             name = name,
-                            parents = parents
+                            parents = parents,
+                            md5Checksum = md5,
+                            sizeBytes = sizeBytes
                         )
                     )
                 }

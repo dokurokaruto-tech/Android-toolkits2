@@ -27,8 +27,10 @@ import com.bumptech.glide.load.model.GlideUrl
 import com.bumptech.glide.load.model.LazyHeaders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal enum class SyncViewLayout(val spanCount: Int, val label: String) {
@@ -366,7 +368,68 @@ internal object VisualCloudSyncDialog {
             }
         }
 
+        var latestScanSnapshot: VisualDiffScanResult? = null
+        var revealJob: Job? = null
+
+        fun startIncrementalReveal() {
+            if (revealJob?.isActive == true) return
+            revealJob = scope.launch {
+                while (displayedItems.size < syncItems.size) {
+                    if (VisualCloudDiffSync.isSyncRunning()) break
+                    val start = displayedItems.size
+                    val remaining = syncItems.size - start
+                    val step = when {
+                        start < 12 -> 1
+                        remaining > 40 -> 3
+                        remaining > 18 -> 2
+                        else -> 1
+                    }
+                    val end = minOf(syncItems.size, start + step)
+                    for (i in start until end) {
+                        displayedItems.add(syncItems[i])
+                    }
+                    adapter.notifyItemRangeInserted(start, end - start)
+                    if (recycler.visibility != View.VISIBLE) {
+                        tvEmpty.visibility = View.GONE
+                        presetScroll.visibility = View.VISIBLE
+                        recycler.visibility = View.VISIBLE
+                    }
+                    val snap = latestScanSnapshot
+                    tvSubtitle.text = if (snap?.isPartial == true) {
+                        val tail = snap.scanProgressText ?: "2ハッシュ照合中..."
+                        "順次検出中（現在 ${displayedItems.size}件）· $tail"
+                    } else {
+                        "差分を表示中（${displayedItems.size} / ${syncItems.size}件）..."
+                    }
+                    updateDock()
+                    delay(if (start < 12) 22L else 14L)
+                }
+                val snap = latestScanSnapshot
+                if (!VisualCloudDiffSync.isSyncRunning() && snap != null) {
+                    isScanning = snap.isPartial
+                    btnRescan.isEnabled = !snap.isPartial
+                    if (displayedItems.isEmpty() && !snap.isPartial) {
+                        recycler.visibility = View.GONE
+                        presetScroll.visibility = View.GONE
+                        tvEmpty.visibility = View.VISIBLE
+                        tvEmpty.setTextColor(COLOR_SUCCESS)
+                        tvEmpty.text = "✓ クラウドと端末は2ハッシュで完全一致しています"
+                        tvSubtitle.text = "差分は見つかりませんでした"
+                    } else if (displayedItems.isNotEmpty()) {
+                        tvSubtitle.text = if (snap.isPartial) {
+                            val tail = snap.scanProgressText ?: "残りを検査中..."
+                            "順次検出中（現在 ${displayedItems.size}件）· $tail"
+                        } else {
+                            "${displayedItems.size}件の差分が見つかりました（タップして方向を切替）"
+                        }
+                    }
+                    updateDock()
+                }
+            }
+        }
+
         fun bindScanResult(scan: VisualDiffScanResult) {
+            latestScanSnapshot = scan
             isScanning = scan.isPartial
             btnRescan.isEnabled = !scan.isPartial
             bottomSpeedBar.hideBar()
@@ -375,6 +438,7 @@ internal object VisualCloudSyncDialog {
             adapter.itemProgress = emptyMap()
             adapter.failedKeys = emptySet()
             if (!scan.errorMessage.isNullOrBlank()) {
+                revealJob?.cancel()
                 scanLoadingBox.visibility = View.GONE
                 recycler.visibility = View.GONE
                 presetScroll.visibility = View.GONE
@@ -404,7 +468,7 @@ internal object VisualCloudSyncDialog {
             // 部分結果でまだ1件も検出されていない間はローディングを維持（既存表示がある場合はそのまま）
             if (scan.isPartial && mergedItems.isEmpty() && displayedItems.isEmpty()) {
                 scanLoadingBox.visibility = View.VISIBLE
-                tvScanLoadingMsg.text = scan.scanProgressText ?: "クラウドを検査中..."
+                tvScanLoadingMsg.text = scan.scanProgressText ?: "2ハッシュで照合中..."
                 tvSubtitle.text = scan.scanProgressText ?: "My digital record / user data を検査中..."
                 updateDock()
                 return
@@ -430,32 +494,54 @@ internal object VisualCloudSyncDialog {
             } else {
                 ""
             }
-            tvStats.text = "管理フォルダ画像 ${scan.syncedImageCount} / クラウド画像 ${scan.cloudImageCount} / タグ ${scan.localTagCount}↔${scan.cloudTagCount} / チャット ${scan.localChatCount}↔${scan.cloudChatCount}$threeJsStats"
+            tvStats.text = "2ハッシュ整合 ${scan.syncedImageCount} / クラウド画像 ${scan.cloudImageCount} / タグ ${scan.localTagCount}↔${scan.cloudTagCount} / チャット ${scan.localChatCount}↔${scan.cloudChatCount}$threeJsStats"
             if (!scan.accessToken.isNullOrBlank()) {
                 adapter.accessToken = scan.accessToken
             }
-            val prevSize = displayedItems.size
-            val isPureAppend = prevSize > 0 &&
-                mergedItems.size > prevSize &&
-                (0 until prevSize).all { idx -> displayedItems[idx].id == mergedItems[idx].id }
+
+            val prevDisplayed = displayedItems.size
+            val canStreamAppend = mergedItems.isNotEmpty() &&
+                mergedItems.size >= prevDisplayed &&
+                (0 until prevDisplayed).all { idx -> displayedItems[idx].id == mergedItems[idx].id }
+
             syncItems.clear()
             syncItems.addAll(mergedItems)
-            displayedItems.clear()
-            displayedItems.addAll(syncItems)
-            if (isPureAppend) {
-                adapter.notifyItemRangeInserted(prevSize, displayedItems.size - prevSize)
-            } else {
-                adapter.notifyDataSetChanged()
-            }
 
-            if (displayedItems.isEmpty()) {
+            if (mergedItems.isEmpty()) {
+                revealJob?.cancel()
+                displayedItems.clear()
+                adapter.notifyDataSetChanged()
                 recycler.visibility = View.GONE
                 presetScroll.visibility = View.GONE
                 tvEmpty.visibility = View.VISIBLE
                 tvEmpty.setTextColor(COLOR_SUCCESS)
-                tvEmpty.text = "✓ クラウドと端末は最新で一致しています"
+                tvEmpty.text = "✓ クラウドと端末は2ハッシュで完全一致しています"
                 tvSubtitle.text = "差分は見つかりませんでした"
+                updateDock()
+                return
+            }
+
+            if (canStreamAppend) {
+                // 1件ずつポロポロと軽快に順次差し込む
+                if (displayedItems.size < syncItems.size) {
+                    startIncrementalReveal()
+                } else {
+                    tvEmpty.visibility = View.GONE
+                    presetScroll.visibility = View.VISIBLE
+                    recycler.visibility = View.VISIBLE
+                    tvSubtitle.text = if (scan.isPartial) {
+                        val tail = scan.scanProgressText ?: "残りを検査中..."
+                        "順次検出中（現在 ${displayedItems.size}件）· $tail"
+                    } else {
+                        "${displayedItems.size}件の差分が見つかりました（タップして方向を切替）"
+                    }
+                    updateDock()
+                }
             } else {
+                revealJob?.cancel()
+                displayedItems.clear()
+                displayedItems.addAll(syncItems)
+                adapter.notifyDataSetChanged()
                 tvEmpty.visibility = View.GONE
                 presetScroll.visibility = View.VISIBLE
                 recycler.visibility = View.VISIBLE
@@ -465,11 +551,12 @@ internal object VisualCloudSyncDialog {
                 } else {
                     "${displayedItems.size}件の差分が見つかりました（タップして方向を切替）"
                 }
+                updateDock()
             }
-            updateDock()
         }
 
         fun renderActiveSyncUi(st: SyncProgressSnapshot) {
+            revealJob?.cancel()
             scanLoadingBox.visibility = View.GONE
             presetScroll.visibility = View.GONE
             btnRescan.isEnabled = false
@@ -502,6 +589,7 @@ internal object VisualCloudSyncDialog {
         }
 
         fun runScan(keepVisibleWhileScanning: Boolean = false, forceFullRefresh: Boolean = false) {
+            revealJob?.cancel()
             isScanning = true
             btnRescan.isEnabled = false
             bottomSpeedBar.hideBar()
