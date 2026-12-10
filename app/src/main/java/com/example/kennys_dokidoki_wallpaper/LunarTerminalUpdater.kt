@@ -1369,7 +1369,7 @@ internal object LunarTerminalUpdater {
             setOnClickListener {
                 val raw = uiState.buildErrorLog.orEmpty()
                 val formatted = buildString {
-                    appendLine("LunarTerminal のクラウドビルドが失敗したから直して！")
+                    appendLine("Fix this issue")
                     appendLine()
                     appendLine("```")
                     appendLine(raw.take(6000))

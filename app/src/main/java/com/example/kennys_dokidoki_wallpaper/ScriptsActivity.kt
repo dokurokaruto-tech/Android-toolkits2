@@ -786,8 +786,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
                 screenStatusLabel.text = "稼働中（■ 停止ボタン表示中・3秒監視）"
                 screenStatusLabel.setTextColor(colorAccentRed)
                 screenAgentDetailView.text =
-                    "現在: ${LunarScreenAgentService.lastActionSummary}
-どの画面でも赤い「■ 停止」ボタンを1タップ、または電源ボタンで画面オフにすると即座に停止します。"
+                    "現在: ${LunarScreenAgentService.lastActionSummary}\nどの画面でも赤い「■ 停止」ボタンを1タップ、または電源ボタンで画面オフにすると即座に停止します。"
                 screenAccessibilityBtn.visibility = View.GONE
             }
             stopped -> {
