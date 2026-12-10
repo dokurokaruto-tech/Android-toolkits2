@@ -178,7 +178,7 @@ class TerminalBridgeService : Service() {
         pollLoopJob = serviceScope.launch {
             while (isActive && isRunning) {
                 runSinglePoll()
-                delay(POLL_INTERVAL_MS)
+                delay(if (LunarScreenAgentService.isArmed) 3_000L else POLL_INTERVAL_MS)
             }
         }
     }
@@ -218,6 +218,7 @@ class TerminalBridgeService : Service() {
         pollLoopJob?.cancel()
         pollLoopJob = null
         lastStatusLine = "オフライン"
+        if (LunarScreenAgentService.isArmed) LunarScreenAgentService.disarm("Live Bridge 停止")
         appendLog("Live Bridge を停止しました")
     }
 
@@ -250,7 +251,7 @@ class TerminalBridgeService : Service() {
             Intent(this, TerminalBridgeService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val modeText = if (isReadOnly) "読み取り専用" else "安全退避可"
+        val modeText = (if (isReadOnly) "読み取り専用" else "安全退避可") + (if (LunarScreenAgentService.isArmed) "・画面操作ON" else "")
         val title = if (isBusyProcessing) {
             "Live Bridge 処理中...（$modeText）"
         } else {

@@ -224,6 +224,20 @@
                 android:resource="@xml/accessibility_music_lock" />
         </service>
 
+        <!-- Terminal Screen Agent (安全装置付き画面閲覧・直接操作) ユーザー補助サービス -->
+        <service
+            android:name=".LunarScreenAgentService"
+            android:exported="false"
+            android:label="LunarTerminal 画面操作エージェント"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_screen_agent" />
+        </service>
+
         <!-- 画像生成用フォアグラウンドサービス -->
         <service
             android:name=".GenerationService"

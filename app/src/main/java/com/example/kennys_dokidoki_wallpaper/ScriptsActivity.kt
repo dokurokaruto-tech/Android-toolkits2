@@ -91,6 +91,14 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
     private var suppressLiveSwitchCallback = false
     private var livePollScheduled = false
 
+    // Screen Agent Card (画面閲覧・直接操作＋常時最前面緊急停止)
+    private lateinit var screenStatusDot: View
+    private lateinit var screenStatusLabel: TextView
+    private lateinit var screenAgentSwitch: MaterialSwitch
+    private lateinit var screenAccessibilityBtn: TextView
+    private lateinit var screenAgentDetailView: TextView
+    private var suppressScreenSwitchCallback = false
+
     // Storage Bridge Hero Card
     private lateinit var bridgeStatusDot: View
     private lateinit var bridgeStatusLabel: TextView
@@ -162,6 +170,12 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
 
         updateDriveBadge()
         refreshLiveBridgeUi()
+        refreshScreenAgentUi()
+        LunarScreenAgentService.lastStateChangeListener = {
+            if (!isFinishing && !isDestroyed) {
+                refreshScreenAgentUi()
+            }
+        }
         applyBridgeUiState(TerminalBridgePrefs.isBridgeEnabled(this))
         refreshStorageOverview()
         refreshLocalScripts()
@@ -175,6 +189,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
         super.onResume()
         updateDriveBadge()
         refreshLiveBridgeUi()
+        refreshScreenAgentUi()
         refreshStorageOverview()
     }
 
@@ -182,6 +197,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
         pendingFilePick?.complete(null)
         pendingFilePick = null
         activeNativeJob?.cancel()
+        LunarScreenAgentService.lastStateChangeListener = null
         runner.cancel()
         super.onDestroy()
     }
@@ -263,6 +279,9 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
 
         // --- 2. Hero Card: Live Bridge (リアルタイム探索サーバー) ---
         page.addView(buildLiveBridgeCard())
+
+        // --- 2.5. Screen Agent Card (画面閲覧・直接操作＋常時最前面STOPボタン) ---
+        page.addView(buildScreenAgentCard())
 
         // --- 3. Drive Storage Bridge Card (索引・一括送信) ---
         page.addView(buildStorageBridgeCard())
@@ -607,6 +626,187 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             .setMessage(msg)
             .setPositiveButton("閉じる", null)
             .show()
+    }
+
+    private fun buildScreenAgentCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(colorSurface, 20, colorDivider, 1)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        }
+
+        card.addView(TextView(this).apply {
+            text = "SCREEN AGENT  •  SAFE REMOTE CONTROL"
+            setTextColor(colorBlue)
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.08f
+        })
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "画面閲覧・直接操作"
+            setTextColor(colorTextPrimary)
+            textSize = 19.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        })
+
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(3), 0, 0)
+        }
+        screenStatusDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(6) }
+        }
+        screenStatusLabel = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        statusRow.addView(screenStatusDot)
+        statusRow.addView(screenStatusLabel)
+        titleCol.addView(statusRow)
+        headerRow.addView(titleCol)
+
+        screenAgentSwitch = MaterialSwitch(this).apply {
+            isChecked = LunarScreenAgentService.isArmed
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(colorAccentRed, colorSurfaceElevated)
+            )
+            setOnCheckedChangeListener { _, checked ->
+                if (suppressScreenSwitchCallback) return@setOnCheckedChangeListener
+                onScreenAgentSwitchToggled(checked)
+            }
+        }
+        headerRow.addView(screenAgentSwitch)
+        card.addView(headerRow)
+
+        screenAgentDetailView = TextView(this).apply {
+            setTextColor(colorTextSecondary)
+            textSize = 12.5f
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        card.addView(screenAgentDetailView)
+
+        screenAccessibilityBtn = TextView(this).apply {
+            text = "ユーザー補助の設定を開く"
+            gravity = Gravity.CENTER
+            setTextColor(colorBlue)
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = roundedBg(colorBlueTint, 12)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            setOnClickListener {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }.onFailure {
+                    Toast.makeText(this@ScriptsActivity, "設定画面を開けませんでした", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        card.addView(screenAccessibilityBtn)
+
+        return card
+    }
+
+    private fun onScreenAgentSwitchToggled(checked: Boolean) {
+        if (checked) {
+            if (!LunarScreenAgentService.isServiceConnected) {
+                suppressScreenSwitchCallback = true
+                screenAgentSwitch.isChecked = false
+                suppressScreenSwitchCallback = false
+                Toast.makeText(
+                    this,
+                    "先に「ユーザー補助の設定」で LunarTerminal 画面操作エージェントをオンにしてください",
+                    Toast.LENGTH_LONG
+                ).show()
+                runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                return
+            }
+            if (!TerminalBridgeService.isRunning) {
+                if (isDriveConfigured() && TerminalBridgeEngine.hasAllFilesAccess()) {
+                    val ro = TerminalBridgePrefs.isLiveReadOnly(this)
+                    TerminalBridgeService.start(this, readOnly = ro)
+                }
+            }
+            val ok = LunarScreenAgentService.arm()
+            if (ok) {
+                Toast.makeText(
+                    this,
+                    "画面操作を許可しました。右上の赤い「■ 停止」ボタンでいつでも即停止できます",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            refreshScreenAgentUi()
+            refreshLiveBridgeUi()
+        } else {
+            LunarScreenAgentService.disarm("手動オフ")
+            Toast.makeText(this, "画面操作をオフにしました", Toast.LENGTH_SHORT).show()
+            refreshScreenAgentUi()
+            refreshLiveBridgeUi()
+        }
+    }
+
+    private fun refreshScreenAgentUi() {
+        val connected = LunarScreenAgentService.isServiceConnected
+        val armed = LunarScreenAgentService.isArmed
+        val stopped = LunarScreenAgentService.isEmergencyStopped()
+
+        suppressScreenSwitchCallback = true
+        screenAgentSwitch.isChecked = armed
+        suppressScreenSwitchCallback = false
+
+        when {
+            !connected -> {
+                screenStatusDot.background = roundedBg(colorTextTertiary, 99)
+                screenStatusLabel.text = "ユーザー補助が未許可"
+                screenStatusLabel.setTextColor(colorTextSecondary)
+                screenAgentDetailView.text =
+                    "オンにすると、どのアプリを開いていても画面右上にドラッグ可能な赤い「■ 停止」ボタンが出現し、1タップまたは画面オフでいつでも即停止できます。銀行・決済・パスワード入力欄は自動ブロックされます。"
+                screenAccessibilityBtn.visibility = View.VISIBLE
+            }
+            armed -> {
+                screenStatusDot.background = roundedBg(colorAccentRed, 99)
+                screenStatusLabel.text = "稼働中（■ 停止ボタン表示中・3秒監視）"
+                screenStatusLabel.setTextColor(colorAccentRed)
+                screenAgentDetailView.text =
+                    "現在: ${LunarScreenAgentService.lastActionSummary}
+どの画面でも赤い「■ 停止」ボタンを1タップ、または電源ボタンで画面オフにすると即座に停止します。"
+                screenAccessibilityBtn.visibility = View.GONE
+            }
+            stopped -> {
+                screenStatusDot.background = roundedBg(colorAmber, 99)
+                screenStatusLabel.text = "緊急停止済み"
+                screenStatusLabel.setTextColor(colorAmber)
+                screenAgentDetailView.text =
+                    "${LunarScreenAgentService.lastActionSummary}（再開するには上のスイッチをオンにしてください）"
+                screenAccessibilityBtn.visibility = View.GONE
+            }
+            else -> {
+                screenStatusDot.background = roundedBg(colorGreen, 99)
+                screenStatusLabel.text = "待機中（オフ・安全）"
+                screenStatusLabel.setTextColor(colorGreen)
+                screenAgentDetailView.text =
+                    "ユーザー補助は準備完了です。使うときだけスイッチをオンにしてください（オンの間だけ赤い「■ 停止」ボタンが表示されます）。"
+                screenAccessibilityBtn.visibility = View.GONE
+            }
+        }
     }
 
     private fun buildStorageBridgeCard(): View {

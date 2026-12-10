@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.StatFs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -95,6 +96,15 @@ internal object TerminalLiveDriveWorker {
             commandList.forEachIndexed { idx, cmd ->
                 val action = cmd.optString("action", "health").lowercase(Locale.US)
                 actionLabels.add(action)
+                if (action.startsWith("screen_") && LunarScreenAgentService.isEmergencyStopped()) {
+                    resultsArr.put(
+                        JSONObject()
+                            .put("ok", false)
+                            .put("action", action)
+                            .put("error", "ユーザーにより緊急停止されたため中断しました")
+                    )
+                    return@forEachIndexed
+                }
                 val res = try {
                     executeSingleCommand(
                         context = context,
@@ -210,6 +220,12 @@ internal object TerminalLiveDriveWorker {
             )
             "trash" -> handleTrash(context, root, cmd, readOnly, onLog)
             "archive_to_drive" -> handleArchiveToDrive(context, root, cmd, readOnly, accessToken, onLog)
+            "screen_state" -> handleScreenState(cmd, index, accessToken, resultFolderId, onLog)
+            "screen_tap" -> handleScreenTap(cmd, onLog)
+            "screen_swipe" -> handleScreenSwipe(cmd, onLog)
+            "screen_text" -> handleScreenText(cmd, onLog)
+            "screen_global" -> handleScreenGlobal(cmd, onLog)
+            "screen_wait" -> handleScreenWait(cmd)
             else -> JSONObject().put("ok", false).put("action", action).put("error", "未対応のアクション: $action")
         }
     }
@@ -235,6 +251,9 @@ internal object TerminalLiveDriveWorker {
             .put("usedPercent", if (total > 0L) ((used * 100L) / total).toInt() else 0)
             .put("trashCount", trashItems.size)
             .put("trashBytes", trashItems.sumOf { it.sizeBytes })
+            .put("screenAgentConnected", LunarScreenAgentService.isServiceConnected)
+            .put("screenAgentArmed", LunarScreenAgentService.isArmed)
+            .put("screenAgentEmergencyStopped", LunarScreenAgentService.isEmergencyStopped())
     }
 
     private fun resolveDirOrRoot(root: File, rawPath: String): File? {
@@ -860,5 +879,112 @@ internal object TerminalLiveDriveWorker {
         } catch (_: Exception) {
             ""
         }
+    }
+
+    private suspend fun handleScreenState(
+        cmd: JSONObject,
+        index: Int,
+        accessToken: String,
+        resultFolderId: String,
+        onLog: (String) -> Unit
+    ): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_state").put("error", "画面操作エージェントのユーザー補助サービスがオフです")
+        val maxNodes = cmd.optInt("maxNodes", 80).coerceIn(10, 160)
+        val wantScreenshot = cmd.optBoolean("screenshot", true)
+        val maxSide = cmd.optInt("maxSide", 960).coerceIn(320, 1600)
+
+        val stateObj = svc.dumpUiState(maxNodes)
+        stateObj.put("action", "screen_state")
+        if (!stateObj.optBoolean("ok", false)) {
+            return stateObj
+        }
+
+        if (wantScreenshot) {
+            val (jpeg, err) = svc.captureScreenshotJpeg(maxSide)
+            if (jpeg != null) {
+                val fileName = "screen_${index}.jpg"
+                val fileId = TerminalBridgeEngine.uploadOrOverwrite(
+                    accessToken = accessToken,
+                    folderId = resultFolderId,
+                    fileName = fileName,
+                    mimeType = "image/jpeg",
+                    bytes = jpeg
+                )
+                stateObj.put("screenshotFile", fileName)
+                stateObj.put("screenshotFileId", fileId)
+                stateObj.put("screenshotBytes", jpeg.size)
+                onLog("画面キャプチャ送信: $fileName (${TerminalBridgePolicy.formatBytes(jpeg.size.toLong())})")
+            } else {
+                stateObj.put("screenshotError", err ?: "スクショ取得失敗")
+            }
+        }
+        return stateObj
+    }
+
+    private suspend fun handleScreenTap(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_tap").put("error", "画面操作エージェントが未接続です")
+        val durationMs = cmd.optLong("durationMs", 60L)
+        val targetText = cmd.optString("text", "").trim().ifBlank { null }
+        val targetId = cmd.optString("id", "").trim().ifBlank { null }
+
+        val (ok, msg) = if (targetText != null || targetId != null) {
+            svc.performTapByTarget(targetText, targetId, durationMs)
+        } else {
+            val x = cmd.optDouble("x", -1.0).toFloat()
+            val y = cmd.optDouble("y", -1.0).toFloat()
+            if (x < 0f || y < 0f) {
+                false to "座標 (x, y) または text/id を指定してください"
+            } else {
+                svc.performTap(x, y, durationMs)
+            }
+        }
+        onLog("screen_tap: $msg")
+        return JSONObject().put("ok", ok).put("action", "screen_tap").put("detail", msg)
+    }
+
+    private suspend fun handleScreenSwipe(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_swipe").put("error", "画面操作エージェントが未接続です")
+        val x1 = cmd.optDouble("x1", -1.0).toFloat()
+        val y1 = cmd.optDouble("y1", -1.0).toFloat()
+        val x2 = cmd.optDouble("x2", -1.0).toFloat()
+        val y2 = cmd.optDouble("y2", -1.0).toFloat()
+        val durationMs = cmd.optLong("durationMs", 320L)
+        if (x1 < 0f || y1 < 0f || x2 < 0f || y2 < 0f) {
+            return JSONObject().put("ok", false).put("action", "screen_swipe").put("error", "座標 (x1, y1, x2, y2) を指定してください")
+        }
+        val (ok, msg) = svc.performSwipe(x1, y1, x2, y2, durationMs)
+        onLog("screen_swipe: $msg")
+        return JSONObject().put("ok", ok).put("action", "screen_swipe").put("detail", msg)
+    }
+
+    private suspend fun handleScreenText(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_text").put("error", "画面操作エージェントが未接続です")
+        val text = cmd.optString("text", "")
+        val targetText = cmd.optString("targetText", "").trim().ifBlank { null }
+        val targetId = cmd.optString("targetId", "").trim().ifBlank { null }
+        val tapX = if (cmd.has("x")) cmd.optDouble("x").toFloat() else null
+        val tapY = if (cmd.has("y")) cmd.optDouble("y").toFloat() else null
+        val (ok, msg) = svc.performTextInput(text, targetText, targetId, tapX, tapY)
+        onLog("screen_text: $msg")
+        return JSONObject().put("ok", ok).put("action", "screen_text").put("detail", msg)
+    }
+
+    private fun handleScreenGlobal(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_global").put("error", "画面操作エージェントが未接続です")
+        val key = cmd.optString("key", "").trim()
+        val (ok, msg) = svc.performGlobalKey(key)
+        onLog("screen_global: $msg")
+        return JSONObject().put("ok", ok).put("action", "screen_global").put("detail", msg)
+    }
+
+    private suspend fun handleScreenWait(cmd: JSONObject): JSONObject {
+        val ms = cmd.optLong("ms", 800L).coerceIn(100L, 5_000L)
+        delay(ms)
+        return JSONObject().put("ok", true).put("action", "screen_wait").put("waitedMs", ms)
     }
 }
