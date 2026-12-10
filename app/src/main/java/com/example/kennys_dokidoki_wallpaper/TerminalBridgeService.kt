@@ -146,7 +146,7 @@ class TerminalBridgeService : Service() {
         ensureNotificationChannel()
         val notif = buildNotification(readOnly)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_DATA_SYNC)
+            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notif)
         }
