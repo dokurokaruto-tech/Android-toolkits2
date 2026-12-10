@@ -209,6 +209,7 @@ internal object TerminalLiveDriveWorker {
                 onLog = onLog
             )
             "trash" -> handleTrash(context, root, cmd, readOnly, onLog)
+            "archive_to_drive" -> handleArchiveToDrive(context, root, cmd, readOnly, accessToken, onLog)
             else -> JSONObject().put("ok", false).put("action", action).put("error", "未対応のアクション: $action")
         }
     }
@@ -596,6 +597,227 @@ internal object TerminalLiveDriveWorker {
             .put("action", "trash")
             .put("movedCount", moved)
             .put("results", outcomes)
+    }
+
+    /**
+     * 指定ファイルを Google Drive の「My digital record/<archiveRoot>/<category>/」へ
+     * 直接ストリーミングアップロードし、archive_catalog.json へ台帳記録する。
+     * moveToTrash=true かつ !readOnly かつ ack=true の場合のみ、アップロード成功確認後に
+     * スマホ側の元ファイルを .lunarterminal-trash へ安全退避する。
+     */
+    private suspend fun handleArchiveToDrive(
+        context: Context,
+        root: File,
+        cmd: JSONObject,
+        readOnly: Boolean,
+        accessToken: String,
+        onLog: (String) -> Unit
+    ): JSONObject {
+        val archiveRootName = cmd.optString("archiveRoot", "スマホ整理アーカイブ").trim().ifBlank { "スマホ整理アーカイブ" }
+        val wantTrash = cmd.optBoolean("moveToTrash", false)
+        val ack = cmd.optBoolean("ack", false)
+        val canTrash = wantTrash && !readOnly && ack
+
+        val rawItems = mutableListOf<JSONObject>()
+        val itemsArr = cmd.optJSONArray("items")
+        if (itemsArr != null && itemsArr.length() > 0) {
+            for (i in 0 until itemsArr.length()) {
+                itemsArr.optJSONObject(i)?.let { rawItems.add(it) }
+            }
+        } else if (cmd.optString("path", "").isNotBlank()) {
+            rawItems.add(cmd)
+        }
+        if (rawItems.isEmpty()) {
+            return JSONObject().put("ok", false).put("action", "archive_to_drive").put("error", "転送対象がありません")
+        }
+
+        val myDigitalRecordId = DriveRootResolver.getRootFolderId(context.applicationContext)
+            ?: return JSONObject().put("ok", false).put("action", "archive_to_drive").put("error", "My digital record ルートフォルダが未設定です")
+
+        val archiveRootId = GoogleDriveClient.ensureSubfolderDirect(
+            accessToken = accessToken,
+            parentFolderId = myDigitalRecordId,
+            defaultName = archiveRootName,
+            aliasNames = listOf(archiveRootName)
+        )
+
+        // 既存カタログを読み込み（なければ新規作成）
+        val rootFiles = GoogleDriveClient.listFolderFilesDirect(accessToken, archiveRootId)
+        val catalogArr = runCatching {
+            val existingCatId = rootFiles["archive_catalog.json"]
+            if (!existingCatId.isNullOrBlank()) {
+                JSONArray(GoogleDriveClient.downloadFileTextDirect(accessToken, existingCatId))
+            } else {
+                JSONArray()
+            }
+        }.getOrDefault(JSONArray())
+
+        val categoryFolderCache = HashMap<String, String>()
+        val resultsArr = JSONArray()
+        var uploadedCount = 0
+        var trashedCount = 0
+        var totalUploadedBytes = 0L
+
+        for (item in rawItems) {
+            val rawPath = item.optString("path", "").trim()
+            val category = item.optString("category", "05_その他・保留")
+                .trim()
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .ifBlank { "05_その他・保留" }
+            val note = item.optString("note", "").trim()
+            val priority = item.optString("priority", "").trim()
+
+            val safeRel = TerminalBridgePolicy.normalizeRelativePath(rawPath)
+            val src = if (safeRel != null) TerminalBridgePolicy.resolveSafeFile(root, safeRel) else null
+            if (safeRel == null || src == null || !src.exists() || !src.isFile) {
+                resultsArr.put(
+                    JSONObject()
+                        .put("path", rawPath)
+                        .put("ok", false)
+                        .put("error", "ファイルが見つかりません")
+                )
+                continue
+            }
+
+            try {
+                val catFolderId = categoryFolderCache.getOrPut(category) {
+                    GoogleDriveClient.ensureSubfolderDirect(
+                        accessToken = accessToken,
+                        parentFolderId = archiveRootId,
+                        defaultName = category,
+                        aliasNames = listOf(category)
+                    )
+                }
+
+                val existingInCat = GoogleDriveClient.listFolderFilesDirect(accessToken, catFolderId)
+                val uploadName = if (existingInCat.containsKey(src.name)) {
+                    val base = src.nameWithoutExtension
+                    val ext = src.extension
+                    val suffix = System.currentTimeMillis().toString().takeLast(5)
+                    if (ext.isNotEmpty()) "${base}_${suffix}.${ext}" else "${base}_${suffix}"
+                } else {
+                    src.name
+                }
+
+                val fileBytes = src.length()
+                val mime = guessMimeType(src.name)
+                onLog("Drive へ転送中: ${src.name} (${TerminalBridgePolicy.formatBytes(fileBytes)}) -> $category")
+
+                val driveFileId = GoogleDriveClient.uploadFileDirect(
+                    accessToken = accessToken,
+                    folderId = catFolderId,
+                    fileName = uploadName,
+                    mimeType = mime,
+                    file = src
+                )
+                if (driveFileId.isBlank()) {
+                    throw IllegalStateException("Drive アップロード ID が空です")
+                }
+
+                uploadedCount++
+                totalUploadedBytes += fileBytes
+                val driveUrl = "https://drive.google.com/file/d/$driveFileId/view"
+
+                var movedToTrash = false
+                var trashDetail = if (wantTrash && !canTrash) {
+                    "読み取り専用または ack 未指定のためスマホ原本は保持"
+                } else {
+                    "スマホ原本は保持"
+                }
+                if (canTrash) {
+                    val tr = TerminalBridgeEngine.trashSingleFileSync(
+                        context = context,
+                        root = root,
+                        rawRelativePath = safeRel,
+                        reason = "Drive($category)へアーカイブ済み: $note".trim()
+                    )
+                    movedToTrash = tr.first
+                    trashDetail = tr.second
+                    if (movedToTrash) trashedCount++
+                }
+
+                val entry = JSONObject()
+                    .put("archivedAtMs", System.currentTimeMillis())
+                    .put("originalPath", safeRel)
+                    .put("fileName", uploadName)
+                    .put("bytes", fileBytes)
+                    .put("human", TerminalBridgePolicy.formatBytes(fileBytes))
+                    .put("category", category)
+                    .put("note", note)
+                    .put("priority", priority)
+                    .put("driveFileId", driveFileId)
+                    .put("driveUrl", driveUrl)
+                    .put("movedToTrash", movedToTrash)
+                catalogArr.put(entry)
+
+                resultsArr.put(
+                    JSONObject()
+                        .put("path", safeRel)
+                        .put("ok", true)
+                        .put("category", category)
+                        .put("fileName", uploadName)
+                        .put("human", TerminalBridgePolicy.formatBytes(fileBytes))
+                        .put("driveFileId", driveFileId)
+                        .put("driveUrl", driveUrl)
+                        .put("movedToTrash", movedToTrash)
+                        .put("trashDetail", trashDetail)
+                )
+                onLog("転送完了: $uploadName -> $category" + if (movedToTrash) " (安全退避済)" else "")
+            } catch (e: Exception) {
+                val msg = e.message ?: "転送エラー"
+                onLog("転送失敗: ${src.name} ($msg)")
+                resultsArr.put(
+                    JSONObject()
+                        .put("path", safeRel)
+                        .put("ok", false)
+                        .put("error", msg)
+                )
+            }
+        }
+
+        // 台帳 JSON を更新
+        runCatching {
+            TerminalBridgeEngine.uploadOrOverwrite(
+                accessToken = accessToken,
+                folderId = archiveRootId,
+                fileName = "archive_catalog.json",
+                mimeType = "application/json",
+                bytes = catalogArr.toString(2).toByteArray(Charsets.UTF_8)
+            )
+        }
+
+        return JSONObject()
+            .put("ok", uploadedCount > 0)
+            .put("action", "archive_to_drive")
+            .put("archiveRoot", archiveRootName)
+            .put("uploadedCount", uploadedCount)
+            .put("trashedCount", trashedCount)
+            .put("totalUploadedBytes", totalUploadedBytes)
+            .put("totalUploadedHuman", TerminalBridgePolicy.formatBytes(totalUploadedBytes))
+            .put("results", resultsArr)
+    }
+
+    private fun guessMimeType(fileName: String): String {
+        return when (fileName.substringAfterLast('.', "").lowercase(Locale.US)) {
+            "mp4", "m4v" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp3" -> "audio/mpeg"
+            "ogg" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "m4a" -> "audio/mp4"
+            "pdf" -> "application/pdf"
+            "txt", "md", "csv" -> "text/plain"
+            "json" -> "application/json"
+            "zip" -> "application/zip"
+            else -> "application/octet-stream"
+        }
     }
 
     private fun encodeVideoThumbJpeg(file: File, maxSide: Int): ByteArray? {
