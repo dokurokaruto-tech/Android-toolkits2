@@ -188,8 +188,19 @@ internal object VisualCloudSyncDialog {
         // 差分リスト / グリッド
         val syncItems = ArrayList<VisualSyncItem>()
         val displayedItems = ArrayList<VisualSyncItem>()
+        val userSelectedActions = HashMap<String, VisualSyncAction>()
+        var isScanning = false
         var onActionUpdated: () -> Unit = {}
-        val adapter = SyncItemAdapter(displayedItems, dp, currentLayout) { onActionUpdated() }
+        val adapter = SyncItemAdapter(displayedItems, dp, currentLayout) {
+            for (it in syncItems) {
+                if (it.action != it.defaultAction) {
+                    userSelectedActions[it.id] = it.action
+                } else {
+                    userSelectedActions.remove(it.id)
+                }
+            }
+            onActionUpdated()
+        }
         val gridLm = GridLayoutManager(context, currentLayout.spanCount).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                 override fun getSpanSize(position: Int): Int {
@@ -288,6 +299,12 @@ internal object VisualCloudSyncDialog {
                 btnExecute.isEnabled = activeTotal > 0
                 btnExecute.alpha = 1f
                 btnExecute.text = "＋ キューへ追加 (${activeTotal}件)"
+            } else if (isScanning) {
+                executeBox.visibility = View.VISIBLE
+                tvDockHint.text = "順次検出中 · 端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件"
+                btnExecute.isEnabled = false
+                btnExecute.alpha = 0.45f
+                btnExecute.text = if (activeTotal > 0) "スキャン完了待ち (${activeTotal}件検出)" else "スキャン中..."
             } else {
                 executeBox.visibility = View.VISIBLE
                 tvDockHint.text = "端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件"
@@ -316,6 +333,10 @@ internal object VisualCloudSyncDialog {
                 }
                 setOnClickListener {
                     VisualCloudDiffSync.applyPreset(syncItems, preset)
+                    userSelectedActions.clear()
+                    for (it in syncItems) {
+                        userSelectedActions[it.id] = it.action
+                    }
                     adapter.notifyDataSetChanged()
                     updateDock()
                 }
@@ -346,13 +367,15 @@ internal object VisualCloudSyncDialog {
         }
 
         fun bindScanResult(scan: VisualDiffScanResult) {
-            scanLoadingBox.visibility = View.GONE
+            isScanning = scan.isPartial
+            btnRescan.isEnabled = !scan.isPartial
             bottomSpeedBar.hideBar()
             executeBox.visibility = View.VISIBLE
             adapter.queuedKeys = emptySet()
             adapter.itemProgress = emptyMap()
             adapter.failedKeys = emptySet()
             if (!scan.errorMessage.isNullOrBlank()) {
+                scanLoadingBox.visibility = View.GONE
                 recycler.visibility = View.GONE
                 presetScroll.visibility = View.GONE
                 statsRow.visibility = View.GONE
@@ -368,10 +391,30 @@ internal object VisualCloudSyncDialog {
                 return
             }
 
+            // ユーザーがスキャン中に切り替えたアクションを維持する
+            val mergedItems = scan.items.map { item ->
+                val override = userSelectedActions[item.id]
+                if (override != null && override in item.availableActions()) {
+                    item.copy(action = override)
+                } else {
+                    item.copy()
+                }
+            }
+
+            // 部分結果でまだ1件も検出されていない間はローディングを維持（既存表示がある場合はそのまま）
+            if (scan.isPartial && mergedItems.isEmpty() && displayedItems.isEmpty()) {
+                scanLoadingBox.visibility = View.VISIBLE
+                tvScanLoadingMsg.text = scan.scanProgressText ?: "クラウドを検査中..."
+                tvSubtitle.text = scan.scanProgressText ?: "My digital record / user data を検査中..."
+                updateDock()
+                return
+            }
+
+            scanLoadingBox.visibility = View.GONE
             statsRow.removeAllViews()
-            val modCnt = scan.items.count { it.kind == VisualSyncKind.MODIFIED_IMAGE || it.kind == VisualSyncKind.METADATA_BUNDLE }
-            val cloudOnlyCnt = scan.items.count { it.kind == VisualSyncKind.CLOUD_ONLY_IMAGE || it.kind == VisualSyncKind.CLOUD_ONLY_THREEJS }
-            val phoneOnlyCnt = scan.items.count {
+            val modCnt = mergedItems.count { it.kind == VisualSyncKind.MODIFIED_IMAGE || it.kind == VisualSyncKind.METADATA_BUNDLE }
+            val cloudOnlyCnt = mergedItems.count { it.kind == VisualSyncKind.CLOUD_ONLY_IMAGE || it.kind == VisualSyncKind.CLOUD_ONLY_THREEJS }
+            val phoneOnlyCnt = mergedItems.count {
                 it.kind == VisualSyncKind.PHONE_ONLY_IMAGE ||
                     it.kind == VisualSyncKind.PHONE_ONLY_THUMB ||
                     it.kind == VisualSyncKind.PHONE_ONLY_THREEJS
@@ -388,9 +431,11 @@ internal object VisualCloudSyncDialog {
                 ""
             }
             tvStats.text = "管理フォルダ画像 ${scan.syncedImageCount} / クラウド画像 ${scan.cloudImageCount} / タグ ${scan.localTagCount}↔${scan.cloudTagCount} / チャット ${scan.localChatCount}↔${scan.cloudChatCount}$threeJsStats"
-            adapter.accessToken = scan.accessToken
+            if (!scan.accessToken.isNullOrBlank()) {
+                adapter.accessToken = scan.accessToken
+            }
             syncItems.clear()
-            syncItems.addAll(scan.items)
+            syncItems.addAll(mergedItems)
             displayedItems.clear()
             displayedItems.addAll(syncItems)
             adapter.notifyDataSetChanged()
@@ -406,7 +451,12 @@ internal object VisualCloudSyncDialog {
                 tvEmpty.visibility = View.GONE
                 presetScroll.visibility = View.VISIBLE
                 recycler.visibility = View.VISIBLE
-                tvSubtitle.text = "${displayedItems.size}件の差分が見つかりました（タップして方向を切替）"
+                tvSubtitle.text = if (scan.isPartial) {
+                    val tail = scan.scanProgressText ?: "残りを検査中..."
+                    "順次検出中（現在 ${displayedItems.size}件）· $tail"
+                } else {
+                    "${displayedItems.size}件の差分が見つかりました（タップして方向を切替）"
+                }
             }
             updateDock()
         }
@@ -443,22 +493,54 @@ internal object VisualCloudSyncDialog {
             updateDock()
         }
 
-        fun runScan() {
-            scanLoadingBox.visibility = View.VISIBLE
-            recycler.visibility = View.GONE
-            tvEmpty.visibility = View.GONE
-            presetScroll.visibility = View.GONE
+        fun runScan(keepVisibleWhileScanning: Boolean = false) {
+            isScanning = true
+            btnRescan.isEnabled = false
             bottomSpeedBar.hideBar()
             executeBox.visibility = View.VISIBLE
-            tvScanLoadingMsg.text = "Google Drive と照合中..."
-            btnExecute.isEnabled = false
-            btnExecute.alpha = 0.4f
+            if (!keepVisibleWhileScanning) {
+                userSelectedActions.clear()
+                syncItems.clear()
+                displayedItems.clear()
+                adapter.notifyDataSetChanged()
+                scanLoadingBox.visibility = View.VISIBLE
+                recycler.visibility = View.GONE
+                tvEmpty.visibility = View.GONE
+                presetScroll.visibility = View.GONE
+                tvScanLoadingMsg.text = "Google Drive と照合中..."
+                tvSubtitle.text = "My digital record / user data を検査中..."
+            } else {
+                tvSubtitle.text = "最新状態を確認中..."
+            }
+            updateDock()
 
             scope.launch {
-                val scan = VisualCloudDiffSync.scanDiffs(context) { msg ->
-                    scope.launch { tvScanLoadingMsg.text = msg }
+                val scan = VisualCloudDiffSync.scanDiffs(
+                    context = context,
+                    onPartialResult = { partial ->
+                        scope.launch {
+                            if (!VisualCloudDiffSync.isSyncRunning()) {
+                                bindScanResult(partial)
+                            }
+                        }
+                    },
+                    onProgress = { msg ->
+                        scope.launch {
+                            if (scanLoadingBox.visibility == View.VISIBLE) {
+                                tvScanLoadingMsg.text = msg
+                            } else if (isScanning) {
+                                tvSubtitle.text = if (displayedItems.isNotEmpty()) {
+                                    "順次検出中（現在 ${displayedItems.size}件）· $msg"
+                                } else {
+                                    msg
+                                }
+                            }
+                        }
+                    }
+                )
+                if (!VisualCloudDiffSync.isSyncRunning()) {
+                    bindScanResult(scan)
                 }
-                bindScanResult(scan)
             }
         }
 
@@ -534,7 +616,13 @@ internal object VisualCloudSyncDialog {
         } else if (preloadedScan != null) {
             bindScanResult(preloadedScan)
         } else {
-            runScan()
+            val cached = VisualCloudDiffSync.peekLastScanResult()
+            if (cached != null) {
+                bindScanResult(cached.copy(isPartial = true, scanProgressText = "最新状態を確認中..."))
+                runScan(keepVisibleWhileScanning = true)
+            } else {
+                runScan(keepVisibleWhileScanning = false)
+            }
         }
     }
 
