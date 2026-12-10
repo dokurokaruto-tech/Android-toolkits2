@@ -1239,6 +1239,130 @@ object GoogleDriveClient {
     /**
      * 指定フォルダ内のファイル一覧を fileId・thumbnailLink 付きで取得する（ビジュアル同期サムネイル用）。
      */
+    internal data class DriveFileChange(
+        val fileId: String,
+        val removed: Boolean,
+        val trashed: Boolean,
+        val name: String,
+        val parents: Set<String>
+    )
+
+    internal data class DriveChangesBatch(
+        val changes: List<DriveFileChange>,
+        val newStartPageToken: String
+    )
+
+    /**
+     * 指定フォルダ内のファイル一覧を thumbnailLink なしの超軽量クエリ (files(id,name)) で
+     * ページ単位にストリーミング取得する。最初のページを小さめにして初動レスポンスを高速化する。
+     */
+    suspend fun listFolderFilesPagedDirect(
+        accessToken: String,
+        folderId: String,
+        firstPageSize: Int = 150,
+        nextPageSize: Int = 500,
+        onPage: suspend (pageFiles: Map<String, String>, pageIndex: Int) -> Unit
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val all = LinkedHashMap<String, String>()
+        val safeFolder = folderId.trim().replace("'", "\\'")
+        val q = java.net.URLEncoder.encode("'$safeFolder' in parents and trashed = false", "UTF-8")
+        val fields = java.net.URLEncoder.encode("nextPageToken,files(id,name)", "UTF-8")
+        var pageToken: String? = null
+        var pageIndex = 0
+        do {
+            val size = if (pageIndex == 0) firstPageSize else nextPageSize
+            val tokenPart = if (!pageToken.isNullOrBlank()) {
+                "&pageToken=${java.net.URLEncoder.encode(pageToken, "UTF-8")}"
+            } else {
+                ""
+            }
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=$fields&pageSize=$size$tokenPart"
+            val root = getDriveApiJson(accessToken, url)
+            val files = root.optJSONArray("files")
+            val pageMap = LinkedHashMap<String, String>()
+            if (files != null) {
+                for (i in 0 until files.length()) {
+                    val obj = files.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        pageMap[name] = id
+                        all[name] = id
+                    }
+                }
+            }
+            onPage(pageMap, pageIndex)
+            pageIndex++
+            pageToken = root.optString("nextPageToken", "").ifBlank { null }
+        } while (pageToken != null)
+        all
+    }
+
+    /** Google Drive Changes API の現在位置トークン (startPageToken) を取得する */
+    suspend fun getChangesStartPageTokenDirect(
+        accessToken: String
+    ): String = withContext(Dispatchers.IO) {
+        val url = "https://www.googleapis.com/drive/v3/changes/startPageToken"
+        val root = getDriveApiJson(accessToken, url)
+        root.optString("startPageToken", "").trim()
+    }
+
+    /** 指定 pageToken 以降の Drive ファイル変更差分だけを増分取得する */
+    suspend fun listDriveChangesDirect(
+        accessToken: String,
+        startPageToken: String
+    ): DriveChangesBatch = withContext(Dispatchers.IO) {
+        val out = ArrayList<DriveFileChange>()
+        val fields = java.net.URLEncoder.encode(
+            "nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,trashed,parents))",
+            "UTF-8"
+        )
+        var pageToken: String? = startPageToken.trim()
+        var latestStartToken = startPageToken.trim()
+        var guardPages = 0
+        while (!pageToken.isNullOrBlank() && guardPages < 20) {
+            guardPages++
+            val encToken = java.net.URLEncoder.encode(pageToken, "UTF-8")
+            val url = "https://www.googleapis.com/drive/v3/changes?pageToken=$encToken&pageSize=1000&includeRemoved=true&fields=$fields"
+            val root = getDriveApiJson(accessToken, url)
+            val arr = root.optJSONArray("changes")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val ch = arr.optJSONObject(i) ?: continue
+                    val fileId = ch.optString("fileId", "").trim()
+                    if (fileId.isEmpty()) continue
+                    val removed = ch.optBoolean("removed", false)
+                    val fileObj = ch.optJSONObject("file")
+                    val trashed = fileObj?.optBoolean("trashed", false) ?: false
+                    val name = fileObj?.optString("name", "")?.trim().orEmpty()
+                    val parents = HashSet<String>()
+                    val pArr = fileObj?.optJSONArray("parents")
+                    if (pArr != null) {
+                        for (j in 0 until pArr.length()) {
+                            val p = pArr.optString(j, "").trim()
+                            if (p.isNotEmpty()) parents.add(p)
+                        }
+                    }
+                    out.add(
+                        DriveFileChange(
+                            fileId = fileId,
+                            removed = removed,
+                            trashed = trashed,
+                            name = name,
+                            parents = parents
+                        )
+                    )
+                }
+            }
+            val newStart = root.optString("newStartPageToken", "").trim()
+            if (newStart.isNotEmpty()) {
+                latestStartToken = newStart
+            }
+            pageToken = root.optString("nextPageToken", "").ifBlank { null }
+        }
+        DriveChangesBatch(changes = out, newStartPageToken = latestStartToken)
+    }
+
     suspend fun listFolderMediaWithThumbsDirect(
         accessToken: String,
         folderId: String

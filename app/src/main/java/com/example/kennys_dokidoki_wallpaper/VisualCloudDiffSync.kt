@@ -169,7 +169,8 @@ internal object VisualCloudDiffSync {
     private const val KEY_SNAP_MOD_MS = "snap_mod_ms"
     private const val KEY_SNAP_FILE_ID = "snap_file_id"
     private const val SNAPSHOT_CACHE_FILE_NAME = "visual_cloud_snapshot_cache.json"
-    private const val STREAM_IMAGE_EMIT_BATCH = 25
+    private const val IMAGES_INDEX_CACHE_FILE_NAME = "visual_cloud_images_index_cache.json"
+    private const val STREAM_IMAGE_EMIT_BATCH = 12
 
     private data class ParsedSnapshotCache(
         val cacheKey: String,
@@ -616,6 +617,7 @@ internal object VisualCloudDiffSync {
     suspend fun scanDiffs(
         context: Context,
         onPartialResult: ((VisualDiffScanResult) -> Unit)? = null,
+        forceFullRefresh: Boolean = false,
         onProgress: (String) -> Unit
     ): VisualDiffScanResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
@@ -908,142 +910,282 @@ internal object VisualCloudDiffSync {
                 emitPartialUpdate()
             }
 
-            // 4. クラウド画像一覧 ＋ 差分照合（見つかり次第バッチ単位で順次表示）
+            // 4. クラウド画像一覧 ＋ 差分照合（Changes API 増分キャッシュ ＆ ページ到着ごとのリアルタイム順次表示）
             val imgDef = async(Dispatchers.IO) {
-                val remoteImagesWithThumbs = listCategoryMediaWithThumbs(app, url, token, directSession, VaultMediaCategory.IMAGES)
-                val remoteImages = remoteImagesWithThumbs.mapValues { it.value.first }
-                val cloudImageIndex = snapDef.await()?.imageIndex ?: CloudImageIndex()
-
-                val remoteByCanonicalKey = HashMap<String, String>(remoteImages.size)
-                for (remoteName in remoteImages.keys) {
-                    canonicalImageMatchKey(remoteName)?.let { key ->
-                        remoteByCanonicalKey.putIfAbsent(key, remoteName)
-                    }
-                }
-
-                val localCloudNames = HashSet<String>(localImages.size)
-                val detectedImages = ArrayList<VisualSyncItem>()
-                var syncedCnt = 0
-                var lastEmittedSize = 0
-
-                fun flushProgressiveImagesIfNeeded(force: Boolean = false) {
-                    if (!force && detectedImages.size - lastEmittedSize < STREAM_IMAGE_EMIT_BATCH) {
-                        return
-                    }
-                    lastEmittedSize = detectedImages.size
-                    val snapshotCopy = ArrayList(detectedImages)
-                    synchronized(emitLock) {
-                        imageItems = snapshotCopy
-                        cloudImageCount = remoteImages.size
-                        syncedImageCount = syncedCnt
-                    }
-                    emitPartialUpdate()
-                }
+                // ローカル管理画像の照合テーブルを先に準備（ページ到着と同時に即判定するため）
+                data class PreparedLocalImg(
+                    val entry: ImageEntry,
+                    val uriStr: String,
+                    val isManaged: Boolean,
+                    val mappedCloudName: String,
+                    val displayName: String,
+                    val cleanTsName: String,
+                    val canonicalKey: String?
+                )
+                val preparedLocals = ArrayList<PreparedLocalImg>(localImages.size)
+                val localByMapped = HashMap<String, PreparedLocalImg>()
+                val localByDisplay = HashMap<String, PreparedLocalImg>()
+                val localByClean = HashMap<String, PreparedLocalImg>()
+                val localByCanonical = HashMap<String, PreparedLocalImg>()
 
                 for (entry in localImages) {
                     val uriStr = entry.uri.toString()
                     val isManaged = ManagedVisualStorage.isManagedUri(app, entry.uri)
                     val recObj = manifestObj.optJSONObject(uriStr)
                     val mappedCloudName = recObj?.optString("fileName").orEmpty()
-                    val mappedInRemote = mappedCloudName.isNotBlank() && remoteImages.containsKey(mappedCloudName)
                     val displayName = extractDisplayNameFast(app, entry.uri, isManaged)
                     val cleanTsName = ImageTimestampPolicy.toCleanTimestampName(
                         displayName,
                         ImageTimestampPolicy.extractTimestampMs(displayName)
                     ).orEmpty()
                     val canonicalKey = canonicalImageMatchKey(displayName)
-                    val matchedRemoteName = when {
-                        mappedInRemote -> mappedCloudName
-                        remoteImages.containsKey(displayName) -> displayName
-                        cleanTsName.isNotBlank() && remoteImages.containsKey(cleanTsName) -> cleanTsName
-                        canonicalKey != null && remoteByCanonicalKey.containsKey(canonicalKey) -> remoteByCanonicalKey[canonicalKey].orEmpty()
-                        else -> ""
-                    }
-
-                    if (isManaged && matchedRemoteName.isNotBlank()) {
-                        localCloudNames.add(matchedRemoteName)
-                        syncedCnt++
-                        val cloudMeta = findCloudMeta(cloudImageIndex, matchedRemoteName)
-                            ?: findCloudMeta(cloudImageIndex, displayName)
-                        if (cloudMeta != null) {
-                            val metaDiff = computeImageMetaDiff(entry, cloudMeta)
-                            if (metaDiff != null) {
-                                detectedImages.add(
-                                    VisualSyncItem(
-                                        id = "mod_img_$uriStr",
-                                        kind = VisualSyncKind.MODIFIED_IMAGE,
-                                        title = displayName,
-                                        subtitle = metaDiff.summary,
-                                        localUri = uriStr,
-                                        cloudFileName = matchedRemoteName,
-                                        cloudMeta = cloudMeta,
-                                        changeReasons = metaDiff.changeReasons,
-                                        localUpdatedAtMs = entry.updatedAtMs,
-                                        cloudUpdatedAtMs = cloudMeta.updatedAtMs,
-                                        action = metaDiff.defaultAction,
-                                        defaultAction = metaDiff.defaultAction
-                                    )
-                                )
-                                flushProgressiveImagesIfNeeded()
-                            }
-                        }
-                        continue
-                    }
-
-                    if (isManaged && matchedRemoteName.isBlank()) {
-                        detectedImages.add(
-                            VisualSyncItem(
-                                id = "phone_img_$uriStr",
-                                kind = VisualSyncKind.PHONE_ONLY_IMAGE,
-                                title = displayName,
-                                subtitle = "端末のみ（未バックアップ）",
-                                localUri = uriStr,
-                                action = VisualSyncAction.PHONE_TO_DRIVE
-                            )
-                        )
-                        flushProgressiveImagesIfNeeded()
+                    val prep = PreparedLocalImg(
+                        entry = entry,
+                        uriStr = uriStr,
+                        isManaged = isManaged,
+                        mappedCloudName = mappedCloudName,
+                        displayName = displayName,
+                        cleanTsName = cleanTsName,
+                        canonicalKey = canonicalKey
+                    )
+                    preparedLocals.add(prep)
+                    if (isManaged) {
+                        if (mappedCloudName.isNotBlank()) localByMapped.putIfAbsent(mappedCloudName, prep)
+                        if (displayName.isNotBlank()) localByDisplay.putIfAbsent(displayName, prep)
+                        if (cleanTsName.isNotBlank()) localByClean.putIfAbsent(cleanTsName, prep)
+                        if (canonicalKey != null) localByCanonical.putIfAbsent(canonicalKey, prep)
                     }
                 }
 
-                // クラウドのみイラスト（クラウドの images/media にあり、管理フォルダに実体がないもの）
-                for ((cloudName, pair) in remoteImagesWithThumbs.entries.sortedBy { it.key }) {
-                    val (driveId, thumbUrl) = pair
-                    val cloudKey = canonicalImageMatchKey(cloudName)
-                    if (cloudName in localCloudNames ||
-                        cloudName in managedFileNames ||
-                        (cloudKey != null && cloudKey in managedCanonicalKeys)
-                    ) {
+                val cloudImageIndex = snapDef.await()?.imageIndex ?: CloudImageIndex()
+                val detectedImages = ArrayList<VisualSyncItem>()
+                val emittedIds = HashSet<String>()
+                val matchedLocalUris = HashSet<String>()
+                val remoteImages = LinkedHashMap<String, String>()
+                var syncedCnt = 0
+                var lastEmittedCount = 0
+
+                fun emitImageBatch(force: Boolean = false, progressOverride: String? = null) {
+                    if (!force && detectedImages.size - lastEmittedCount < STREAM_IMAGE_EMIT_BATCH) {
+                        return
+                    }
+                    lastEmittedCount = detectedImages.size
+                    val copy = ArrayList(detectedImages)
+                    synchronized(emitLock) {
+                        imageItems = copy
+                        cloudImageCount = remoteImages.size
+                        syncedImageCount = syncedCnt
+                    }
+                    if (!progressOverride.isNullOrBlank()) {
+                        onProgress(progressOverride)
+                    }
+                    emitPartialUpdate()
+                }
+
+                fun processRemotePage(pageFiles: Map<String, String>) {
+                    for ((cloudName, driveId) in pageFiles) {
+                        remoteImages[cloudName] = driveId
+                        val cloudKey = canonicalImageMatchKey(cloudName)
+                        val cleanCloud = ImageTimestampPolicy.toCleanTimestampName(
+                            cloudName,
+                            ImageTimestampPolicy.extractTimestampMs(cloudName)
+                        ).orEmpty()
+
+                        val matchedLocal = localByMapped[cloudName]
+                            ?: localByDisplay[cloudName]
+                            ?: (if (cleanCloud.isNotBlank()) localByClean[cleanCloud] else null)
+                            ?: (if (cloudKey != null) localByCanonical[cloudKey] else null)
+
+                        if (matchedLocal != null) {
+                            if (matchedLocalUris.add(matchedLocal.uriStr)) {
+                                syncedCnt++
+                                val cloudMeta = findCloudMeta(cloudImageIndex, cloudName)
+                                    ?: findCloudMeta(cloudImageIndex, matchedLocal.displayName)
+                                if (cloudMeta != null) {
+                                    val metaDiff = computeImageMetaDiff(matchedLocal.entry, cloudMeta)
+                                    if (metaDiff != null) {
+                                        val itemId = "mod_img_${matchedLocal.uriStr}"
+                                        if (emittedIds.add(itemId)) {
+                                            detectedImages.add(
+                                                VisualSyncItem(
+                                                    id = itemId,
+                                                    kind = VisualSyncKind.MODIFIED_IMAGE,
+                                                    title = matchedLocal.displayName,
+                                                    subtitle = metaDiff.summary,
+                                                    localUri = matchedLocal.uriStr,
+                                                    cloudFileName = cloudName,
+                                                    cloudMeta = cloudMeta,
+                                                    changeReasons = metaDiff.changeReasons,
+                                                    localUpdatedAtMs = matchedLocal.entry.updatedAtMs,
+                                                    cloudUpdatedAtMs = cloudMeta.updatedAtMs,
+                                                    action = metaDiff.defaultAction,
+                                                    defaultAction = metaDiff.defaultAction
+                                                )
+                                            )
+                                            emitImageBatch()
+                                        }
+                                    }
+                                }
+                            }
+                            continue
+                        }
+
+                        if (cloudName in managedFileNames || (cloudKey != null && cloudKey in managedCanonicalKeys)) {
+                            continue
+                        }
+
+                        val itemId = "cloud_img_$driveId"
+                        if (emittedIds.add(itemId)) {
+                            val cloudMeta = findCloudMeta(cloudImageIndex, cloudName)
+                            val cloudSub = if (cloudMeta != null && cloudMeta.tags.isNotEmpty()) {
+                                "クラウドのみ · タグ${cloudMeta.tags.size}件"
+                            } else {
+                                "クラウドのみ · タグ未登録"
+                            }
+                            val cloudReasons = if (cloudMeta != null && cloudMeta.tags.isNotEmpty()) {
+                                val preview = cloudMeta.tags.take(6).joinToString(", ")
+                                val more = if (cloudMeta.tags.size > 6) " ほか${cloudMeta.tags.size - 6}件" else ""
+                                listOf("復元されるタグ (${cloudMeta.tags.size}件): $preview$more")
+                            } else {
+                                listOf("クラウドの JSON にタグ未登録（画像本体のみ取得）")
+                            }
+                            detectedImages.add(
+                                VisualSyncItem(
+                                    id = itemId,
+                                    kind = VisualSyncKind.CLOUD_ONLY_IMAGE,
+                                    title = cloudName,
+                                    subtitle = cloudSub,
+                                    cloudFileName = cloudName,
+                                    driveFileId = driveId,
+                                    thumbnailUrl = null,
+                                    cloudMeta = cloudMeta,
+                                    changeReasons = cloudReasons,
+                                    cloudUpdatedAtMs = cloudMeta?.updatedAtMs ?: 0L,
+                                    action = VisualSyncAction.DRIVE_TO_PHONE
+                                )
+                            )
+                            emitImageBatch()
+                        }
+                    }
+                }
+
+                // 1) Changes API 増分キャッシュを試行（2回目以降は1リクエスト・1秒未満で完了）
+                val imagesFolderId = directSession?.folderIds?.get(VaultMediaCategory.IMAGES)
+                var usedIncremental = false
+                if (!forceFullRefresh && directSession != null && !imagesFolderId.isNullOrBlank()) {
+                    val incrementalMap = loadRemoteImagesIncremental(
+                        app = app,
+                        url = url,
+                        token = token,
+                        directSession = directSession,
+                        folderId = imagesFolderId
+                    )
+                    if (incrementalMap != null) {
+                        usedIncremental = true
+                        processRemotePage(incrementalMap)
+                        emitImageBatch(force = true)
+                    }
+                }
+
+                // 2) 初回またはキャッシュ無効時: thumbnailLink 無しの軽量ページングで1ページ届くたびに順次表示
+                if (!usedIncremental) {
+                    var activeToken = directSession?.accessToken
+                    var startTokenBeforeFullScan: String? = null
+                    if (!activeToken.isNullOrBlank() && !imagesFolderId.isNullOrBlank()) {
+                        startTokenBeforeFullScan = runCatching {
+                            GoogleDriveClient.getChangesStartPageTokenDirect(activeToken)
+                        }.getOrNull()
+                        val pagedOk = try {
+                            GoogleDriveClient.listFolderFilesPagedDirect(
+                                accessToken = activeToken,
+                                folderId = imagesFolderId,
+                                firstPageSize = 150,
+                                nextPageSize = 500
+                            ) { pageMap, pageIndex ->
+                                processRemotePage(pageMap)
+                                emitImageBatch(
+                                    force = true,
+                                    progressOverride = "イラストを確認中（${remoteImages.size}枚照合済み）..."
+                                )
+                            }
+                            true
+                        } catch (exc: IOException) {
+                            if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                                DriveSessionCache.invalidate(app)
+                                val refreshed = runCatching {
+                                    DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                                }.getOrNull()
+                                if (refreshed != null) {
+                                    activeToken = refreshed.accessToken
+                                    startTokenBeforeFullScan = runCatching {
+                                        GoogleDriveClient.getChangesStartPageTokenDirect(refreshed.accessToken)
+                                    }.getOrNull()
+                                    runCatching {
+                                        GoogleDriveClient.listFolderFilesPagedDirect(
+                                            accessToken = refreshed.accessToken,
+                                            folderId = imagesFolderId,
+                                            firstPageSize = 150,
+                                            nextPageSize = 500
+                                        ) { pageMap, _ ->
+                                            processRemotePage(pageMap)
+                                            emitImageBatch(
+                                                force = true,
+                                                progressOverride = "イラストを確認中（${remoteImages.size}枚照合済み）..."
+                                            )
+                                        }
+                                        true
+                                    }.getOrDefault(false)
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } catch (_: Exception) {
+                            false
+                        }
+
+                        if (pagedOk && !startTokenBeforeFullScan.isNullOrBlank()) {
+                            saveRemoteImagesIndexCache(
+                                app = app,
+                                folderId = imagesFolderId,
+                                startPageToken = startTokenBeforeFullScan!!,
+                                files = remoteImages
+                            )
+                        }
+                        if (!pagedOk) {
+                            val fallbackMap = runCatching {
+                                GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.IMAGES)
+                            }.getOrDefault(emptyMap())
+                            processRemotePage(fallbackMap)
+                        }
+                    } else {
+                        val fallbackMap = runCatching {
+                            GoogleDriveClient.listVaultMedia(url, token, VaultMediaCategory.IMAGES)
+                        }.getOrDefault(emptyMap())
+                        processRemotePage(fallbackMap)
+                    }
+                }
+
+                // 3) 端末のみイラスト（管理フォルダにあり、クラウドのどのページにも見つからなかったもの）
+                for (prep in preparedLocals) {
+                    if (!prep.isManaged || prep.uriStr in matchedLocalUris) {
                         continue
                     }
-                    val cloudMeta = findCloudMeta(cloudImageIndex, cloudName)
-                    val cloudSub = if (cloudMeta != null && cloudMeta.tags.isNotEmpty()) {
-                        "クラウドのみ · タグ${cloudMeta.tags.size}件"
-                    } else {
-                        "クラウドのみ · タグ未登録"
-                    }
-                    val cloudReasons = if (cloudMeta != null && cloudMeta.tags.isNotEmpty()) {
-                        val preview = cloudMeta.tags.take(6).joinToString(", ")
-                        val more = if (cloudMeta.tags.size > 6) " ほか${cloudMeta.tags.size - 6}件" else ""
-                        listOf("復元されるタグ (${cloudMeta.tags.size}件): $preview$more")
-                    } else {
-                        listOf("クラウドの JSON にタグ未登録（画像本体のみ取得）")
-                    }
-                    detectedImages.add(
-                        VisualSyncItem(
-                            id = "cloud_img_$driveId",
-                            kind = VisualSyncKind.CLOUD_ONLY_IMAGE,
-                            title = cloudName,
-                            subtitle = cloudSub,
-                            cloudFileName = cloudName,
-                            driveFileId = driveId,
-                            thumbnailUrl = thumbUrl,
-                            cloudMeta = cloudMeta,
-                            changeReasons = cloudReasons,
-                            cloudUpdatedAtMs = cloudMeta?.updatedAtMs ?: 0L,
-                            action = VisualSyncAction.DRIVE_TO_PHONE
+                    val itemId = "phone_img_${prep.uriStr}"
+                    if (emittedIds.add(itemId)) {
+                        detectedImages.add(
+                            VisualSyncItem(
+                                id = itemId,
+                                kind = VisualSyncKind.PHONE_ONLY_IMAGE,
+                                title = prep.displayName,
+                                subtitle = "端末のみ（未バックアップ）",
+                                localUri = prep.uriStr,
+                                action = VisualSyncAction.PHONE_TO_DRIVE
+                            )
                         )
-                    )
-                    flushProgressiveImagesIfNeeded()
+                        emitImageBatch()
+                    }
                 }
 
                 synchronized(emitLock) {
@@ -1782,6 +1924,99 @@ internal object VisualCloudDiffSync {
             counts = parseCloudMetadataCounts(root),
             imageIndex = buildCloudImageIndex(root)
         )
+    }
+
+    /**
+     * ローカルに保存したクラウド画像一覧と Drive Changes API の startPageToken を使って、
+     * 前回スキャン以降に変更されたファイルだけを増分反映する。
+     */
+    private suspend fun loadRemoteImagesIncremental(
+        app: Context,
+        url: String,
+        token: String,
+        directSession: DriveDirectSession,
+        folderId: String
+    ): Map<String, String>? {
+        val cacheFile = File(app.cacheDir, IMAGES_INDEX_CACHE_FILE_NAME)
+        if (!cacheFile.isFile || cacheFile.length() == 0L) {
+            return null
+        }
+        val root = runCatching { JSONObject(cacheFile.readText(Charsets.UTF_8)) }.getOrNull() ?: return null
+        if (root.optString("folderId") != folderId) {
+            return null
+        }
+        val savedToken = root.optString("startPageToken", "").trim()
+        val filesObj = root.optJSONObject("files") ?: return null
+        if (savedToken.isBlank()) {
+            return null
+        }
+
+        val map = LinkedHashMap<String, String>(filesObj.length())
+        val idToName = HashMap<String, String>(filesObj.length())
+        val keys = filesObj.keys()
+        while (keys.hasNext()) {
+            val name = keys.next()
+            val id = filesObj.optString(name, "").trim()
+            if (name.isNotBlank() && id.isNotBlank()) {
+                map[name] = id
+                idToName[id] = name
+            }
+        }
+
+        val batch = try {
+            GoogleDriveClient.listDriveChangesDirect(directSession.accessToken, savedToken)
+        } catch (exc: IOException) {
+            if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                DriveSessionCache.invalidate(app)
+                val refreshed = runCatching {
+                    DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                }.getOrNull() ?: return null
+                runCatching {
+                    GoogleDriveClient.listDriveChangesDirect(refreshed.accessToken, savedToken)
+                }.getOrNull() ?: return null
+            } else {
+                return null
+            }
+        } catch (_: Exception) {
+            return null
+        }
+
+        for (ch in batch.changes) {
+            val prevName = idToName.remove(ch.fileId)
+            if (prevName != null) {
+                map.remove(prevName)
+            }
+            if (!ch.removed && !ch.trashed && folderId in ch.parents && ch.name.isNotBlank()) {
+                map[ch.name] = ch.fileId
+                idToName[ch.fileId] = ch.name
+            }
+        }
+
+        if (batch.newStartPageToken.isNotBlank() && (batch.changes.isNotEmpty() || batch.newStartPageToken != savedToken)) {
+            saveRemoteImagesIndexCache(app, folderId, batch.newStartPageToken, map)
+        }
+        return map
+    }
+
+    private fun saveRemoteImagesIndexCache(
+        app: Context,
+        folderId: String,
+        startPageToken: String,
+        files: Map<String, String>
+    ) {
+        runCatching {
+            val filesObj = JSONObject()
+            for ((name, id) in files) {
+                filesObj.put(name, id)
+            }
+            val root = JSONObject().apply {
+                put("folderId", folderId)
+                put("startPageToken", startPageToken)
+                put("savedAtMs", System.currentTimeMillis())
+                put("files", filesObj)
+            }
+            File(app.cacheDir, IMAGES_INDEX_CACHE_FILE_NAME).writeText(root.toString(), Charsets.UTF_8)
+        }
     }
 
     private fun canOpenUriFast(app: Context, uri: Uri): Boolean {

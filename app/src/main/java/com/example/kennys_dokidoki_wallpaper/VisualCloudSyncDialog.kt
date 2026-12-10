@@ -434,11 +434,19 @@ internal object VisualCloudSyncDialog {
             if (!scan.accessToken.isNullOrBlank()) {
                 adapter.accessToken = scan.accessToken
             }
+            val prevSize = displayedItems.size
+            val isPureAppend = prevSize > 0 &&
+                mergedItems.size > prevSize &&
+                (0 until prevSize).all { idx -> displayedItems[idx].id == mergedItems[idx].id }
             syncItems.clear()
             syncItems.addAll(mergedItems)
             displayedItems.clear()
             displayedItems.addAll(syncItems)
-            adapter.notifyDataSetChanged()
+            if (isPureAppend) {
+                adapter.notifyItemRangeInserted(prevSize, displayedItems.size - prevSize)
+            } else {
+                adapter.notifyDataSetChanged()
+            }
 
             if (displayedItems.isEmpty()) {
                 recycler.visibility = View.GONE
@@ -493,7 +501,7 @@ internal object VisualCloudSyncDialog {
             updateDock()
         }
 
-        fun runScan(keepVisibleWhileScanning: Boolean = false) {
+        fun runScan(keepVisibleWhileScanning: Boolean = false, forceFullRefresh: Boolean = false) {
             isScanning = true
             btnRescan.isEnabled = false
             bottomSpeedBar.hideBar()
@@ -517,6 +525,7 @@ internal object VisualCloudSyncDialog {
             scope.launch {
                 val scan = VisualCloudDiffSync.scanDiffs(
                     context = context,
+                    forceFullRefresh = forceFullRefresh,
                     onPartialResult = { partial ->
                         scope.launch {
                             if (!VisualCloudDiffSync.isSyncRunning()) {
@@ -544,7 +553,7 @@ internal object VisualCloudSyncDialog {
             }
         }
 
-        btnRescan.setOnClickListener { runScan() }
+        btnRescan.setOnClickListener { runScan(keepVisibleWhileScanning = false, forceFullRefresh = true) }
         btnConfig.setOnClickListener {
             AppCloudSyncSettingsDialog.show(context) {
                 runScan()
@@ -1108,20 +1117,24 @@ internal object VisualCloudSyncDialog {
                     .into(iv)
                 return
             }
-            val thumbUrl = item.thumbnailUrl
-            if (!thumbUrl.isNullOrBlank()) {
+            val token = accessToken
+            val effectiveUrl = item.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: item.driveFileId?.takeIf { it.isNotBlank() && !token.isNullOrBlank() }?.let { fid ->
+                    "https://www.googleapis.com/drive/v3/files/$fid?alt=media"
+                }
+            if (!effectiveUrl.isNullOrBlank()) {
                 icon.visibility = View.GONE
-                val token = accessToken
                 val model: Any = if (!token.isNullOrBlank()) {
                     GlideUrl(
-                        thumbUrl,
+                        effectiveUrl,
                         LazyHeaders.Builder().addHeader("Authorization", "Bearer $token").build()
                     )
                 } else {
-                    thumbUrl
+                    effectiveUrl
                 }
                 Glide.with(iv)
                     .load(model)
+                    .override(480)
                     .centerCrop()
                     .into(iv)
                 return
