@@ -6,7 +6,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -360,6 +362,23 @@ internal object VisualCloudSyncDialog {
         }
         onActionUpdated = { updateDock() }
 
+        val presetPills = ArrayList<Pair<VisualSyncPreset, TextView>>()
+        fun highlightPresetPill(selected: VisualSyncPreset?) {
+            for ((p, tv) in presetPills) {
+                val active = p == selected
+                val bgColor = when {
+                    !active -> COLOR_ELEVATED
+                    p == VisualSyncPreset.MIRROR_DEVICE -> COLOR_DANGER
+                    else -> COLOR_ACCENT
+                }
+                tv.background = GradientDrawable().apply {
+                    cornerRadius = 18f * dp
+                    setColor(bgColor)
+                }
+                tv.setTypeface(Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL))
+            }
+        }
+
         fun addPresetPill(label: String, preset: VisualSyncPreset) {
             val pill = TextView(context).apply {
                 text = label
@@ -382,10 +401,20 @@ internal object VisualCloudSyncDialog {
                     for (it in syncItems) {
                         userSelectedActions[it.id] = it.action
                     }
+                    // displayedItems の参照を syncItems と完全一致させて確実に全カードを再描画する
+                    val syncById = syncItems.associateBy { it.id }
+                    for (i in displayedItems.indices) {
+                        val updated = syncById[displayedItems[i].id]
+                        if (updated != null) {
+                            displayedItems[i] = updated
+                        }
+                    }
+                    highlightPresetPill(preset)
                     adapter.notifyDataSetChanged()
                     updateDock()
                 }
             }
+            presetPills.add(preset to pill)
             presetRow.addView(pill)
         }
         addPresetPill("自動判定（新しい方）", VisualSyncPreset.BIDIRECTIONAL)
@@ -499,14 +528,23 @@ internal object VisualCloudSyncDialog {
                 return
             }
 
-            // ユーザーがスキャン中に切り替えたアクションを維持する
+            // ユーザーがスキャン中に切り替えたアクションとインライン編集タグを維持する
+            val existingById = displayedItems.associateBy { it.id }
             val mergedItems = scan.items.map { item ->
+                val prev = existingById[item.id]
                 val override = userSelectedActions[item.id]
-                if (override != null && override in item.availableActions()) {
-                    item.copy(action = override)
+                val nextAction = if (override != null && override in item.availableActions()) {
+                    override
                 } else {
-                    item.copy()
+                    item.action
                 }
+                val copied = item.copy(action = nextAction)
+                if (prev?.editedTags != null) {
+                    copied.editedTags = prev.editedTags
+                    copied.subtitle = prev.subtitle
+                    copied.changeReasons = prev.changeReasons
+                }
+                copied
             }
 
             // スキャン途中(isPartial=true)でまだ0件の間は絶対に「完全一致」を表示しない
@@ -573,6 +611,10 @@ internal object VisualCloudSyncDialog {
             }
 
             if (canStreamAppend) {
+                // 既存表示分のインスタンス参照を syncItems と統一（プリセット・個別変更のズレを防止）
+                for (idx in 0 until prevDisplayed) {
+                    displayedItems[idx] = syncItems[idx]
+                }
                 // 1件ずつポロポロと軽快に順次差し込む
                 if (displayedItems.size < syncItems.size) {
                     startIncrementalReveal()
@@ -1171,7 +1213,64 @@ internal object VisualCloudSyncDialog {
         previewDialog.show()
     }
 
-    /** 既存タグの選択 ＋ 新規タグ名の手入力ができるタグピッカーダイアログ */
+    /** タグチップを横幅に合わせて自動折り返し配置する軽量レイアウト */
+    private class TagFlowLayout(context: Context, private val hGap: Int, private val vGap: Int) : ViewGroup(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val maxW = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+            var x = 0
+            var y = 0
+            var rowH = 0
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == View.GONE) continue
+                measureChild(
+                    child,
+                    MeasureSpec.makeMeasureSpec(maxW.coerceAtLeast(0), MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                )
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                if (x > 0 && x + cw > maxW) {
+                    x = 0
+                    y += rowH + vGap
+                    rowH = 0
+                }
+                x += cw + hGap
+                if (ch > rowH) rowH = ch
+            }
+            val totalH = paddingTop + paddingBottom + y + rowH
+            setMeasuredDimension(
+                MeasureSpec.getSize(widthMeasureSpec),
+                resolveSize(totalH, heightMeasureSpec)
+            )
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val maxW = (r - l) - paddingLeft - paddingRight
+            var x = paddingLeft
+            var y = paddingTop
+            var rowH = 0
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == View.GONE) continue
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                if (x > paddingLeft && (x - paddingLeft) + cw > maxW) {
+                    x = paddingLeft
+                    y += rowH + vGap
+                    rowH = 0
+                }
+                child.layout(x, y, x + cw, y + ch)
+                x += cw + hGap
+                if (ch > rowH) rowH = ch
+            }
+        }
+    }
+
+    /**
+     * キャラチャット等のタグ選択思想を受け継いだ、画面下部から現れる
+     * 要素別ジャンル分け（キャラクター・衣装・場所・ストーリー・その他等）タグピッカー。
+     */
     private fun showTagPickerDialog(
         context: Context,
         dp: Float,
@@ -1179,39 +1278,131 @@ internal object VisualCloudSyncDialog {
         onApply: (Set<String>) -> Unit
     ) {
         val app = context.applicationContext
-        if (TagManager.allTags.isEmpty()) {
+        if (TagManager.categories.isEmpty()) {
             TagManager.loadTags(app)
         }
         val working = LinkedHashSet(initialTags)
-        val allCandidates = LinkedHashSet<String>().apply {
-            addAll(initialTags)
-            addAll(TagManager.allTags)
-        }.toMutableList()
+        var activeCategoryFilter: String? = null // null = すべて
+        var searchQuery = ""
 
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding((18 * dp).toInt(), (14 * dp).toInt(), (18 * dp).toInt(), (8 * dp).toInt())
+        val sheetDialog = Dialog(context, android.R.style.Theme_Translucent_NoTitleBar)
+        sheetDialog.window?.apply {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            statusBarColor = Color.TRANSPARENT
+            navigationBarColor = 0xFF141418.toInt()
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
 
-        // 新規タグ入力行
-        val inputRow = LinearLayout(context).apply {
+        val backdrop = FrameLayout(context).apply {
+            setBackgroundColor(0x99000000.toInt())
+            setOnClickListener { sheetDialog.dismiss() }
+        }
+
+        val screenHeight = context.resources.displayMetrics.heightPixels
+        val sheetHeight = (screenHeight * 0.78f).toInt().coerceAtLeast((420 * dp).toInt())
+
+        val sheet = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            background = GradientDrawable().apply {
+                setColor(0xFF141418.toInt())
+                cornerRadii = floatArrayOf(
+                    24f * dp, 24f * dp,
+                    24f * dp, 24f * dp,
+                    0f, 0f,
+                    0f, 0f
+                )
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                sheetHeight,
+                Gravity.BOTTOM
+            )
+        }
+
+        // 上部ドラッグハンドル風バー
+        val handle = View(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = 3f * dp
+                setColor(0xFF48484A.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams((42 * dp).toInt(), (4.5f * dp).toInt()).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = (10 * dp).toInt()
+                bottomMargin = (8 * dp).toInt()
+            }
+        }
+        sheet.addView(handle)
+
+        // ヘッダー行（タイトル ＋ 完了ボタン）
+        val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding((18 * dp).toInt(), (4 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
         }
-        val etNewTag = EditText(context).apply {
-            hint = "新しいタグ名を入力..."
-            setSingleLine(true)
+        val tvSheetTitle = TextView(context).apply {
+            textSize = 16.5f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val btnCreate = TextView(context).apply {
-            text = "追加"
+        val btnCancel = TextView(context).apply {
+            text = "閉じる"
+            textSize = 13f
+            setTextColor(COLOR_SECONDARY)
+            setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
+            setOnClickListener { sheetDialog.dismiss() }
+        }
+        val btnDone = TextView(context).apply {
+            text = "反映する"
+            textSize = 13.5f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding((14 * dp).toInt(), (7 * dp).toInt(), (14 * dp).toInt(), (7 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * dp
+                setColor(COLOR_ACCENT)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = (6 * dp).toInt()
+            }
+        }
+        headerRow.addView(tvSheetTitle)
+        headerRow.addView(btnCancel)
+        headerRow.addView(btnDone)
+        sheet.addView(headerRow)
+
+        // 検索・新規作成バー
+        val searchRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), (10 * dp).toInt())
+        }
+        val etSearchOrNew = EditText(context).apply {
+            hint = "タグを検索 または 新規追加..."
+            setHintTextColor(0xFF8E8E93.toInt())
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(COLOR_ELEVATED)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnQuickAdd = TextView(context).apply {
+            text = "＋ 追加"
             textSize = 13f
             setTextColor(Color.WHITE)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
+            setPadding((13 * dp).toInt(), (9 * dp).toInt(), (13 * dp).toInt(), (9 * dp).toInt())
             background = GradientDrawable().apply {
-                cornerRadius = 10f * dp
-                setColor(COLOR_ACCENT)
+                cornerRadius = 14f * dp
+                setColor(COLOR_SUCCESS)
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1220,68 +1411,241 @@ internal object VisualCloudSyncDialog {
                 marginStart = (8 * dp).toInt()
             }
         }
-        inputRow.addView(etNewTag)
-        inputRow.addView(btnCreate)
-        container.addView(inputRow)
+        searchRow.addView(etSearchOrNew)
+        searchRow.addView(btnQuickAdd)
+        sheet.addView(searchRow)
 
-        val scroll = ScrollView(context).apply {
+        // ジャンル別クイックフィルタタブ（横スクロール）
+        val catTabScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), (10 * dp).toInt())
+            clipToPadding = false
+        }
+        val catTabRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        catTabScroll.addView(catTabRow)
+        sheet.addView(catTabScroll)
+
+        // メイン：ジャンル別タグセクション一覧
+        val sectionsScroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (320 * dp).toInt()
-            ).apply {
-                topMargin = (10 * dp).toInt()
-            }
-        }
-        val listCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scroll.addView(listCol)
-        container.addView(scroll)
-
-        fun rebuildCheckList() {
-            listCol.removeAllViews()
-            val sorted = allCandidates.sortedWith(
-                compareByDescending<String> { it in working }.thenBy { it.lowercase() }
+                0,
+                1f
             )
-            for (tag in sorted) {
-                val cb = CheckBox(context).apply {
-                    text = tag
-                    isChecked = tag in working
-                    textSize = 14.5f
-                    setPadding((6 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt())
-                    setOnCheckedChangeListener { _, checked ->
-                        if (checked) working.add(tag) else working.remove(tag)
+        }
+        val sectionsContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((16 * dp).toInt(), (4 * dp).toInt(), (16 * dp).toInt(), (24 * dp).toInt())
+        }
+        sectionsScroll.addView(sectionsContainer)
+        sheet.addView(sectionsScroll)
+
+        val customAddedTags = LinkedHashSet<String>()
+
+        fun categoryAccentColor(catName: String): Int = when (catName) {
+            "キャラクター" -> 0xFFFF375F.toInt()
+            "衣装" -> 0xFFBF5AF2.toInt()
+            "場所" -> 0xFF32ADE6.toInt()
+            "ストーリー" -> 0xFFFF9F0A.toInt()
+            "その他" -> 0xFF30D158.toInt()
+            else -> COLOR_ACCENT
+        }
+
+        fun buildCategorizedSections(): List<Pair<String, List<String>>> {
+            val result = ArrayList<Pair<String, List<String>>>()
+            val seen = HashSet<String>()
+            for (cat in TagManager.categories) {
+                val list = ArrayList<String>()
+                for (t in cat.tags) {
+                    val clean = t.trim()
+                    if (clean.isNotEmpty() && seen.add(clean)) {
+                        list.add(clean)
                     }
                 }
-                listCol.addView(cb)
+                if (list.isNotEmpty()) {
+                    result.add(cat.name to list)
+                }
+            }
+            val uncategorized = ArrayList<String>()
+            for (t in working + customAddedTags) {
+                val clean = t.trim()
+                if (clean.isNotEmpty() && seen.add(clean)) {
+                    uncategorized.add(clean)
+                }
+            }
+            if (uncategorized.isNotEmpty()) {
+                result.add("未分類・新規" to uncategorized)
+            }
+            return result
+        }
+
+        fun updateHeaderTitle() {
+            tvSheetTitle.text = "タグを選択（${working.size}件選択中）"
+        }
+
+        lateinit var renderAll: () -> Unit
+
+        fun renderCategoryTabs(sections: List<Pair<String, List<String>>>) {
+            catTabRow.removeAllViews()
+            val tabItems = listOf<Pair<String, String?>>("すべて" to null) +
+                sections.map { (name, _) -> name to name }
+            for ((label, filterValue) in tabItems) {
+                val selected = activeCategoryFilter == filterValue
+                val accent = if (filterValue == null) COLOR_ACCENT else categoryAccentColor(filterValue)
+                val pill = TextView(context).apply {
+                    text = label
+                    textSize = 12.5f
+                    setTextColor(if (selected) Color.WHITE else COLOR_SECONDARY)
+                    setTypeface(Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL))
+                    setPadding((13 * dp).toInt(), (6 * dp).toInt(), (13 * dp).toInt(), (6 * dp).toInt())
+                    background = GradientDrawable().apply {
+                        cornerRadius = 16f * dp
+                        setColor(if (selected) accent else COLOR_ELEVATED)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginEnd = (7 * dp).toInt()
+                    }
+                    setOnClickListener {
+                        activeCategoryFilter = filterValue
+                        renderAll()
+                    }
+                }
+                catTabRow.addView(pill)
             }
         }
-        rebuildCheckList()
 
-        btnCreate.setOnClickListener {
-            val raw = etNewTag.text?.toString()?.trim().orEmpty()
+        renderAll = {
+            updateHeaderTitle()
+            val sections = buildCategorizedSections()
+            renderCategoryTabs(sections)
+            sectionsContainer.removeAllViews()
+
+            val q = searchQuery.trim().lowercase()
+            var shownCount = 0
+            for ((catName, tags) in sections) {
+                if (activeCategoryFilter != null && activeCategoryFilter != catName) continue
+                val filtered = if (q.isEmpty()) tags else tags.filter { it.lowercase().contains(q) }
+                if (filtered.isEmpty()) continue
+                shownCount += filtered.size
+
+                val accent = categoryAccentColor(catName)
+                val selectedInCat = filtered.count { it in working }
+
+                val sectionHeader = TextView(context).apply {
+                    text = if (selectedInCat > 0) {
+                        "● $catName（選択 $selectedInCat / ${filtered.size}）"
+                    } else {
+                        "● $catName（${filtered.size}）"
+                    }
+                    textSize = 13f
+                    setTextColor(accent)
+                    setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+                    setPadding((2 * dp).toInt(), (10 * dp).toInt(), 0, (8 * dp).toInt())
+                }
+                sectionsContainer.addView(sectionHeader)
+
+                val flow = TagFlowLayout(context, hGap = (7 * dp).toInt(), vGap = (8 * dp).toInt()).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = (8 * dp).toInt()
+                    }
+                }
+                for (tag in filtered) {
+                    val isSelected = tag in working
+                    val chip = TextView(context).apply {
+                        text = if (isSelected) "✓ $tag" else tag
+                        textSize = 13f
+                        setTextColor(if (isSelected) Color.WHITE else 0xFFE5E5EA.toInt())
+                        setTypeface(Typeface.create("sans-serif-medium", if (isSelected) Typeface.BOLD else Typeface.NORMAL))
+                        setPadding((12 * dp).toInt(), (7 * dp).toInt(), (12 * dp).toInt(), (7 * dp).toInt())
+                        background = GradientDrawable().apply {
+                            cornerRadius = 16f * dp
+                            setColor(if (isSelected) accent else COLOR_ELEVATED)
+                            if (!isSelected) {
+                                setStroke((1 * dp).toInt().coerceAtLeast(1), 0xFF3A3A3C.toInt())
+                            }
+                        }
+                        setOnClickListener {
+                            if (tag in working) {
+                                working.remove(tag)
+                            } else {
+                                working.add(tag)
+                            }
+                            renderAll()
+                        }
+                    }
+                    flow.addView(chip)
+                }
+                sectionsContainer.addView(flow)
+            }
+
+            if (shownCount == 0) {
+                val emptyView = TextView(context).apply {
+                    text = if (q.isNotEmpty()) {
+                        "「$searchQuery」に一致するタグはありません。右上の「＋ 追加」で新規作成できます。"
+                    } else {
+                        "表示できるタグがありません。"
+                    }
+                    textSize = 13f
+                    setTextColor(COLOR_SECONDARY)
+                    setPadding((4 * dp).toInt(), (18 * dp).toInt(), (4 * dp).toInt(), (12 * dp).toInt())
+                }
+                sectionsContainer.addView(emptyView)
+            }
+        }
+
+        etSearchOrNew.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchQuery = s?.toString().orEmpty()
+                renderAll()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+
+        btnQuickAdd.setOnClickListener {
+            val raw = etSearchOrNew.text?.toString()?.trim().orEmpty()
             if (raw.isNotEmpty()) {
                 working.add(raw)
-                if (raw !in allCandidates) {
-                    allCandidates.add(0, raw)
-                }
-                etNewTag.setText("")
-                rebuildCheckList()
+                customAddedTags.add(raw)
+                etSearchOrNew.setText("")
+                searchQuery = ""
+                renderAll()
             }
         }
 
-        android.app.AlertDialog.Builder(context)
-            .setTitle("タグを編集")
-            .setView(container)
-            .setPositiveButton("反映する") { _, _ ->
-                val pendingText = etNewTag.text?.toString()?.trim().orEmpty()
-                if (pendingText.isNotEmpty()) {
-                    working.add(pendingText)
-                }
-                onApply(working)
+        btnDone.setOnClickListener {
+            val pending = etSearchOrNew.text?.toString()?.trim().orEmpty()
+            if (pending.isNotEmpty() && pending !in TagManager.allTags) {
+                // 入力途中で「反映する」を押しても検索語を誤登録しないよう、既存完全一致のみ補完
             }
-            .setNegativeButton("キャンセル", null)
-            .show()
+            onApply(working)
+            sheetDialog.dismiss()
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(sheet) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            sheet.setPadding(0, 0, 0, bars.bottom)
+            insets
+        }
+
+        renderAll()
+        backdrop.addView(sheet)
+        sheetDialog.setContentView(backdrop)
+        sheet.translationY = sheetHeight.toFloat()
+        sheetDialog.show()
+        sheet.animate()
+            .translationY(0f)
+            .setDuration(220L)
+            .start()
     }
 
     private class SyncItemAdapter(
