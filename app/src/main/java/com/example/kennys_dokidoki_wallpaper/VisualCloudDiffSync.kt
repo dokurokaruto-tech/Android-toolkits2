@@ -204,6 +204,12 @@ internal object VisualCloudDiffSync {
     private const val KEY_META_BASE_IMAGE_COUNT = "meta_base_image_count"
     private const val KEY_META_BASE_CHAT_COUNT = "meta_base_chat_count"
     private const val KEY_META_BASE_SYNCED_AT_MS = "meta_base_synced_at_ms"
+    private const val TAGS_LATEST_FILE_NAME = "tags_latest.json"
+    private const val TAGS_CACHE_FILE_NAME = "visual_cloud_tags_cache.json"
+    private const val KEY_TAGS_FOLDER_ID = "tags_folder_id"
+    private const val KEY_TAGS_FILE_ID = "tags_file_id"
+    private const val KEY_TAGS_MD5 = "tags_md5"
+    private const val KEY_TAGS_MOD_MS = "tags_mod_ms"
     private const val STREAM_INITIAL_SINGLE_LIMIT = 15
     private const val STREAM_IMAGE_EMIT_BATCH = 4
 
@@ -237,6 +243,19 @@ internal object VisualCloudDiffSync {
 
     @Volatile
     private var parsedSnapshotCache: ParsedSnapshotCache? = null
+
+    private data class ParsedTagsCache(
+        val cacheKey: String,
+        val tagObj: JSONObject,
+        val tagCount: Int,
+        val tagSetHash: String,
+        val promptFingerprint: TagPromptFingerprint,
+        val modifiedTimeMs: Long,
+        val fileId: String
+    )
+
+    @Volatile
+    private var parsedTagsCache: ParsedTagsCache? = null
     @Volatile
     private var lastCompletedScan: VisualDiffScanResult? = null
     @Volatile
@@ -969,85 +988,101 @@ internal object VisualCloudDiffSync {
 
         if (DriveSessionCache.peekValid(app, url, token) == null) {
             onProgress("Google Drive に接続中...")
+        } else {
+            onProgress("タグ・メタデータ・3D作品・イラストを並列検査中...")
         }
-        val rawSession = runCatching {
-            DriveSessionCache.acquire(app, url, token)
-        }.getOrNull()
 
-        // 統合ルートフォルダ (My digital record) が設定済みなら配下フォルダをキャッシュ解決
+        // 起動準備を並列化: Drive 認証・フォルダ解決（通信）とローカル索引・指紋構築（端末内処理）を同時実行
         var threeJsWorksFolderId: String? = null
         var snapshotsFolderId: String? = null
         var userDataFolderId: String? = null
-        val directSession = if (rawSession != null) {
-            val configuredRoot = DriveRootResolver.getRootFolder(app)
-            if (configuredRoot != null) {
-                var activeSession = rawSession
-                val layout = try {
-                    DriveRootResolver.resolveLayoutCached(
-                        app,
-                        activeSession.accessToken,
-                        configuredRoot.first,
-                        configuredRoot.second
-                    )
-                } catch (exc: IOException) {
-                    if (!DriveSessionCachePolicy.isAuthError(exc.message)) {
-                        throw exc
-                    }
-                    DriveSessionCache.invalidate(app)
-                    activeSession = DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
-                    DriveRootResolver.resolveLayoutCached(
-                        app,
-                        activeSession.accessToken,
-                        configuredRoot.first,
-                        configuredRoot.second
-                    )
-                }
-                snapshotsFolderId = layout.snapshotsFolderId
-                userDataFolderId = layout.userDataFolderId
-                threeJsWorksFolderId = layout.threeJsWorksFolderId ?: runCatching {
-                    DriveRootResolver.resolveOrEnsureThreeJsWorksFolderId(
-                        app,
-                        activeSession.accessToken,
-                        configuredRoot.first
-                    )
-                }.getOrNull()
-                val mergedFolders = LinkedHashMap(activeSession.folderIds)
-                layout.imagesMediaFolderId?.let { mergedFolders[VaultMediaCategory.IMAGES] = it }
-                layout.thumbsMediaFolderId?.let { mergedFolders[VaultMediaCategory.THUMBNAILS] = it }
-                layout.diaryMediaFolderId?.let { mergedFolders[VaultMediaCategory.DIARY] = it }
-                activeSession.copy(folderIds = mergedFolders)
-            } else {
-                rawSession
-            }
-        } else {
-            null
-        }
-
-        onProgress("クラウドのメタデータ・3D作品・イラストを並列検査中...")
-
-        // ローカル側のインデックスを先に軽量構築（ゼロ ContentResolver I/O）
-        val localChatCount = countLocalChatFiles(app)
-        val localTagCount = TagManager.allTags.size
-        val localImages = DataManager.allImages.toList()
-        val manifestObj = DriveBackupSync.exportManifestJson(app)
-        val thumbUris = collectLocalThumbUris()
-        val localThreeJsWorks = ThreeJsWorkStore.loadWorks(app).filter {
-            ThreeJsWorkStore.workFileForSync(app, it.id) != null
-        }
-        val localThreeJsIds = localThreeJsWorks.map { it.id }.toHashSet()
-
+        var directSession: DriveDirectSession? = null
+        var localChatCount = 0
+        var localTagCount = 0
+        var localImages: List<ImageEntry> = emptyList()
+        var manifestObj = JSONObject()
+        var thumbUris: List<String> = emptyList()
+        var localThreeJsIds: Set<String> = emptySet()
+        var localPromptFp = TagPromptFingerprint()
+        var localTagHash = ""
         val managedFileNames = HashSet<String>()
         val managedCanonicalKeys = HashSet<String>()
         val managedBaseNames = HashSet<String>()
-        for (visualDir in ManagedVisualStorage.managedImageDirs(app)) {
-            visualDir.listFiles()?.forEach { f ->
-                if (f.isFile && f.length() > 0L) {
-                    managedFileNames.add(f.name)
-                    canonicalImageMatchKey(f.name)?.let(managedCanonicalKeys::add)
-                    baseOriginalFileName(f.name)?.let(managedBaseNames::add)
+
+        val localThreeJsWorks = coroutineScope {
+            val sessionDef = async(Dispatchers.IO) {
+                val rawSession = runCatching {
+                    DriveSessionCache.acquire(app, url, token)
+                }.getOrNull() ?: return@async null
+                val configuredRoot = DriveRootResolver.getRootFolder(app)
+                if (configuredRoot != null) {
+                    var activeSession = rawSession
+                    val layout = try {
+                        DriveRootResolver.resolveLayoutCached(
+                            app,
+                            activeSession.accessToken,
+                            configuredRoot.first,
+                            configuredRoot.second
+                        )
+                    } catch (exc: IOException) {
+                        if (!DriveSessionCachePolicy.isAuthError(exc.message)) {
+                            throw exc
+                        }
+                        DriveSessionCache.invalidate(app)
+                        activeSession = DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                        DriveRootResolver.resolveLayoutCached(
+                            app,
+                            activeSession.accessToken,
+                            configuredRoot.first,
+                            configuredRoot.second
+                        )
+                    }
+                    snapshotsFolderId = layout.snapshotsFolderId
+                    userDataFolderId = layout.userDataFolderId
+                    threeJsWorksFolderId = layout.threeJsWorksFolderId ?: runCatching {
+                        DriveRootResolver.resolveOrEnsureThreeJsWorksFolderId(
+                            app,
+                            activeSession.accessToken,
+                            configuredRoot.first
+                        )
+                    }.getOrNull()
+                    val mergedFolders = LinkedHashMap(activeSession.folderIds)
+                    layout.imagesMediaFolderId?.let { mergedFolders[VaultMediaCategory.IMAGES] = it }
+                    layout.thumbsMediaFolderId?.let { mergedFolders[VaultMediaCategory.THUMBNAILS] = it }
+                    layout.diaryMediaFolderId?.let { mergedFolders[VaultMediaCategory.DIARY] = it }
+                    activeSession.copy(folderIds = mergedFolders)
+                } else {
+                    rawSession
                 }
             }
+            val localPrepDef = async(Dispatchers.IO) {
+                localChatCount = countLocalChatFiles(app)
+                localTagCount = TagManager.allTags.size
+                localPromptFp = computeLocalPromptFingerprint()
+                localTagHash = computeLocalTagSetHash()
+                localImages = DataManager.allImages.toList()
+                manifestObj = DriveBackupSync.exportManifestJson(app)
+                thumbUris = collectLocalThumbUris()
+                val works = ThreeJsWorkStore.loadWorks(app).filter {
+                    ThreeJsWorkStore.workFileForSync(app, it.id) != null
+                }
+                localThreeJsIds = works.map { it.id }.toHashSet()
+                for (visualDir in ManagedVisualStorage.managedImageDirs(app)) {
+                    visualDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.length() > 0L) {
+                            managedFileNames.add(f.name)
+                            canonicalImageMatchKey(f.name)?.let(managedCanonicalKeys::add)
+                            baseOriginalFileName(f.name)?.let(managedBaseNames::add)
+                        }
+                    }
+                }
+                works
+            }
+            directSession = sessionDef.await()
+            localPrepDef.await()
         }
+
+        onProgress("タグ・メタデータ・3D作品・イラストを並列検査中...")
 
         // 段階的（ストリーミング）差分通知用のスレッドセーフなスロット
         val emitLock = Any()
@@ -1061,6 +1096,7 @@ internal object VisualCloudDiffSync {
         var cloudChatCount = 0
         var cloudThreeJsCount = 0
         val pendingStages = LinkedHashSet<String>().apply {
+            add("タグ・指示書")
             add("メタデータ")
             add("3D作品")
             add("イラスト")
@@ -1147,6 +1183,90 @@ internal object VisualCloudDiffSync {
                     }.getOrNull()
                 }
             }
+            // 0. 最速レーン: 軽量な tags_latest.json (約135KB) のみ先行取得して1秒未満でタグ・指示書差分を表示
+            val tagsDef = async(Dispatchers.IO) {
+                val tagsParsed = withTimeoutOrNull(15_000L) {
+                    runCatching {
+                        loadCloudTagsFast(
+                            app = app,
+                            url = url,
+                            token = token,
+                            directSession = directSession,
+                            userDataFolderId = userDataFolderId
+                        )
+                    }.getOrNull()
+                }
+                if (tagsParsed != null) {
+                    val fastPromptsDiffer = localPromptFp.overallHash != tagsParsed.promptFingerprint.overallHash
+                    val fastTagsDiffer = tagsParsed.tagCount != localTagCount ||
+                        (tagsParsed.tagSetHash.isNotEmpty() && tagsParsed.tagSetHash != localTagHash)
+                    val earlyItems = ArrayList<VisualSyncItem>(1)
+                    if (fastPromptsDiffer || fastTagsDiffer) {
+                        val fastCounts = CloudMetaCounts(
+                            imageCount = localImages.size,
+                            tagCount = tagsParsed.tagCount,
+                            tagSetHash = tagsParsed.tagSetHash,
+                            chatCount = localChatCount,
+                            promptFingerprint = tagsParsed.promptFingerprint,
+                            snapshotTimestampMs = tagsParsed.modifiedTimeMs
+                        )
+                        val rec = resolveMetadataRecommendation(
+                            app = app,
+                            counts = fastCounts,
+                            localImageCount = localImages.size,
+                            localChatCount = localChatCount,
+                            localPromptHash = localPromptFp.overallHash,
+                            localTagHash = localTagHash
+                        )
+                        val changedTags = if (fastPromptsDiffer) {
+                            (localPromptFp.perTagHashes.keys + tagsParsed.promptFingerprint.perTagHashes.keys)
+                                .sorted()
+                                .filter { tag -> localPromptFp.perTagHashes[tag] != tagsParsed.promptFingerprint.perTagHashes[tag] }
+                        } else {
+                            emptyList()
+                        }
+                        val fastSubtitle = "端末: タグ${localTagCount} / 指示書${localPromptFp.totalVariantCount}  ↔  クラウド: タグ${tagsParsed.tagCount} / 指示書${tagsParsed.promptFingerprint.totalVariantCount}（他メタデータ確認中…）"
+                        val fastReasons = ArrayList<String>(4).apply {
+                            add("タグ定義: 端末 ${localTagCount}件 ↔ クラウド ${tagsParsed.tagCount}件")
+                            if (fastPromptsDiffer) {
+                                val detail = formatPromptDiffDetail(changedTags, localPromptFp, tagsParsed.promptFingerprint)
+                                add("キャラ指示書・プロンプト差分: 端末 ${localPromptFp.totalVariantCount}件 ↔ クラウド ${tagsParsed.promptFingerprint.totalVariantCount}件$detail")
+                            } else {
+                                add("キャラ指示書・プロンプト: 一致 (${localPromptFp.totalVariantCount}件)")
+                            }
+                            add(rec.second)
+                        }
+                        earlyItems.add(
+                            VisualSyncItem(
+                                id = "meta_bundle",
+                                kind = VisualSyncKind.METADATA_BUNDLE,
+                                title = "全画像インデックス・タグ・AIキャラチャット記録",
+                                subtitle = fastSubtitle,
+                                changeReasons = fastReasons,
+                                action = rec.first,
+                                defaultAction = rec.first
+                            )
+                        )
+                    }
+                    synchronized(emitLock) {
+                        // snapDef がまだ完了していない場合のみ先行カードを表示
+                        if ("メタデータ" in pendingStages) {
+                            if (earlyItems.isNotEmpty()) {
+                                metaItems = earlyItems
+                            }
+                            cloudTagCount = tagsParsed.tagCount
+                        }
+                        pendingStages.remove("タグ・指示書")
+                    }
+                    emitPartialUpdate()
+                } else {
+                    synchronized(emitLock) {
+                        pendingStages.remove("タグ・指示書")
+                    }
+                }
+                tagsParsed
+            }
+
             val snapDef = async(Dispatchers.IO) {
                 val parsed = withTimeoutOrNull(35_000L) {
                     runCatching {
@@ -1160,13 +1280,26 @@ internal object VisualCloudDiffSync {
                         )
                     }.getOrNull()
                 }
+                val tagsParsed = runCatching { tagsDef.await() }.getOrNull()
                 val cloudRoot = parsed?.root
-                val counts = parsed?.counts ?: CloudMetaCounts()
-                val localPromptFp = computeLocalPromptFingerprint()
-                val localTagHash = computeLocalTagSetHash()
+                val rawCounts = parsed?.counts ?: CloudMetaCounts()
+                // 整合性担保: tags_latest.json の方が新しい場合は最新のタグ・指示書側を正として統合する
+                val useTagsAsAuthoritative = tagsParsed != null &&
+                    (cloudRoot == null || tagsParsed.modifiedTimeMs > rawCounts.snapshotTimestampMs + 5_000L)
+                val counts = if (useTagsAsAuthoritative && tagsParsed != null) {
+                    rawCounts.copy(
+                        tagCount = tagsParsed.tagCount,
+                        tagSetHash = tagsParsed.tagSetHash,
+                        promptFingerprint = tagsParsed.promptFingerprint,
+                        snapshotTimestampMs = maxOf(rawCounts.snapshotTimestampMs, tagsParsed.modifiedTimeMs)
+                    )
+                } else {
+                    rawCounts
+                }
+                val hasCloudMeta = cloudRoot != null || tagsParsed != null
                 val cloudPromptFp = counts.promptFingerprint
-                val promptsDiffer = cloudRoot != null && localPromptFp.overallHash != cloudPromptFp.overallHash
-                val tagsDiffer = cloudRoot != null && (
+                val promptsDiffer = hasCloudMeta && localPromptFp.overallHash != cloudPromptFp.overallHash
+                val tagsDiffer = hasCloudMeta && (
                     counts.tagCount != localTagCount ||
                         (counts.tagSetHash.isNotEmpty() && counts.tagSetHash != localTagHash)
                     )
@@ -1178,14 +1311,14 @@ internal object VisualCloudDiffSync {
                     emptyList()
                 }
                 val localMetaItems = ArrayList<VisualSyncItem>(1)
-                val hasMetadataDiff = cloudRoot != null && (
-                    counts.imageCount != localImages.size ||
+                val hasMetadataDiff = hasCloudMeta && (
+                    (cloudRoot != null && counts.imageCount != localImages.size) ||
                         tagsDiffer ||
-                        counts.chatCount != localChatCount ||
+                        (cloudRoot != null && counts.chatCount != localChatCount) ||
                         promptsDiffer
                     )
-                val shouldUploadInitialMeta = cloudRoot == null && (localImages.isNotEmpty() || localTagCount > 0 || localChatCount > 0 || localPromptFp.totalVariantCount > 0)
-                if (cloudRoot != null && !hasMetadataDiff) {
+                val shouldUploadInitialMeta = !hasCloudMeta && (localImages.isNotEmpty() || localTagCount > 0 || localChatCount > 0 || localPromptFp.totalVariantCount > 0)
+                if (hasCloudMeta && !hasMetadataDiff) {
                     // 完全一致時は3点比較のベースラインを自動記録
                     recordMetaBaseline(
                         app = app,
@@ -1240,6 +1373,7 @@ internal object VisualCloudDiffSync {
                     metaItems = localMetaItems
                     cloudTagCount = counts.tagCount
                     cloudChatCount = counts.chatCount
+                    pendingStages.remove("タグ・指示書")
                     pendingStages.remove("メタデータ")
                 }
                 emitPartialUpdate()
@@ -2193,6 +2327,8 @@ internal object VisualCloudDiffSync {
             if (ok) {
                 metadataUploaded = true
                 parsedSnapshotCache = null
+                parsedTagsCache = null
+                runCatching { uploadTagsLatestDirect(app, url, token) }
                 recordMetaBaseline(
                     app = app,
                     snapshotTsMs = System.currentTimeMillis(),
@@ -2442,12 +2578,38 @@ internal object VisualCloudDiffSync {
         onDetail: (String) -> Unit
     ): Boolean {
         onDetail("最新メタデータを読み込み中...")
+        val prefs = app.getSharedPreferences(SNAPSHOT_CACHE_PREFS, Context.MODE_PRIVATE)
+        val tagsCacheFile = syncCacheFile(app, TAGS_CACHE_FILE_NAME)
+        val tagsModMs = prefs.getLong(KEY_TAGS_MOD_MS, 0L)
+        val cachedTagsObj = if (tagsCacheFile.isFile && tagsCacheFile.length() > 0L) {
+            runCatching { JSONObject(tagsCacheFile.readText(Charsets.UTF_8)) }.getOrNull()
+        } else {
+            null
+        }
+
         val cachedFile = syncCacheFile(app, SNAPSHOT_CACHE_FILE_NAME)
-        val rawJson = if (cachedFile.isFile && cachedFile.length() > 0L) {
+        val cachedSnapText = if (cachedFile.isFile && cachedFile.length() > 0L) {
             runCatching { cachedFile.readText(Charsets.UTF_8) }.getOrNull()
         } else {
             null
-        }?.takeIf { it.isNotBlank() } ?: run {
+        }?.takeIf { it.isNotBlank() }
+
+        // 最速レーン（tags_latest.json）から即同期された場合など、2MBスナップショット未取得でもタグ・指示書だけ即座に反映
+        if (cachedSnapText == null && cachedTagsObj != null) {
+            onDetail("軽量タグJSONから超高速反映中...")
+            applyTagManagerJsonFast(app, cachedTagsObj)
+            recordMetaBaseline(
+                app = app,
+                snapshotTsMs = tagsModMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                promptHash = computeLocalPromptFingerprint().overallHash,
+                tagSetHash = computeLocalTagSetHash(),
+                imageCount = DataManager.allImages.size,
+                chatCount = countLocalChatFiles(app)
+            )
+            return true
+        }
+
+        val rawJson = cachedSnapText ?: run {
             onDetail("Google Drive から最新メタデータを取得中...")
             GoogleDriveClient.downloadBackupJson(gasUrl, gasToken)
         }
@@ -2459,18 +2621,20 @@ internal object VisualCloudDiffSync {
         val cloudCounts = parseCloudMetadataCounts(root)
         val localImgCount = DataManager.allImages.size
         val localChatCount = countLocalChatFiles(app)
-        val tagObj = root.optJSONObject("tag_manager")
+        val snapTagObj = root.optJSONObject("tag_manager")
+        val useNewerTagsObj = cachedTagsObj != null && tagsModMs > cloudCounts.snapshotTimestampMs + 5_000L
+        val effectiveTagObj = if (useNewerTagsObj) cachedTagsObj else snapTagObj
 
-        val isTagPromptOnlyDiff = tagObj != null &&
+        val isTagPromptOnlyDiff = effectiveTagObj != null &&
             (cloudCounts.imageCount == 0 || cloudCounts.imageCount == localImgCount) &&
             cloudCounts.chatCount == localChatCount
 
         if (isTagPromptOnlyDiff) {
             onDetail("タグ・キャラ指示書のみ超高速反映中...")
-            applyTagManagerJsonFast(app, tagObj!!)
+            applyTagManagerJsonFast(app, effectiveTagObj!!)
             recordMetaBaseline(
                 app = app,
-                snapshotTsMs = cloudCounts.snapshotTimestampMs,
+                snapshotTsMs = maxOf(cloudCounts.snapshotTimestampMs, if (useNewerTagsObj) tagsModMs else 0L),
                 promptHash = computeLocalPromptFingerprint().overallHash,
                 tagSetHash = computeLocalTagSetHash(),
                 imageCount = DataManager.allImages.size,
@@ -3074,6 +3238,230 @@ internal object VisualCloudDiffSync {
      * `user_data_latest.json` を Google Drive API v3 から直接取得し、md5Checksum / modifiedTime を使って
      * 変更がない場合は 2.5MB の再ダウンロードおよび再パースを丸ごとスキップする。
      */
+    /**
+     * 最速レーン: 軽量な tags/tags_latest.json (約135KB) を Drive API v3 ＋ md5キャッシュで直接取得する。
+     */
+    private suspend fun loadCloudTagsFast(
+        app: Context,
+        url: String,
+        token: String,
+        directSession: DriveDirectSession?,
+        userDataFolderId: String?
+    ): ParsedTagsCache? {
+        if (directSession == null || userDataFolderId.isNullOrBlank()) {
+            return null
+        }
+        val prefs = app.getSharedPreferences(SNAPSHOT_CACHE_PREFS, Context.MODE_PRIVATE)
+        var activeToken = directSession.accessToken
+        var tagsFolderId = prefs.getString(KEY_TAGS_FOLDER_ID, null)?.takeIf { it.isNotBlank() }
+
+        if (tagsFolderId == null) {
+            val subfolders = try {
+                GoogleDriveClient.listSubfoldersDirect(activeToken, userDataFolderId)
+            } catch (exc: IOException) {
+                if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                    DriveSessionCache.invalidate(app)
+                    val refreshed = runCatching {
+                        DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                    }.getOrNull()
+                    if (refreshed != null) {
+                        activeToken = refreshed.accessToken
+                        runCatching { GoogleDriveClient.listSubfoldersDirect(activeToken, userDataFolderId) }.getOrNull()
+                    } else null
+                } else null
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            tagsFolderId = subfolders.firstOrNull { it.second.equals("tags", ignoreCase = true) }?.first
+            if (tagsFolderId != null) {
+                prefs.edit().putString(KEY_TAGS_FOLDER_ID, tagsFolderId).apply()
+            }
+        }
+        val resolvedTagsFolderId = tagsFolderId ?: return null
+
+        val metas = try {
+            GoogleDriveClient.listFolderFileMetaDirect(activeToken, resolvedTagsFolderId)
+        } catch (exc: IOException) {
+            if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                DriveSessionCache.invalidate(app)
+                val refreshed = runCatching {
+                    DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH)
+                }.getOrNull()
+                if (refreshed != null) {
+                    activeToken = refreshed.accessToken
+                    runCatching { GoogleDriveClient.listFolderFileMetaDirect(activeToken, resolvedTagsFolderId) }.getOrNull()
+                } else null
+            } else {
+                // キャッシュしていたフォルダIDが無効になっていた場合はクリア
+                prefs.edit().remove(KEY_TAGS_FOLDER_ID).apply()
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        val targetMeta = metas
+            .filter { it.name.equals(TAGS_LATEST_FILE_NAME, ignoreCase = true) }
+            .maxByOrNull { it.modifiedTimeMs }
+            ?: return null
+
+        val cacheKey = "${targetMeta.id}|${targetMeta.md5Checksum}|${targetMeta.modifiedTimeMs}"
+        parsedTagsCache?.takeIf { it.cacheKey == cacheKey }?.let { return it }
+
+        val cacheFile = syncCacheFile(app, TAGS_CACHE_FILE_NAME)
+        val diskMatches = cacheFile.isFile && cacheFile.length() > 0L &&
+            prefs.getString(KEY_TAGS_FILE_ID, "") == targetMeta.id &&
+            (
+                (targetMeta.md5Checksum.isNotBlank() && prefs.getString(KEY_TAGS_MD5, "") == targetMeta.md5Checksum) ||
+                    (targetMeta.modifiedTimeMs > 0L && prefs.getLong(KEY_TAGS_MOD_MS, -1L) == targetMeta.modifiedTimeMs)
+                )
+
+        val rawText = if (diskMatches) {
+            runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
+        } else {
+            null
+        } ?: runCatching {
+            GoogleDriveClient.downloadFileTextDirect(activeToken, targetMeta.id).also { downloaded ->
+                if (downloaded.isNotBlank()) {
+                    runCatching {
+                        cacheFile.writeText(downloaded, Charsets.UTF_8)
+                        prefs.edit()
+                            .putString(KEY_TAGS_FILE_ID, targetMeta.id)
+                            .putString(KEY_TAGS_MD5, targetMeta.md5Checksum)
+                            .putLong(KEY_TAGS_MOD_MS, targetMeta.modifiedTimeMs)
+                            .apply()
+                    }
+                }
+            }
+        }.getOrNull()
+
+        val tagObj = rawText?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        val cloudTagSet = extractCloudTagSet(tagObj)
+        val parsed = ParsedTagsCache(
+            cacheKey = cacheKey,
+            tagObj = tagObj,
+            tagCount = cloudTagSet.size,
+            tagSetHash = hashSortedStrings(cloudTagSet),
+            promptFingerprint = computeCloudPromptFingerprint(tagObj),
+            modifiedTimeMs = maxOf(targetMeta.modifiedTimeMs, tagObj.optLong("timestamp", 0L)),
+            fileId = targetMeta.id
+        )
+        parsedTagsCache = parsed
+        return parsed
+    }
+
+    /** 整合性担保: メタデータ保存時に tags/tags_latest.json も同時に最新化する */
+    private suspend fun uploadTagsLatestDirect(
+        app: Context,
+        gasUrl: String,
+        gasToken: String
+    ) {
+        val direct = runCatching { DriveSessionCache.acquire(app, gasUrl, gasToken) }.getOrNull() ?: return
+        val configuredRoot = DriveRootResolver.getRootFolder(app) ?: return
+        val layout = runCatching {
+            DriveRootResolver.resolveLayoutCached(app, direct.accessToken, configuredRoot.first, configuredRoot.second)
+        }.getOrNull() ?: return
+        val userDataFolderId = layout.userDataFolderId?.takeIf { it.isNotBlank() } ?: return
+
+        val prefs = app.getSharedPreferences(SNAPSHOT_CACHE_PREFS, Context.MODE_PRIVATE)
+        val tagsFolderId = prefs.getString(KEY_TAGS_FOLDER_ID, null)?.takeIf { it.isNotBlank() }
+            ?: runCatching {
+                GoogleDriveClient.listSubfoldersDirect(direct.accessToken, userDataFolderId)
+                    .firstOrNull { it.second.equals("tags", ignoreCase = true) }?.first
+            }.getOrNull()?.also {
+                prefs.edit().putString(KEY_TAGS_FOLDER_ID, it).apply()
+            } ?: return
+
+        val payloadObj = JSONObject().apply {
+            val catsArr = JSONArray()
+            synchronized(TagManager) {
+                for (cat in TagManager.categories) {
+                    catsArr.put(
+                        JSONObject().apply {
+                            put("name", cat.name)
+                            put("tags", JSONArray(cat.tags))
+                            if (!cat.parentCategoryName.isNullOrBlank()) {
+                                put("parentCategoryName", cat.parentCategoryName)
+                            }
+                        }
+                    )
+                }
+                put("categories", catsArr)
+
+                val promptsObj = JSONObject()
+                for ((tag, variants) in TagManager.tagPromptVariants) {
+                    val vArr = JSONArray()
+                    for (v in variants) {
+                        vArr.put(
+                            JSONObject().apply {
+                                put("name", v.name)
+                                put("text", v.text)
+                            }
+                        )
+                    }
+                    promptsObj.put(tag, vArr)
+                }
+                put("prompts", promptsObj)
+
+                val remoteObj = JSONObject()
+                for ((tag, rid) in TagManager.tagRemoteCardIds) {
+                    remoteObj.put(tag, rid)
+                }
+                put("remote_ids", remoteObj)
+
+                val impliedObj = JSONObject()
+                for ((tag, set) in TagManager.impliedTagsMap) {
+                    impliedObj.put(tag, JSONArray(set.toList()))
+                }
+                put("implied_tags", impliedObj)
+            }
+            put("timestamp", System.currentTimeMillis())
+        }
+        val payloadText = payloadObj.toString()
+        val payloadBytes = payloadText.toByteArray(Charsets.UTF_8)
+
+        val existingFileId = prefs.getString(KEY_TAGS_FILE_ID, null)?.takeIf { it.isNotBlank() }
+            ?: runCatching {
+                GoogleDriveClient.listFolderFileMetaDirect(direct.accessToken, tagsFolderId)
+                    .filter { it.name.equals(TAGS_LATEST_FILE_NAME, ignoreCase = true) }
+                    .maxByOrNull { it.modifiedTimeMs }?.id
+            }.getOrNull()
+
+        if (!existingFileId.isNullOrBlank()) {
+            GoogleDriveClient.overwriteFileDirect(
+                accessToken = direct.accessToken,
+                fileId = existingFileId,
+                fileName = TAGS_LATEST_FILE_NAME,
+                mimeType = "application/json",
+                bytes = payloadBytes
+            )
+            runCatching {
+                syncCacheFile(app, TAGS_CACHE_FILE_NAME).writeText(payloadText, Charsets.UTF_8)
+                prefs.edit()
+                    .putString(KEY_TAGS_FILE_ID, existingFileId)
+                    .putString(KEY_TAGS_MD5, "")
+                    .putLong(KEY_TAGS_MOD_MS, System.currentTimeMillis())
+                    .apply()
+            }
+        } else {
+            val newId = GoogleDriveClient.uploadFileDirect(
+                accessToken = direct.accessToken,
+                folderId = tagsFolderId,
+                fileName = TAGS_LATEST_FILE_NAME,
+                mimeType = "application/json",
+                bytes = payloadBytes
+            )
+            runCatching {
+                syncCacheFile(app, TAGS_CACHE_FILE_NAME).writeText(payloadText, Charsets.UTF_8)
+                prefs.edit()
+                    .putString(KEY_TAGS_FILE_ID, newId)
+                    .putString(KEY_TAGS_MD5, "")
+                    .putLong(KEY_TAGS_MOD_MS, System.currentTimeMillis())
+                    .apply()
+            }
+        }
+    }
+
     private suspend fun loadCloudSnapshotFast(
         app: Context,
         url: String,
