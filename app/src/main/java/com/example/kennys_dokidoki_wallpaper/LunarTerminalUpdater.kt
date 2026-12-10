@@ -425,11 +425,8 @@ internal object LunarTerminalUpdater {
         AlertDialog.Builder(context)
             .setTitle("コピーする文章が長すぎます")
             .setMessage(
-                "このエラーログは合計 ${fullFormatted.length} 文字あります。
-" +
-                    "長すぎるとチャット欄への貼り付けが重くなったり途切れたりする場合があります。
-
-" +
+                "このエラーログは合計 ${fullFormatted.length} 文字あります。\n" +
+                    "長すぎるとチャット欄への貼り付けが重くなったり途切れたりする場合があります。\n\n" +
                     "どちらの方法でコピーしますか？"
             )
             .setPositiveButton("すべてコピー (${fullFormatted.length}文字)") { _, _ ->
