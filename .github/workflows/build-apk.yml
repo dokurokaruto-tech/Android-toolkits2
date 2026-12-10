@@ -125,20 +125,25 @@ jobs:
               echo "--- Error Highlights ---"
               grep -nE "^(e: |FAILURE:|> Task .* FAILED|Execution failed|What went wrong:|\* What went wrong:|Compilation error|error: )" gradle_build.log | head -n 80 || true
               echo ""
-              echo "--- Tail of gradle_build.log ---"
-              tail -n 100 gradle_build.log
+              echo "--- Full / Tail of gradle_build.log (through BUILD FAILED) ---"
+              LOG_BYTES=$(wc -c < gradle_build.log)
+              if [ "$LOG_BYTES" -le 60000 ]; then
+                cat gradle_build.log
+              else
+                echo "(omitted leading $((LOG_BYTES - 60000)) bytes; showing last 60000 bytes through BUILD FAILED)"
+                tail -c 60000 gradle_build.log
+              fi
             else
               echo "gradle_build.log was not generated (failed before Gradle build step)."
             fi
           } > build_error_latest.txt
 
-          NOTES=$(head -c 7500 build_error_latest.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build_error_latest.txt --clobber
-            gh release edit "$TAG" --title "Build Error (${COMMIT_SHORT})" --notes "$NOTES" --prerelease
+            gh release edit "$TAG" --title "Build Error (${COMMIT_SHORT})" --notes-file build_error_latest.txt --prerelease
           else
             gh release create "$TAG" build_error_latest.txt \
               --title "Build Error (${COMMIT_SHORT})" \
-              --notes "$NOTES" \
+              --notes-file build_error_latest.txt \
               --prerelease
           fi

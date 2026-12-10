@@ -1965,7 +1965,7 @@ internal object VisualCloudDiffSync {
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
                             val isThumb = item.kind == VisualSyncKind.PHONE_ONLY_THUMB
-                            val category = if (isThumb) VaultMediaCategory.THUMBS else VaultMediaCategory.IMAGES
+                            val category = if (isThumb) VaultMediaCategory.THUMBNAILS else VaultMediaCategory.IMAGES
                             val taskLabel = "↑ ${item.title.take(32)}"
                             tracker?.taskStarted(taskLabel, item.id)
                             tracker?.updateItemProgress(item.id, 5)
