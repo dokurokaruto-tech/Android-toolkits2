@@ -12,6 +12,7 @@ object TagManager {
     private const val KEY_PROMPTS = "tag_prompts" // 旧形式：タグ→単一の文章
     private const val KEY_PROMPT_VARIANTS = "tag_prompt_variants" // 新形式：タグ→複数の文章
     private const val KEY_IMPLIED_TAGS = "tag_implied_mappings"
+    private const val KEY_LAST_LOCAL_EDITED_AT_MS = "tag_last_local_edited_at_ms"
     
     val categories = mutableListOf<TagCategory>()
 
@@ -186,8 +187,13 @@ object TagManager {
         isLoaded = true
     }
 
+    fun lastLocalEditedAtMs(context: Context): Long {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_LOCAL_EDITED_AT_MS, 0L)
+    }
+
     @Synchronized
-    fun saveTags(context: Context) {
+    fun saveTags(context: Context, recordLocalEdit: Boolean = true) {
         if (!isLoaded) {
             Log.e("TagManager", "saveTags BLOCKED: Data has not been fully loaded yet. Preventing accidental overwrite!")
             return
@@ -239,13 +245,16 @@ object TagManager {
             impliedObj.put(tag, JSONArray(impliedSet.toList()))
         }
         
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_CATEGORIES, array.toString())
             .putString(KEY_PROMPT_VARIANTS, variantsObj.toString())
             .putString("tag_remote_ids", remoteIdsObj.toString())
             .putString(KEY_IMPLIED_TAGS, impliedObj.toString())
             .remove(KEY_PROMPTS) // 旧形式は新形式へ移行済みなので残さない
-            .apply()
+        if (recordLocalEdit) {
+            editor.putLong(KEY_LAST_LOCAL_EDITED_AT_MS, System.currentTimeMillis())
+        }
+        editor.apply()
 
         CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "tag_defs")
 

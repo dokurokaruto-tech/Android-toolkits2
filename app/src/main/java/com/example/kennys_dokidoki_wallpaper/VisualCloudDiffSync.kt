@@ -198,6 +198,12 @@ internal object VisualCloudDiffSync {
     private const val KEY_VMETA_MD5 = "vmeta_md5"
     private const val KEY_VMETA_MOD_MS = "vmeta_mod_ms"
     private const val KEY_VMETA_FILE_ID = "vmeta_file_id"
+    private const val KEY_META_BASE_SNAP_TS = "meta_base_snap_ts"
+    private const val KEY_META_BASE_PROMPT_HASH = "meta_base_prompt_hash"
+    private const val KEY_META_BASE_TAG_HASH = "meta_base_tag_hash"
+    private const val KEY_META_BASE_IMAGE_COUNT = "meta_base_image_count"
+    private const val KEY_META_BASE_CHAT_COUNT = "meta_base_chat_count"
+    private const val KEY_META_BASE_SYNCED_AT_MS = "meta_base_synced_at_ms"
     private const val STREAM_INITIAL_SINGLE_LIMIT = 15
     private const val STREAM_IMAGE_EMIT_BATCH = 4
 
@@ -1157,8 +1163,13 @@ internal object VisualCloudDiffSync {
                 val cloudRoot = parsed?.root
                 val counts = parsed?.counts ?: CloudMetaCounts()
                 val localPromptFp = computeLocalPromptFingerprint()
+                val localTagHash = computeLocalTagSetHash()
                 val cloudPromptFp = counts.promptFingerprint
                 val promptsDiffer = cloudRoot != null && localPromptFp.overallHash != cloudPromptFp.overallHash
+                val tagsDiffer = cloudRoot != null && (
+                    counts.tagCount != localTagCount ||
+                        (counts.tagSetHash.isNotEmpty() && counts.tagSetHash != localTagHash)
+                    )
                 val changedPromptTags = if (promptsDiffer) {
                     (localPromptFp.perTagHashes.keys + cloudPromptFp.perTagHashes.keys)
                         .sorted()
@@ -1169,31 +1180,49 @@ internal object VisualCloudDiffSync {
                 val localMetaItems = ArrayList<VisualSyncItem>(1)
                 val hasMetadataDiff = cloudRoot != null && (
                     counts.imageCount != localImages.size ||
-                        counts.tagCount != localTagCount ||
+                        tagsDiffer ||
                         counts.chatCount != localChatCount ||
                         promptsDiffer
                     )
                 val shouldUploadInitialMeta = cloudRoot == null && (localImages.isNotEmpty() || localTagCount > 0 || localChatCount > 0 || localPromptFp.totalVariantCount > 0)
+                if (cloudRoot != null && !hasMetadataDiff) {
+                    // 完全一致時は3点比較のベースラインを自動記録
+                    recordMetaBaseline(
+                        app = app,
+                        snapshotTsMs = counts.snapshotTimestampMs,
+                        promptHash = localPromptFp.overallHash,
+                        tagSetHash = localTagHash,
+                        imageCount = localImages.size,
+                        chatCount = localChatCount
+                    )
+                }
                 if (hasMetadataDiff || shouldUploadInitialMeta) {
-                    val preferCloud = counts.imageCount > localImages.size ||
-                        counts.chatCount > localChatCount ||
-                        cloudPromptFp.totalVariantCount > localPromptFp.totalVariantCount ||
-                        (promptsDiffer && cloudPromptFp.totalVariantCount == localPromptFp.totalVariantCount && counts.snapshotTimestampMs > DriveBackupSync.lastSyncedAtMs(app)) ||
-                        (localImages.isEmpty() && counts.imageCount > 0)
+                    val rec = if (shouldUploadInitialMeta) {
+                        VisualSyncAction.PHONE_TO_DRIVE to "推奨: この端末を反映（クラウドに初期バックアップを作成）"
+                    } else {
+                        resolveMetadataRecommendation(
+                            app = app,
+                            counts = counts,
+                            localImageCount = localImages.size,
+                            localChatCount = localChatCount,
+                            localPromptHash = localPromptFp.overallHash,
+                            localTagHash = localTagHash
+                        )
+                    }
+                    val recommendedAction = rec.first
+                    val recommendReason = rec.second
                     val metaSubtitle = "端末: 画像${localImages.size} / タグ${localTagCount} / 指示書${localPromptFp.totalVariantCount} / チャット${localChatCount}  ↔  クラウド: 画像${counts.imageCount} / タグ${counts.tagCount} / 指示書${cloudPromptFp.totalVariantCount} / チャット${counts.chatCount}"
                     val metaReasons = ArrayList<String>(5).apply {
                         add("画像インデックス: 端末 ${localImages.size}件 ↔ クラウド ${counts.imageCount}件")
                         add("タグ定義: 端末 ${localTagCount}件 ↔ クラウド ${counts.tagCount}件")
                         if (promptsDiffer) {
-                            val tagPreview = changedPromptTags.take(4).joinToString("・")
-                            val extra = if (changedPromptTags.size > 4) " ほか${changedPromptTags.size - 4}件" else ""
-                            val detail = if (tagPreview.isNotEmpty()) " ($tagPreview$extra)" else ""
+                            val detail = formatPromptDiffDetail(changedPromptTags, localPromptFp, cloudPromptFp)
                             add("キャラ指示書・プロンプト差分: 端末 ${localPromptFp.totalVariantCount}件 ↔ クラウド ${cloudPromptFp.totalVariantCount}件$detail")
                         } else {
                             add("キャラ指示書・プロンプト: 一致 (${localPromptFp.totalVariantCount}件)")
                         }
                         add("AIチャット履歴: 端末 ${localChatCount}件 ↔ クラウド ${counts.chatCount}件")
-                        add(if (preferCloud) "推奨: クラウドを反映（クラウド側に新規/更新あり）" else "推奨: この端末を反映（端末側が最新）")
+                        add(recommendReason)
                     }
                     localMetaItems.add(
                         VisualSyncItem(
@@ -1202,8 +1231,8 @@ internal object VisualCloudDiffSync {
                             title = "全画像インデックス・タグ・AIキャラチャット記録",
                             subtitle = metaSubtitle,
                             changeReasons = metaReasons,
-                            action = if (preferCloud) VisualSyncAction.DRIVE_TO_PHONE else VisualSyncAction.PHONE_TO_DRIVE,
-                            defaultAction = if (preferCloud) VisualSyncAction.DRIVE_TO_PHONE else VisualSyncAction.PHONE_TO_DRIVE
+                            action = recommendedAction,
+                            defaultAction = recommendedAction
                         )
                     )
                 }
@@ -2163,6 +2192,15 @@ internal object VisualCloudDiffSync {
             }.getOrDefault(false)
             if (ok) {
                 metadataUploaded = true
+                parsedSnapshotCache = null
+                recordMetaBaseline(
+                    app = app,
+                    snapshotTsMs = System.currentTimeMillis(),
+                    promptHash = computeLocalPromptFingerprint().overallHash,
+                    tagSetHash = computeLocalTagSetHash(),
+                    imageCount = DataManager.allImages.size,
+                    chatCount = countLocalChatFiles(app)
+                )
             } else {
                 failed++
             }
@@ -2430,6 +2468,14 @@ internal object VisualCloudDiffSync {
         if (isTagPromptOnlyDiff) {
             onDetail("タグ・キャラ指示書のみ超高速反映中...")
             applyTagManagerJsonFast(app, tagObj!!)
+            recordMetaBaseline(
+                app = app,
+                snapshotTsMs = cloudCounts.snapshotTimestampMs,
+                promptHash = computeLocalPromptFingerprint().overallHash,
+                tagSetHash = computeLocalTagSetHash(),
+                imageCount = DataManager.allImages.size,
+                chatCount = countLocalChatFiles(app)
+            )
             return true
         }
 
@@ -2443,7 +2489,14 @@ internal object VisualCloudDiffSync {
         PromptCardManager.loadCards(app)
         PresetManager.loadPresets(app)
         BackupManager.initializeLastKnownCounts(app)
-        TagManager.resurrectHiddenTags(app)
+        recordMetaBaseline(
+            app = app,
+            snapshotTsMs = cloudCounts.snapshotTimestampMs,
+            promptHash = computeLocalPromptFingerprint().overallHash,
+            tagSetHash = computeLocalTagSetHash(),
+            imageCount = DataManager.allImages.size,
+            chatCount = countLocalChatFiles(app)
+        )
         return true
     }
 
@@ -2466,7 +2519,12 @@ internal object VisualCloudDiffSync {
                         }
                     }
                 }
-                newCats.add(TagCategory(name, tagList))
+                val cat = TagCategory(name, tagList)
+                val parentName = cObj.optString("parentCategoryName", "").trim()
+                if (parentName.isNotEmpty()) {
+                    cat.parentCategoryName = parentName
+                }
+                newCats.add(cat)
             }
             if (newCats.isNotEmpty()) {
                 TagManager.categories.clear()
@@ -2488,15 +2546,11 @@ internal object VisualCloudDiffSync {
                             val vObj = rawVal.optJSONObject(i) ?: continue
                             val vName = vObj.optString("name", "").trim().ifEmpty { "オリジナル" }
                             val vText = vObj.optString("text", "")
-                            if (vText.isNotBlank()) {
-                                list.add(TagPromptVariant(vName, vText))
-                            }
+                            list.add(TagPromptVariant(vName, vText))
                         }
                     }
                     is String -> {
-                        if (rawVal.isNotBlank()) {
-                            list.add(TagPromptVariant("オリジナル", rawVal))
-                        }
+                        list.add(TagPromptVariant("オリジナル", rawVal))
                     }
                 }
                 if (list.isNotEmpty()) {
@@ -2536,8 +2590,7 @@ internal object VisualCloudDiffSync {
             }
         }
 
-        TagManager.saveTags(app)
-        TagManager.resurrectHiddenTags(app)
+        TagManager.saveTags(app, recordLocalEdit = false)
     }
 
     /** Drive API v3 直接アップロードを優先し、失敗時のみ GAS へフォールバックする */
@@ -2612,12 +2665,14 @@ internal object VisualCloudDiffSync {
     private data class TagPromptFingerprint(
         val totalVariantCount: Int = 0,
         val perTagHashes: Map<String, String> = emptyMap(),
+        val perTagVariantNames: Map<String, Set<String>> = emptyMap(),
         val overallHash: String = ""
     )
 
     private data class CloudMetaCounts(
         val imageCount: Int = 0,
         val tagCount: Int = 0,
+        val tagSetHash: String = "",
         val chatCount: Int = 0,
         val promptFingerprint: TagPromptFingerprint = TagPromptFingerprint(),
         val snapshotTimestampMs: Long = 0L
@@ -2652,13 +2707,16 @@ internal object VisualCloudDiffSync {
         val dataObj = root.optJSONObject("data_manager")
         val imageCount = (dataObj?.optJSONArray("all_images") ?: dataObj?.optJSONArray("images"))?.length() ?: 0
         val tagObj = root.optJSONObject("tag_manager")
-        val tagCount = countCloudTags(tagObj)
+        val cloudTagSet = extractCloudTagSet(tagObj)
+        val tagCount = cloudTagSet.size
+        val tagSetHash = hashSortedStrings(cloudTagSet)
         val chatCount = root.optJSONObject("chat_sessions")?.length() ?: 0
         val promptFp = computeCloudPromptFingerprint(tagObj)
         val ts = root.optLong("timestamp", 0L)
         return CloudMetaCounts(
             imageCount = imageCount,
             tagCount = tagCount,
+            tagSetHash = tagSetHash,
             chatCount = chatCount,
             promptFingerprint = promptFp,
             snapshotTimestampMs = ts
@@ -2717,10 +2775,12 @@ internal object VisualCloudDiffSync {
     private fun buildPromptFingerprint(rawMap: Map<String, List<Pair<String, String>>>): TagPromptFingerprint {
         var totalCount = 0
         val perTagHashes = LinkedHashMap<String, String>()
+        val perTagVariantNames = LinkedHashMap<String, Set<String>>()
         val md = MessageDigest.getInstance("SHA-256")
         for (tag in rawMap.keys.sorted()) {
             val sortedVariants = rawMap[tag].orEmpty().sortedWith(compareBy<Pair<String, String>>({ it.first }, { it.second }))
             totalCount += sortedVariants.size
+            perTagVariantNames[tag] = sortedVariants.mapTo(LinkedHashSet()) { it.first }
             val payload = sortedVariants.joinToString("\u001E") { "${it.first}\u001F${it.second}" }
             md.reset()
             val digest = md.digest(payload.toByteArray(Charsets.UTF_8))
@@ -2733,17 +2793,18 @@ internal object VisualCloudDiffSync {
         return TagPromptFingerprint(
             totalVariantCount = totalCount,
             perTagHashes = perTagHashes,
+            perTagVariantNames = perTagVariantNames,
             overallHash = overallHash
         )
     }
 
-    private fun countCloudTags(tagObj: JSONObject?): Int {
+    private fun extractCloudTagSet(tagObj: JSONObject?): Set<String> {
         if (tagObj == null) {
-            return 0
+            return emptySet()
         }
+        val distinct = LinkedHashSet<String>()
         val cats = tagObj.optJSONArray("categories")
         if (cats != null) {
-            val distinct = HashSet<String>()
             for (i in 0 until cats.length()) {
                 val arr = cats.optJSONObject(i)?.optJSONArray("tags") ?: continue
                 for (j in 0 until arr.length()) {
@@ -2753,9 +2814,144 @@ internal object VisualCloudDiffSync {
                     }
                 }
             }
-            return distinct.size
+            return distinct
         }
-        return tagObj.optJSONArray("tags")?.length() ?: 0
+        val flat = tagObj.optJSONArray("tags")
+        if (flat != null) {
+            for (i in 0 until flat.length()) {
+                val t = flat.optString(i, "").trim()
+                if (t.isNotEmpty()) {
+                    distinct.add(t)
+                }
+            }
+        }
+        return distinct
+    }
+
+    private fun computeLocalTagSetHash(): String {
+        val localTags = synchronized(TagManager) {
+            TagManager.allTags.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
+        return hashSortedStrings(localTags)
+    }
+
+    private fun hashSortedStrings(items: Collection<String>): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val payload = items.sorted().joinToString("\n")
+        val digest = md.digest(payload.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun recordMetaBaseline(
+        app: Context,
+        snapshotTsMs: Long,
+        promptHash: String,
+        tagSetHash: String,
+        imageCount: Int,
+        chatCount: Int
+    ) {
+        val prefs = app.getSharedPreferences(SNAPSHOT_CACHE_PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putLong(KEY_META_BASE_SNAP_TS, snapshotTsMs)
+            .putString(KEY_META_BASE_PROMPT_HASH, promptHash)
+            .putString(KEY_META_BASE_TAG_HASH, tagSetHash)
+            .putInt(KEY_META_BASE_IMAGE_COUNT, imageCount)
+            .putInt(KEY_META_BASE_CHAT_COUNT, chatCount)
+            .putLong(KEY_META_BASE_SYNCED_AT_MS, System.currentTimeMillis())
+            .apply()
+    }
+
+    /**
+     * 案A（前回同期ベースラインとの3点比較）を主軸に、ベースライン未記録時のみ案B（更新時刻比較）へフォールバックする。
+     * 件数の大小に依存しないため、端末側で古い指示書を削除したケースを正しく「端末を採用」と判定できる。
+     */
+    private fun resolveMetadataRecommendation(
+        app: Context,
+        counts: CloudMetaCounts,
+        localImageCount: Int,
+        localChatCount: Int,
+        localPromptHash: String,
+        localTagHash: String
+    ): Pair<VisualSyncAction, String> {
+        val prefs = app.getSharedPreferences(SNAPSHOT_CACHE_PREFS, Context.MODE_PRIVATE)
+        val basePromptHash = prefs.getString(KEY_META_BASE_PROMPT_HASH, "").orEmpty()
+        val baseTagHash = prefs.getString(KEY_META_BASE_TAG_HASH, "").orEmpty()
+        val baseSnapTs = prefs.getLong(KEY_META_BASE_SNAP_TS, 0L)
+        val baseImgCount = prefs.getInt(KEY_META_BASE_IMAGE_COUNT, -1)
+        val baseChatCount = prefs.getInt(KEY_META_BASE_CHAT_COUNT, -1)
+        val baseSyncedAt = prefs.getLong(KEY_META_BASE_SYNCED_AT_MS, 0L)
+
+        val hasBaseline = basePromptHash.isNotBlank() && baseTagHash.isNotBlank() && baseImgCount >= 0 && baseChatCount >= 0
+        if (hasBaseline) {
+            val cloudChanged = counts.promptFingerprint.overallHash != basePromptHash ||
+                (counts.tagSetHash.isNotEmpty() && counts.tagSetHash != baseTagHash) ||
+                counts.imageCount != baseImgCount ||
+                counts.chatCount != baseChatCount ||
+                (baseSnapTs > 0L && counts.snapshotTimestampMs > baseSnapTs)
+            val localChanged = localPromptHash != basePromptHash ||
+                localTagHash != baseTagHash ||
+                localImageCount != baseImgCount ||
+                localChatCount != baseChatCount
+
+            if (localChanged && !cloudChanged) {
+                return VisualSyncAction.PHONE_TO_DRIVE to "推奨: この端末を反映（前回同期後に端末側のみ変更・削除あり）"
+            }
+            if (cloudChanged && !localChanged) {
+                return VisualSyncAction.DRIVE_TO_PHONE to "推奨: クラウドを反映（前回同期後にクラウド側のみ更新あり）"
+            }
+            if (localChanged && cloudChanged) {
+                return VisualSyncAction.SKIP to "⚠ 両方で変更あり（手動で「端末を採用」か「クラウドを採用」を選択してください）"
+            }
+        }
+
+        // 案Bフォールバック（ベースライン未記録の初回スキャン時）
+        val lastSyncedAt = maxOf(DriveBackupSync.lastSyncedAtMs(app), baseSyncedAt)
+        val localEditedAt = TagManager.lastLocalEditedAtMs(app)
+        if (localImageCount == 0 && counts.imageCount > 0) {
+            return VisualSyncAction.DRIVE_TO_PHONE to "推奨: クラウドを反映（端末にデータなし）"
+        }
+        if (lastSyncedAt > 0L && counts.snapshotTimestampMs > 0L && counts.snapshotTimestampMs <= lastSyncedAt) {
+            return VisualSyncAction.PHONE_TO_DRIVE to "推奨: この端末を反映（クラウドは前回同期時点のまま・端末側に変更あり）"
+        }
+        if (localEditedAt > 0L && counts.snapshotTimestampMs > 0L) {
+            return if (localEditedAt >= counts.snapshotTimestampMs) {
+                VisualSyncAction.PHONE_TO_DRIVE to "推奨: この端末を反映（端末の編集日時がクラウドより新しい）"
+            } else {
+                VisualSyncAction.DRIVE_TO_PHONE to "推奨: クラウドを反映（クラウドの更新日時が端末より新しい）"
+            }
+        }
+        return if (counts.snapshotTimestampMs > lastSyncedAt) {
+            VisualSyncAction.DRIVE_TO_PHONE to "推奨: クラウドを反映（クラウド側に新しい更新あり）"
+        } else {
+            VisualSyncAction.PHONE_TO_DRIVE to "推奨: この端末を反映（端末側が最新）"
+        }
+    }
+
+    /** 案C: 変更されたタグごとに増減したバリエーション名を簡潔に可視化する */
+    private fun formatPromptDiffDetail(
+        changedTags: List<String>,
+        localFp: TagPromptFingerprint,
+        cloudFp: TagPromptFingerprint
+    ): String {
+        if (changedTags.isEmpty()) return ""
+        val parts = changedTags.take(3).map { tag ->
+            val localNames = localFp.perTagVariantNames[tag].orEmpty()
+            val cloudNames = cloudFp.perTagVariantNames[tag].orEmpty()
+            val onlyLocal = localNames - cloudNames
+            val onlyCloud = cloudNames - localNames
+            val note = when {
+                onlyCloud.isNotEmpty() && onlyLocal.isEmpty() ->
+                    "クラウドのみ「${onlyCloud.take(2).joinToString("・")}」"
+                onlyLocal.isNotEmpty() && onlyCloud.isEmpty() ->
+                    "端末のみ「${onlyLocal.take(2).joinToString("・")}」"
+                onlyLocal.isNotEmpty() && onlyCloud.isNotEmpty() ->
+                    "端末+${onlyLocal.size}/クラウド+${onlyCloud.size}"
+                else -> "内容変更"
+            }
+            "$tag: $note"
+        }
+        val extra = if (changedTags.size > 3) " ほか${changedTags.size - 3}件" else ""
+        return " (${parts.joinToString(" / ")}$extra)"
     }
 
     private fun countLocalChatFiles(app: Context): Int {
