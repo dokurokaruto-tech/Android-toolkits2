@@ -1096,6 +1096,33 @@ internal object VisualCloudDiffSync {
             callback(partial)
         }
 
+        // 案C: ローカルの未送信候補（manifest未登録の管理画像）をネットワーク待ち0秒で先行表示
+        run {
+            val instantUnuploaded = ArrayList<VisualSyncItem>()
+            for (entry in localImages) {
+                val uriStr = entry.uri.toString()
+                if (!ManagedVisualStorage.isManagedUri(app, entry.uri)) continue
+                if (manifestObj.optJSONObject(uriStr) != null) continue
+                val displayName = extractDisplayNameFast(app, entry.uri, isManaged = true)
+                instantUnuploaded.add(
+                    VisualSyncItem(
+                        id = "phone_img_$uriStr",
+                        kind = VisualSyncKind.PHONE_ONLY_IMAGE,
+                        title = displayName,
+                        subtitle = "端末のみ（未バックアップ・即時送信可能）",
+                        localUri = uriStr,
+                        action = VisualSyncAction.PHONE_TO_DRIVE
+                    )
+                )
+            }
+            if (instantUnuploaded.isNotEmpty()) {
+                synchronized(emitLock) {
+                    imageItems = instantUnuploaded
+                }
+                emitPartialUpdate()
+            }
+        }
+
         coroutineScope {
             // 1. スナップショット ＋ 分離軽量メタデータ(visual_meta_latest.json)を並列ロード
             val visualMetaDef = async(Dispatchers.IO) {
@@ -1264,11 +1291,27 @@ internal object VisualCloudDiffSync {
                 emitPartialUpdate()
             }
 
-            // 4. クラウド画像一覧 ＋ 2ハッシュ完全整合（imageMd5 ＋ metaHash ＆ ページ到着ごとの順次表示）
+            // 4. クラウド画像一覧 ＋ 2ハッシュ完全整合（並列ハッシュ ＋ Drive増分先読み ＋ メタ単一正本化）
             val imgDef = async(Dispatchers.IO) {
                 ensureFileHashCacheLoaded(app)
 
-                // 管理フォルダ内の全ファイルMD5セットを構築（ファイル名違いの重複を100%排除）
+                // Drive増分一覧（Changes API）をローカル準備と完全並列で先読み開始
+                val imagesFolderId = directSession?.folderIds?.get(VaultMediaCategory.IMAGES)
+                val remoteIncDef = if (!forceFullRefresh && directSession != null && !imagesFolderId.isNullOrBlank()) {
+                    async(Dispatchers.IO) {
+                        loadRemoteImagesIncremental(
+                            app = app,
+                            url = url,
+                            token = token,
+                            directSession = directSession,
+                            folderId = imagesFolderId
+                        )
+                    }
+                } else {
+                    null
+                }
+
+                // 管理フォルダ内の全ファイルMD5セットを構築（キャッシュ未登録分のみ4並列で高速計算）
                 val managedMd5Set = HashSet<String>()
                 val managedFilesList = ArrayList<File>()
                 for (visualDir in ManagedVisualStorage.managedImageDirs(app)) {
@@ -1278,20 +1321,37 @@ internal object VisualCloudDiffSync {
                         }
                     }
                 }
-                val totalHashTargets = managedFilesList.size
-                var hashedCount = 0
-                var lastHashProgressMs = 0L
+                val uncachedFiles = ArrayList<File>()
                 for (f in managedFilesList) {
-                    val md5 = getOrComputeFileMd5(f)
-                    if (!md5.isNullOrBlank()) {
-                        managedMd5Set.add(md5)
+                    val cached = fileHashCache[f.absolutePath]
+                    if (cached != null && cached.size == f.length() && cached.lastModified == f.lastModified()) {
+                        managedMd5Set.add(cached.md5)
+                    } else {
+                        uncachedFiles.add(f)
                     }
-                    hashedCount++
-                    val now = System.currentTimeMillis()
-                    if (hashedCount % 40 == 0 && now - lastHashProgressMs >= 200L) {
-                        lastHashProgressMs = now
-                        onProgress("ローカル画像のハッシュを照合中 ($hashedCount / $totalHashTargets 枚)...")
-                        yield()
+                }
+                if (uncachedFiles.isNotEmpty()) {
+                    val hashSem = Semaphore(4)
+                    val doneHash = AtomicInteger(0)
+                    val totalUncached = uncachedFiles.size
+                    val md5Results = coroutineScope {
+                        uncachedFiles.map { f ->
+                            async(Dispatchers.IO) {
+                                hashSem.withPermit {
+                                    val md5 = getOrComputeFileMd5(f)
+                                    val done = doneHash.incrementAndGet()
+                                    if (done % 25 == 0 || done == totalUncached) {
+                                        onProgress("新規画像のハッシュを計算中 ($done / $totalUncached 枚)...")
+                                    }
+                                    md5
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    for (md5 in md5Results) {
+                        if (!md5.isNullOrBlank()) {
+                            managedMd5Set.add(md5)
+                        }
                     }
                 }
 
@@ -1366,8 +1426,13 @@ internal object VisualCloudDiffSync {
                 }
                 flushFileHashCache(app)
 
-                val baseIndex = snapDef.await()?.imageIndex ?: CloudImageIndex()
+                // 分離軽量メタデータ (visual_meta_latest.json) が取得できていれば 2MB の user_data_latest.json を待たずに即照合へ進む
                 val visualMetaList = visualMetaDef.await().orEmpty()
+                val baseIndex = if (visualMetaList.isEmpty()) {
+                    snapDef.await()?.imageIndex ?: CloudImageIndex()
+                } else {
+                    CloudImageIndex()
+                }
                 val cloudImageIndex = mergeCloudImageIndex(baseIndex, visualMetaList)
 
                 val detectedImages = ArrayList<VisualSyncItem>()
@@ -1523,17 +1588,10 @@ internal object VisualCloudDiffSync {
                     }
                 }
 
-                // 1) Changes API 増分キャッシュ v2 (MD5付き) を試行（2回目以降は1リクエストで完了）
-                val imagesFolderId = directSession?.folderIds?.get(VaultMediaCategory.IMAGES)
+                // 1) 先読み済みの Changes API 増分キャッシュ v2 (MD5付き) を反映（2回目以降は1リクエストで完了）
                 var usedIncremental = false
-                if (!forceFullRefresh && directSession != null && !imagesFolderId.isNullOrBlank()) {
-                    val incrementalEntries = loadRemoteImagesIncremental(
-                        app = app,
-                        url = url,
-                        token = token,
-                        directSession = directSession,
-                        folderId = imagesFolderId
-                    )
+                if (remoteIncDef != null) {
+                    val incrementalEntries = remoteIncDef.await()
                     if (incrementalEntries != null) {
                         usedIncremental = true
                         processRemoteEntries(incrementalEntries)
@@ -2692,7 +2750,7 @@ internal object VisualCloudDiffSync {
                 parsedSnapshotCache?.takeIf { it.cacheKey == cacheKey }?.let { return it }
 
                 val prefs = app.getSharedPreferences(SNAPSHOT_CACHE_PREFS, Context.MODE_PRIVATE)
-                val cacheFile = File(app.cacheDir, SNAPSHOT_CACHE_FILE_NAME)
+                val cacheFile = syncCacheFile(app, SNAPSHOT_CACHE_FILE_NAME)
                 val diskMatches = cacheFile.isFile && cacheFile.length() > 0L &&
                     prefs.getString(KEY_SNAP_FILE_ID, "") == targetMeta.id &&
                     (
@@ -2798,7 +2856,7 @@ internal object VisualCloudDiffSync {
             parsedVisualMetaCache?.takeIf { it.cacheKey == cacheKey }?.let { return it.items }
 
             val prefs = app.getSharedPreferences(SNAPSHOT_CACHE_PREFS, Context.MODE_PRIVATE)
-            val cacheFile = File(app.cacheDir, VISUAL_META_CACHE_FILE_NAME)
+            val cacheFile = syncCacheFile(app, VISUAL_META_CACHE_FILE_NAME)
             val diskMatches = cacheFile.isFile && cacheFile.length() > 0L &&
                 prefs.getString(KEY_VMETA_FILE_ID, "") == targetMeta.id &&
                 (
@@ -2903,6 +2961,7 @@ internal object VisualCloudDiffSync {
             ?: return
 
         ensureFileHashCacheLoaded(app)
+        val manifestObj = DriveBackupSync.exportManifestJson(app)
         val localImages = DataManager.allImages.toList()
         val itemsArr = JSONArray()
         for (entry in localImages) {
@@ -2911,8 +2970,10 @@ internal object VisualCloudDiffSync {
             val md5 = file?.let { getOrComputeFileMd5(it) }
             val fileName = extractDisplayNameFast(app, entry.uri, isManaged)
             if (md5.isNullOrBlank() && fileName.isBlank()) continue
+            val driveId = manifestObj.optJSONObject(entry.uri.toString())?.optString("fileId").orEmpty()
             val obj = JSONObject().apply {
                 if (!md5.isNullOrBlank()) put("imageMd5", md5)
+                if (driveId.isNotBlank()) put("driveFileId", driveId)
                 put("metaHash", computeMetaHash(entry))
                 put("fileName", fileName)
                 put("uri", entry.uri.toString())
@@ -2970,12 +3031,31 @@ internal object VisualCloudDiffSync {
     }
 
     /** ローカル画像ファイルの永続 MD5 キャッシュを読み込む（サイズ・更新日時一致時は0msで再利用） */
+    /** OSに消されにくい filesDir/visual_sync_cache 配下へ永続キャッシュを保持（旧 cacheDir からの自動移行付き） */
+    private fun syncCacheFile(app: Context, fileName: String): File {
+        val dir = File(app.filesDir, "visual_sync_cache")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        val target = File(dir, fileName)
+        if (!target.isFile) {
+            val legacy = File(app.cacheDir, fileName)
+            if (legacy.isFile && legacy.length() > 0L) {
+                runCatching {
+                    legacy.copyTo(target, overwrite = true)
+                    legacy.delete()
+                }
+            }
+        }
+        return target
+    }
+
     private fun ensureFileHashCacheLoaded(app: Context) {
         if (!fileHashCacheLoaded.compareAndSet(false, true)) {
             return
         }
         runCatching {
-            val file = File(app.cacheDir, FILE_HASH_CACHE_FILE_NAME)
+            val file = syncCacheFile(app, FILE_HASH_CACHE_FILE_NAME)
             if (!file.isFile || file.length() == 0L) return@runCatching
             val root = JSONObject(file.readText(Charsets.UTF_8))
             val keys = root.keys()
@@ -3037,7 +3117,7 @@ internal object VisualCloudDiffSync {
                     put("h", entry.md5)
                 })
             }
-            File(app.cacheDir, FILE_HASH_CACHE_FILE_NAME).writeText(root.toString(), Charsets.UTF_8)
+            syncCacheFile(app, FILE_HASH_CACHE_FILE_NAME).writeText(root.toString(), Charsets.UTF_8)
         }
     }
 
@@ -3070,7 +3150,7 @@ internal object VisualCloudDiffSync {
         directSession: DriveDirectSession,
         folderId: String
     ): List<GoogleDriveClient.DriveRemoteFileEntry>? {
-        val cacheFile = File(app.cacheDir, IMAGES_INDEX_CACHE_FILE_NAME)
+        val cacheFile = syncCacheFile(app, IMAGES_INDEX_CACHE_FILE_NAME)
         if (!cacheFile.isFile || cacheFile.length() == 0L) {
             return null
         }
@@ -3161,7 +3241,7 @@ internal object VisualCloudDiffSync {
                 put("savedAtMs", System.currentTimeMillis())
                 put("files", filesArr)
             }
-            File(app.cacheDir, IMAGES_INDEX_CACHE_FILE_NAME).writeText(root.toString(), Charsets.UTF_8)
+            syncCacheFile(app, IMAGES_INDEX_CACHE_FILE_NAME).writeText(root.toString(), Charsets.UTF_8)
         }
     }
 

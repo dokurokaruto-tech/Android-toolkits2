@@ -356,10 +356,10 @@ internal object VisualCloudSyncDialog {
                 btnExecute.text = "＋ キューへ追加 (${activeTotal}件)"
             } else if (isScanning) {
                 executeBox.visibility = View.VISIBLE
-                tvDockHint.text = "順次検出中 · 端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件$trashSuffix"
-                btnExecute.isEnabled = false
-                btnExecute.alpha = 0.45f
-                btnExecute.text = if (activeTotal > 0) "スキャン完了待ち (${activeTotal}件検出)" else "スキャン中..."
+                tvDockHint.text = "スキャン中でも検出済みを即実行可能 · 取得: ${downCount}件  /  保存: ${upCount}件$trashSuffix"
+                btnExecute.isEnabled = activeTotal > 0
+                btnExecute.alpha = if (activeTotal > 0) 1f else 0.45f
+                btnExecute.text = if (activeTotal > 0) "検出済みの${activeTotal}件を今すぐ同期" else "スキャン中..."
             } else {
                 executeBox.visibility = View.VISIBLE
                 tvDockHint.text = "端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件$trashSuffix"
@@ -720,6 +720,16 @@ internal object VisualCloudSyncDialog {
                         scope.launch {
                             if (!VisualCloudDiffSync.isSyncRunning()) {
                                 bindScanResult(partial)
+                            } else {
+                                val existingIds = syncItems.mapTo(HashSet()) { it.id }
+                                val completedIds = VisualCloudDiffSync.sessionState.value.completedKeys
+                                val newlyFound = partial.items.filter { it.id !in existingIds && it.id !in completedIds }
+                                if (newlyFound.isNotEmpty()) {
+                                    syncItems.addAll(newlyFound)
+                                    displayedItems.addAll(newlyFound)
+                                    adapter.notifyDataSetChanged()
+                                    updateDock()
+                                }
                             }
                         }
                     },
@@ -739,6 +749,17 @@ internal object VisualCloudSyncDialog {
                 )
                 if (!VisualCloudDiffSync.isSyncRunning()) {
                     bindScanResult(scan)
+                } else {
+                    isScanning = false
+                    val existingIds = syncItems.mapTo(HashSet()) { it.id }
+                    val completedIds = VisualCloudDiffSync.sessionState.value.completedKeys
+                    val newlyFound = scan.items.filter { it.id !in existingIds && it.id !in completedIds }
+                    if (newlyFound.isNotEmpty()) {
+                        syncItems.addAll(newlyFound)
+                        displayedItems.addAll(newlyFound)
+                        adapter.notifyDataSetChanged()
+                    }
+                    updateDock()
                 }
             }
         }
