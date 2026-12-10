@@ -1,6 +1,8 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -584,7 +586,11 @@ internal object VisualCloudSyncDialog {
             if (modCnt > 0) statsRow.addView(makeStatChip("変更あり ${modCnt}件", COLOR_WARN))
             if (cloudOnlyCnt > 0) statsRow.addView(makeStatChip("クラウド新規 ${cloudOnlyCnt}件", COLOR_SUCCESS))
             if (phoneOnlyCnt > 0) statsRow.addView(makeStatChip("未送信 ${phoneOnlyCnt}件", COLOR_ACCENT))
-            statsRow.visibility = if (statsRow.childCount > 0) View.VISIBLE else View.GONE
+            val logChip = makeStatChip("⏱ 計測ログ", COLOR_SECONDARY).apply {
+                setOnClickListener { showTimingLogDialog(context, dp) }
+            }
+            statsRow.addView(logChip)
+            statsRow.visibility = View.VISIBLE
 
             tvStats.visibility = View.VISIBLE
             val threeJsStats = if (scan.localThreeJsCount > 0 || scan.cloudThreeJsCount > 0) {
@@ -848,7 +854,18 @@ internal object VisualCloudSyncDialog {
                         presetScroll.visibility = View.GONE
                         tvEmpty.visibility = View.VISIBLE
                         tvEmpty.setTextColor(COLOR_SUCCESS)
-                        tvEmpty.text = "✓ 同期が完了しました"
+                        val timingShort = VisualCloudDiffSync.getLatestExecShortSummary()
+                        tvEmpty.text = if (timingShort.isNotBlank()) {
+                            "✓ 同期が完了しました\n\n$timingShort\n\n📋 タップして全タスクの計測ログを表示・コピー"
+                        } else {
+                            "✓ 同期が完了しました\n\n📋 タップして計測ログを表示・コピー"
+                        }
+                        tvEmpty.setOnClickListener { showTimingLogDialog(context, dp) }
+                        statsRow.removeAllViews()
+                        statsRow.addView(makeStatChip("⏱ 計測ログを見る・コピー", COLOR_ACCENT).apply {
+                            setOnClickListener { showTimingLogDialog(context, dp) }
+                        })
+                        statsRow.visibility = View.VISIBLE
                         tvSubtitle.text = "残りの差分はありません"
                     } else {
                         tvEmpty.visibility = View.GONE
@@ -878,6 +895,31 @@ internal object VisualCloudSyncDialog {
                 runScan(keepVisibleWhileScanning = false)
             }
         }
+    }
+
+    private fun showTimingLogDialog(context: Context, dp: Float) {
+        val logText = VisualCloudDiffSync.getLatestTimingLog(context)
+        val scroll = ScrollView(context).apply {
+            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
+        }
+        val tv = TextView(context).apply {
+            text = logText
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E5E5EA"))
+            setTextIsSelectable(true)
+        }
+        scroll.addView(tv)
+        android.app.AlertDialog.Builder(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("同期・スキャン処理時間ログ")
+            .setView(scroll)
+            .setPositiveButton("クリップボードにコピー") { _, _ ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("visual_sync_timing_log", logText))
+                Toast.makeText(context, "計測ログをコピーしました", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("閉じる", null)
+            .show()
     }
 
     private fun createNavPill(context: Context, dp: Float, label: String): TextView {

@@ -3,6 +3,10 @@ package com.example.kennys_dokidoki_wallpaper
 import android.content.Context
 import android.graphics.RectF
 import android.net.Uri
+import android.os.SystemClock
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -210,6 +214,120 @@ internal object VisualCloudDiffSync {
     private const val KEY_TAGS_FILE_ID = "tags_file_id"
     private const val KEY_TAGS_MD5 = "tags_md5"
     private const val KEY_TAGS_MOD_MS = "tags_mod_ms"
+    private const val TIMING_LOG_FILE_NAME = "visual_sync_timing_log.txt"
+
+    @Volatile
+    private var lastScanTimingReport: String = ""
+    @Volatile
+    private var lastExecTimingReport: String = ""
+    @Volatile
+    private var lastExecShortSummary: String = ""
+
+    private data class TimingEntry(
+        val task: String,
+        val startOffsetMs: Long,
+        val durationMs: Long,
+        val detail: String = ""
+    )
+
+    private class SyncTimingProfiler(private val title: String) {
+        private val originMs = SystemClock.elapsedRealtime()
+        private val wallClock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        private val entries = java.util.Collections.synchronizedList(ArrayList<TimingEntry>())
+
+        fun now(): Long = SystemClock.elapsedRealtime()
+
+        fun record(task: String, startedAtMs: Long, detail: String = "") {
+            val end = SystemClock.elapsedRealtime()
+            val dur = (end - startedAtMs).coerceAtLeast(0L)
+            val off = (startedAtMs - originMs).coerceAtLeast(0L)
+            entries.add(TimingEntry(task = task, startOffsetMs = off, durationMs = dur, detail = detail))
+        }
+
+        fun totalMs(): Long = (SystemClock.elapsedRealtime() - originMs).coerceAtLeast(0L)
+
+        fun buildReport(): String {
+            val total = totalMs()
+            val snap = synchronized(entries) { entries.toList() }.sortedBy { it.startOffsetMs }
+            val sb = StringBuilder()
+            sb.append("=== ").append(title).append(" (").append(wallClock).append(") ===\n")
+            sb.append(String.format(Locale.US, "合計所要時間: %.2fs (%d ms)\n", total / 1000.0, total))
+            sb.append("--- 実行タイムライン（開始オフセット順） ---\n")
+            for (e in snap) {
+                val det = if (e.detail.isNotBlank()) " [${e.detail}]" else ""
+                sb.append(
+                    String.format(
+                        Locale.US,
+                        "[+%5.2fs] %s : %.2fs (%d ms)%s\n",
+                        e.startOffsetMs / 1000.0,
+                        e.task,
+                        e.durationMs / 1000.0,
+                        e.durationMs,
+                        det
+                    )
+                )
+            }
+            val slowest = snap.sortedByDescending { it.durationMs }.take(5)
+            if (slowest.isNotEmpty()) {
+                sb.append("--- 時間がかかった処理 TOP5 ---\n")
+                slowest.forEachIndexed { idx, e ->
+                    val det = if (e.detail.isNotBlank()) " (${e.detail})" else ""
+                    sb.append(
+                        String.format(
+                            Locale.US,
+                            "%d. %s : %.2fs (%d ms)%s\n",
+                            idx + 1,
+                            e.task,
+                            e.durationMs / 1000.0,
+                            e.durationMs,
+                            det
+                        )
+                    )
+                }
+            }
+            return sb.toString().trimEnd()
+        }
+
+        fun buildShortSummary(): String {
+            val total = totalMs()
+            val top = synchronized(entries) { entries.toList() }
+                .sortedByDescending { it.durationMs }
+                .take(3)
+            val lines = ArrayList<String>(4)
+            lines.add(String.format(Locale.US, "合計: %.2f秒", total / 1000.0))
+            for (e in top) {
+                lines.add(String.format(Locale.US, "・%s: %.2f秒", e.task, e.durationMs / 1000.0))
+            }
+            return lines.joinToString("\n")
+        }
+    }
+
+    private fun persistTimingLog(app: Context) {
+        val combined = buildCombinedTimingLog()
+        if (combined.isBlank()) return
+        runCatching {
+            syncCacheFile(app, TIMING_LOG_FILE_NAME).writeText(combined, Charsets.UTF_8)
+        }
+    }
+
+    private fun buildCombinedTimingLog(): String {
+        val parts = ArrayList<String>(2)
+        if (lastScanTimingReport.isNotBlank()) parts.add(lastScanTimingReport)
+        if (lastExecTimingReport.isNotBlank()) parts.add(lastExecTimingReport)
+        return parts.joinToString("\n\n")
+    }
+
+    fun getLatestTimingLog(context: Context): String {
+        val inMem = buildCombinedTimingLog()
+        if (inMem.isNotBlank()) return inMem
+        val f = syncCacheFile(context.applicationContext, TIMING_LOG_FILE_NAME)
+        if (f.isFile && f.length() > 0L) {
+            return runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("")
+        }
+        return "まだ計測ログがありません。スキャンまたは同期を実行してください。"
+    }
+
+    fun getLatestExecShortSummary(): String = lastExecShortSummary
     private const val STREAM_INITIAL_SINGLE_LIMIT = 15
     private const val STREAM_IMAGE_EMIT_BATCH = 4
 
@@ -971,6 +1089,8 @@ internal object VisualCloudDiffSync {
         if (!DataManager.isLoaded) {
             DataManager.loadData(app)
         }
+        val profiler = SyncTimingProfiler("SCAN 計測ログ")
+        val tInitLoad = profiler.now()
         TagManager.loadTags(app)
         if (PromptCardManager.promptCards.isEmpty()) {
             PromptCardManager.loadCards(app)
@@ -978,6 +1098,7 @@ internal object VisualCloudDiffSync {
         if (PresetManager.presets.isEmpty()) {
             PresetManager.loadPresets(app)
         }
+        profiler.record("起動: Tag/Prompt/Preset読込", tInitLoad)
 
         val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
         if (url.isBlank() || token.isBlank()) {
@@ -1011,6 +1132,7 @@ internal object VisualCloudDiffSync {
 
         val localThreeJsWorks = coroutineScope {
             val sessionDef = async(Dispatchers.IO) {
+                val tSess = profiler.now()
                 val rawSession = runCatching {
                     DriveSessionCache.acquire(app, url, token)
                 }.getOrNull() ?: return@async null
@@ -1053,9 +1175,12 @@ internal object VisualCloudDiffSync {
                     activeSession.copy(folderIds = mergedFolders)
                 } else {
                     rawSession
+                }.also {
+                    profiler.record("起動並列: Drive認証＋フォルダ解決", tSess, if (it != null) "direct=OK" else "direct=NULL")
                 }
             }
             val localPrepDef = async(Dispatchers.IO) {
+                val tLocal = profiler.now()
                 localChatCount = countLocalChatFiles(app)
                 localTagCount = TagManager.allTags.size
                 localPromptFp = computeLocalPromptFingerprint()
@@ -1076,6 +1201,7 @@ internal object VisualCloudDiffSync {
                         }
                     }
                 }
+                profiler.record("起動並列: ローカル索引・指紋・走査", tLocal, "画像${localImages.size}/タグ${localTagCount}/3D${works.size}")
                 works
             }
             directSession = sessionDef.await()
@@ -1170,6 +1296,7 @@ internal object VisualCloudDiffSync {
         coroutineScope {
             // 1. スナップショット ＋ 分離軽量メタデータ(visual_meta_latest.json)を並列ロード
             val visualMetaDef = async(Dispatchers.IO) {
+                val tVm = profiler.now()
                 withTimeoutOrNull(25_000L) {
                     runCatching {
                         loadCloudVisualMetaFast(
@@ -1181,10 +1308,13 @@ internal object VisualCloudDiffSync {
                             userDataFolderId = userDataFolderId
                         )
                     }.getOrNull()
+                }.also {
+                    profiler.record("並列: visual_meta_latest.json取得", tVm, if (it != null) "${it.size}件" else "null")
                 }
             }
             // 0. 最速レーン: 軽量な tags_latest.json (約135KB) のみ先行取得して1秒未満でタグ・指示書差分を表示
             val tagsDef = async(Dispatchers.IO) {
+                val tTags = profiler.now()
                 val tagsParsed = withTimeoutOrNull(15_000L) {
                     runCatching {
                         loadCloudTagsFast(
@@ -1264,10 +1394,12 @@ internal object VisualCloudDiffSync {
                         pendingStages.remove("タグ・指示書")
                     }
                 }
+                profiler.record("並列: tags_latest.json取得・比較", tTags, if (tagsParsed != null) "タグ${tagsParsed.tagCount}" else "null")
                 tagsParsed
             }
 
             val snapDef = async(Dispatchers.IO) {
+                val tSnap = profiler.now()
                 val parsed = withTimeoutOrNull(35_000L) {
                     runCatching {
                         loadCloudSnapshotFast(
@@ -1377,11 +1509,13 @@ internal object VisualCloudDiffSync {
                     pendingStages.remove("メタデータ")
                 }
                 emitPartialUpdate()
+                profiler.record("並列: user_data_latest.json取得・比較", tSnap, if (parsed != null) "画像${counts.imageCount}/タグ${counts.tagCount}" else "null")
                 parsed
             }
 
             // 2. Three.js 作品（軽量なのですぐ完了し先行表示される）
             val threeJsDef = async(Dispatchers.IO) {
+                val t3js = profiler.now()
                 val remoteThreeJsFiles = withTimeoutOrNull(25_000L) {
                     runCatching {
                         listThreeJsWorksFiles(app, url, token, directSession, threeJsWorksFolderId)
@@ -1434,10 +1568,12 @@ internal object VisualCloudDiffSync {
                     pendingStages.remove("3D作品")
                 }
                 emitPartialUpdate()
+                profiler.record("並列: Three.js作品一覧・比較", t3js, "クラウド${remoteThreeJsFiles.size}件")
             }
 
             // 3. クラウドサムネイル一覧
             val thumbDef = async(Dispatchers.IO) {
+                val tThumb = profiler.now()
                 val remoteThumbs = withTimeoutOrNull(25_000L) {
                     runCatching {
                         listCategoryMedia(app, url, token, directSession, VaultMediaCategory.THUMBNAILS)
@@ -1470,16 +1606,19 @@ internal object VisualCloudDiffSync {
                     pendingStages.remove("サムネイル")
                 }
                 emitPartialUpdate()
+                profiler.record("並列: サムネイル一覧・差分計算", tThumb, "クラウド${remoteThumbs.size}件")
             }
 
             // 4. クラウド画像一覧 ＋ 2ハッシュ完全整合（並列ハッシュ ＋ Drive増分先読み ＋ メタ単一正本化）
             val imgDef = async(Dispatchers.IO) {
+                val tImgAll = profiler.now()
                 ensureFileHashCacheLoaded(app)
 
                 // Drive増分一覧（Changes API）をローカル準備と完全並列で先読み開始
                 val imagesFolderId = directSession?.folderIds?.get(VaultMediaCategory.IMAGES)
                 val remoteIncDef = if (!forceFullRefresh && directSession != null && !imagesFolderId.isNullOrBlank()) {
                     async(Dispatchers.IO) {
+                        val tInc = profiler.now()
                         withTimeoutOrNull(20_000L) {
                             runCatching {
                                 loadRemoteImagesIncremental(
@@ -1490,6 +1629,8 @@ internal object VisualCloudDiffSync {
                                     folderId = imagesFolderId
                                 )
                             }.getOrNull()
+                        }.also {
+                            profiler.record("並列: Drive画像増分一覧(Changes)", tInc, if (it != null) "${it.size}件" else "null")
                         }
                     }
                 } else {
@@ -1497,6 +1638,7 @@ internal object VisualCloudDiffSync {
                 }
 
                 // 管理フォルダ内の全ファイルMD5セットを構築（キャッシュ未登録分のみ4並列で高速計算）
+                val tMd5 = profiler.now()
                 val managedMd5Set = HashSet<String>()
                 val managedFilesList = ArrayList<File>()
                 for (visualDir in ManagedVisualStorage.managedImageDirs(app)) {
@@ -1903,6 +2045,7 @@ internal object VisualCloudDiffSync {
                     pendingStages.remove("イラスト")
                 }
                 emitPartialUpdate()
+                profiler.record("並列: 画像2ハッシュ照合全体", tImgAll, "クラウド${remoteEntries.size}件/新規MD5=${uncachedFiles.size}件/差分${detectedImages.size}件")
             }
 
             awaitAll(visualMetaDef, snapDef, threeJsDef, thumbDef, imgDef)
@@ -1911,6 +2054,8 @@ internal object VisualCloudDiffSync {
         val finalResult = synchronized(emitLock) { buildSnapshotLocked(isPartial = false) }
         lastCompletedScan = finalResult
         lastCompletedScanMs = System.currentTimeMillis()
+        lastScanTimingReport = profiler.buildReport()
+        persistTimingLog(app)
         finalResult
     }
 
@@ -1965,11 +2110,14 @@ internal object VisualCloudDiffSync {
             it.kind == VisualSyncKind.PHONE_ONLY_THREEJS && it.action == VisualSyncAction.PHONE_TO_DRIVE
         }
 
+        val execProfiler = SyncTimingProfiler("SYNC 実行計測ログ (${items.size}件)")
+
         // 1. クラウドからのメタデータ・欠損イラスト復元
         val metaItem = items.firstOrNull {
             it.kind == VisualSyncKind.METADATA_BUNDLE && it.action == VisualSyncAction.DRIVE_TO_PHONE
         }
         if (restoreMeta) {
+            val tPhase1 = execProfiler.now()
             tracker?.startPhase("タグ・指示書・メタデータを復元中", 1)
             tracker?.taskStarted("メタデータ復元", metaItem?.id)
             onProgress("クラウドからタグ・指示書・メタデータを高速復元中...")
@@ -1984,6 +2132,7 @@ internal object VisualCloudDiffSync {
                 failed++
             }
             tracker?.taskFinished("メタデータ復元", metaItem?.id, success = ok)
+            execProfiler.record("同期1: メタデータ復元", tPhase1, "ok=$ok")
         }
 
         // 1.5. 個別画像のメタデータ差分をクラウド→端末へ上書き反映
@@ -2320,15 +2469,19 @@ internal object VisualCloudDiffSync {
             tracker?.startPhase("タグ・プロンプト・チャット記録をクラウドへ保存中", 1)
             tracker?.taskStarted("メタデータ保存", uploadMetaItem?.id)
             onProgress("タグ・プロンプト・チャット記録をクラウドへ保存中...")
+            val tBackupNow = execProfiler.now()
             val ok = runCatching {
                 DriveBackupSync.backupNow(app)
                 true
             }.getOrDefault(false)
+            execProfiler.record("同期3c-1: DriveBackupSync.backupNow", tBackupNow, "ok=$ok")
             if (ok) {
                 metadataUploaded = true
                 parsedSnapshotCache = null
                 parsedTagsCache = null
-                runCatching { uploadTagsLatestDirect(app, url, token) }
+                val tTagsUp = execProfiler.now()
+                val tagsUpOk = runCatching { uploadTagsLatestDirect(app, url, token); true }.getOrDefault(false)
+                execProfiler.record("同期3c-2: tags_latest.json直接UL", tTagsUp, "ok=$tagsUpOk")
                 recordMetaBaseline(
                     app = app,
                     snapshotTsMs = System.currentTimeMillis(),
@@ -2510,12 +2663,19 @@ internal object VisualCloudDiffSync {
 
         // 7. 分離軽量メタデータ (visual_meta_latest.json) を2ハッシュ付きで最新化（クラウド→端末のメタ復元のみでは再送信しない）
         if (downloadedImages > 0 || updatedImages > 0 || uploadedImages > 0 || trashedCloud > 0 || metadataUploaded) {
-            runCatching {
+            val tVmetaUp = execProfiler.now()
+            val vmetaOk = runCatching {
                 tracker?.updateDetail("2ハッシュメタデータ (visual_meta_latest.json) を更新中...")
                 onProgress("2ハッシュメタデータ (visual_meta_latest.json) を更新中...")
                 uploadVisualMetaJsonDirect(app, url, token)
-            }
+                true
+            }.getOrDefault(false)
+            execProfiler.record("同期7: visual_meta_latest.json再生成＆UL", tVmetaUp, "ok=$vmetaOk")
         }
+
+        lastExecTimingReport = execProfiler.buildReport()
+        lastExecShortSummary = execProfiler.buildShortSummary()
+        persistTimingLog(app)
 
         VisualSyncExecResult(
             metadataRestored = metadataRestored,
