@@ -33,6 +33,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Kennys_dokidoki_wallpaper"
+        android:extractNativeLibs="true"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".HomeCarouselActivity"
@@ -239,6 +240,12 @@
         <!-- 音楽 Google Drive 同期用フォアグラウンドサービス -->
         <service
             android:name=".MusicSyncForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Terminal Live Bridge (ローカルHTTP探索サーバー) フォアグラウンドサービス -->
+        <service
+            android:name=".TerminalBridgeService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 

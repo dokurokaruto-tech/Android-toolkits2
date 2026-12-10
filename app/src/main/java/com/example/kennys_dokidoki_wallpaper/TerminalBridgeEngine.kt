@@ -248,6 +248,9 @@ internal object TerminalBridgePrefs {
     private const val KEY_ENABLED = "bridge_enabled"
     private const val KEY_LAST_SCAN_MS = "last_scan_ms"
     private const val KEY_LAST_SCAN_SUMMARY = "last_scan_summary"
+    private const val KEY_LIVE_PUBLIC_URL = "live_public_url"
+    private const val KEY_LIVE_BIND_ALL = "live_bind_all"
+    private const val KEY_LIVE_READ_ONLY = "live_read_only"
 
     fun isBridgeEnabled(context: Context): Boolean =
         context.applicationContext
@@ -278,6 +281,45 @@ internal object TerminalBridgePrefs {
             .edit()
             .putLong(KEY_LAST_SCAN_MS, timeMs)
             .putString(KEY_LAST_SCAN_SUMMARY, summary)
+            .apply()
+    }
+
+    fun getPublicUrl(context: Context): String =
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LIVE_PUBLIC_URL, "") ?: ""
+
+    fun setPublicUrl(context: Context, url: String) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LIVE_PUBLIC_URL, url.trim())
+            .apply()
+    }
+
+    fun isBindAllInterfaces(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LIVE_BIND_ALL, true)
+
+    fun setBindAllInterfaces(context: Context, bindAll: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LIVE_BIND_ALL, bindAll)
+            .apply()
+    }
+
+    fun isLiveReadOnly(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LIVE_READ_ONLY, true)
+
+    fun setLiveReadOnly(context: Context, readOnly: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LIVE_READ_ONLY, readOnly)
             .apply()
     }
 }
@@ -964,6 +1006,56 @@ internal object TerminalBridgeEngine {
 
         onProgress(100, "安全退避が完了しました")
         TerminalCleanupApplyResult(moved, skipped, reclaimed)
+    }
+
+    /**
+     * Live Bridge の /trash エンドポイントから呼ばれる単一ファイル安全退避（同期版）。
+     * 物理削除は行わず、指定 root 直下の .lunarterminal-trash へ移動してマニフェストへ記録する。
+     */
+    @Synchronized
+    fun trashSingleFileSync(
+        context: Context,
+        root: File,
+        rawRelativePath: String,
+        reason: String
+    ): Pair<Boolean, String> {
+        val safeRel = TerminalBridgePolicy.normalizeRelativePath(rawRelativePath)
+            ?: return false to "対象外または不正なパスです"
+        val src = TerminalBridgePolicy.resolveSafeFile(root, safeRel)
+            ?: return false to "対象外または不正なパスです"
+        if (!src.exists() || !src.isFile) {
+            return false to "ファイルが見つかりません: $safeRel"
+        }
+        val trashDir = File(root, TerminalBridgePolicy.TRASH_DIR_NAME)
+        if (!trashDir.exists()) trashDir.mkdirs()
+
+        val size = src.length()
+        val id = UUID.randomUUID().toString().take(8)
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val safeName = src.name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val destName = "${stamp}_${id}_${safeName}"
+        val dest = File(trashDir, destName)
+
+        val ok = moveFileSafely(src, dest)
+        if (!ok) {
+            return false to "安全退避に失敗しました: $safeRel"
+        }
+
+        runCatching {
+            val manifestItems = listTrashItems(context).toMutableList()
+            manifestItems.add(
+                TerminalTrashItem(
+                    id = id,
+                    originalRelativePath = safeRel,
+                    trashedFileName = destName,
+                    sizeBytes = size,
+                    trashedAtMs = System.currentTimeMillis(),
+                    reason = reason.ifBlank { "Live Bridge 経由で安全退避" }
+                )
+            )
+            saveTrashManifest(context, manifestItems)
+        }
+        return true to "安全退避しました: $safeRel (${TerminalBridgePolicy.formatBytes(size)})"
     }
 
     fun listTrashItems(context: Context): List<TerminalTrashItem> {
