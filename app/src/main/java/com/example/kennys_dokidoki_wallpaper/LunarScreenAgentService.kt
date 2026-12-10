@@ -460,7 +460,7 @@ class LunarScreenAgentService : AccessibilityService() {
         if (!safe) return null to (err ?: "安全ブロック")
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            return null to "スクリーンショット取得には Android 11 以上が必要です"
+            return null to "ススクリーンショット取得には Android 11 以上が必要です"
         }
 
         val deferred = CompletableDeferred<Pair<ByteArray?, String?>>()
@@ -550,12 +550,18 @@ class LunarScreenAgentService : AccessibilityService() {
     /**
      * テキストまたは viewId に一致する UI 要素を探してタップする。
      */
-    suspend fun performTapByTarget(targetText: String?, targetId: String?, durationMs: Long = 60L): Pair<Boolean, String> {
+    suspend fun performTapByTarget(
+        targetText: String?,
+        targetId: String?,
+        durationMs: Long = 60L,
+        exact: Boolean = false,
+        clickableOnly: Boolean = false
+    ): Pair<Boolean, String> {
         val (safe, err) = checkScreenSafety()
         if (!safe) return false to (err ?: "安全ブロック")
 
         val root = rootInActiveWindow ?: return false to "アクティブ画面を取得できません"
-        val node = findTargetNode(root, targetText, targetId)
+        val node = findTargetNode(root, targetText, targetId, exact = exact, clickableOnly = clickableOnly)
             ?: return false to "一致する UI 要素が見つかりません (text=${targetText.orEmpty()}, id=${targetId.orEmpty()})"
 
         val rect = Rect()
@@ -576,7 +582,9 @@ class LunarScreenAgentService : AccessibilityService() {
         targetId: String?,
         timeoutMs: Long = 4_000L,
         pollMs: Long = 250L,
-        durationMs: Long = 60L
+        durationMs: Long = 60L,
+        exact: Boolean = false,
+        clickableOnly: Boolean = false
     ): Pair<Boolean, String> {
         if (targetText.isNullOrBlank() && targetId.isNullOrBlank()) {
             return false to "text または id を指定してください"
@@ -591,7 +599,7 @@ class LunarScreenAgentService : AccessibilityService() {
 
             val root = rootInActiveWindow
             if (root != null) {
-                val node = findTargetNode(root, targetText, targetId)
+                val node = findTargetNode(root, targetText, targetId, exact = exact, clickableOnly = clickableOnly)
                 if (node != null) {
                     val rect = Rect()
                     node.getBoundsInScreen(rect)
@@ -610,9 +618,72 @@ class LunarScreenAgentService : AccessibilityService() {
     }
 
     /**
-     * 指定座標間をスワイプ／スクロールする。
+     * 指定した text または viewId が画面内に見つかるまでスクロールし、見つけ次第タップする。
      */
-    suspend fun performSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 320L): Pair<Boolean, String> {
+    suspend fun scrollAndTapTarget(
+        targetText: String?,
+        targetId: String?,
+        direction: String = "down",
+        maxSwipes: Int = 5,
+        swipeDurationMs: Long = 320L,
+        settleMs: Long = 450L,
+        durationMs: Long = 60L,
+        exact: Boolean = false,
+        clickableOnly: Boolean = false
+    ): Pair<Boolean, String> {
+        if (targetText.isNullOrBlank() && targetId.isNullOrBlank()) {
+            return false to "text または id を指定してください"
+        }
+        val limit = maxSwipes.coerceIn(1, 12)
+        val settle = settleMs.coerceIn(150L, 1500L)
+        val (w, h) = getDisplaySize()
+        val cx = w * 0.5f
+        val dir = direction.lowercase(Locale.US)
+        val (sy, ey) = if (dir == "up") {
+            (h * 0.28f) to (h * 0.78f)
+        } else {
+            (h * 0.78f) to (h * 0.25f)
+        }
+
+        for (attempt in 0..limit) {
+            val (safe, err) = checkScreenSafety()
+            if (!safe) return false to (err ?: "安全ブロック")
+
+            val root = rootInActiveWindow
+            if (root != null) {
+                val node = findTargetNode(root, targetText, targetId, exact = exact, clickableOnly = clickableOnly)
+                if (node != null) {
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    if (!rect.isEmpty && rect.centerY() in (h * 0.06f).toInt()..(h * 0.94f).toInt()) {
+                        val (ok, detail) = performTap(rect.centerX().toFloat(), rect.centerY().toFloat(), durationMs)
+                        return if (ok) {
+                            true to "スクロール${attempt}回後に要素検出・タップ完了: $detail"
+                        } else {
+                            false to detail
+                        }
+                    }
+                }
+            }
+            if (attempt < limit) {
+                val (swOk, swErr) = performSwipe(cx, sy, cx, ey, swipeDurationMs, settleMs = settle)
+                if (!swOk) return false to swErr
+            }
+        }
+        return false to "最大${limit}回スクロールしても要素が見つかりませんでした (text=${targetText.orEmpty()}, id=${targetId.orEmpty()})"
+    }
+
+    /**
+     * 指定座標間をスワイプ／スクロールする。settleMs > 0 で慣性停止を待つ。
+     */
+    suspend fun performSwipe(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long = 320L,
+        settleMs: Long = 350L
+    ): Pair<Boolean, String> {
         val (safe, err) = checkScreenSafety()
         if (!safe) return false to (err ?: "安全ブロック")
 
@@ -622,6 +693,7 @@ class LunarScreenAgentService : AccessibilityService() {
         val ex = x2.coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
         val ey = y2.coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
         val dur = durationMs.coerceIn(80L, 2500L)
+        val settle = settleMs.coerceIn(0L, 1500L)
 
         val path = Path().apply {
             moveTo(sx, sy)
@@ -631,6 +703,9 @@ class LunarScreenAgentService : AccessibilityService() {
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val ok = dispatchGestureSuspend(gesture)
         if (ok) {
+            if (settle > 0L) {
+                kotlinx.coroutines.delay(settle)
+            }
             lastActionSummary = "スワイプ (${sx.toInt()},${sy.toInt()})→(${ex.toInt()},${ey.toInt()})"
             notifyStateChanged()
         }
@@ -828,29 +903,91 @@ class LunarScreenAgentService : AccessibilityService() {
         return withTimeoutOrNull(5_000L) { deferred.await() } ?: false
     }
 
+    private fun hasClickableAncestor(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable) return true
+        var cur = node.parent
+        var hops = 0
+        while (cur != null && hops < 4) {
+            if (cur.isClickable) return true
+            cur = cur.parent
+            hops++
+        }
+        return false
+    }
+
+    /**
+     * スコアリング付き要素探索:
+     * クリック可能（または親がクリック可能）＞完全一致＞前方一致＞部分一致 の順で最良候補を返す。
+     * ツールバー見出しなど非クリッカブル要素への誤爆を防ぐ。
+     */
     private fun findTargetNode(
-        node: AccessibilityNodeInfo?,
+        root: AccessibilityNodeInfo?,
         targetText: String?,
         targetId: String?,
-        depth: Int = 0
+        exact: Boolean = false,
+        clickableOnly: Boolean = false
     ): AccessibilityNodeInfo? {
-        if (node == null || depth > 18) return null
-        val t = node.text?.toString()?.trim().orEmpty()
-        val d = node.contentDescription?.toString()?.trim().orEmpty()
-        val id = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
+        if (root == null) return null
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = Int.MIN_VALUE
+        val rect = Rect()
 
-        val textMatch = !targetText.isNullOrBlank() &&
-            (t.contains(targetText, ignoreCase = true) || d.contains(targetText, ignoreCase = true))
-        val idMatch = !targetId.isNullOrBlank() && id.equals(targetId, ignoreCase = true)
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 18) return
+            if (node.isVisibleToUser) {
+                val t = node.text?.toString()?.trim().orEmpty()
+                val d = node.contentDescription?.toString()?.trim().orEmpty()
+                val id = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
 
-        if ((textMatch && targetId.isNullOrBlank()) || (idMatch && targetText.isNullOrBlank()) || (textMatch && idMatch)) {
-            if (node.isVisibleToUser) return node
+                val idMatch = !targetId.isNullOrBlank() && id.equals(targetId, ignoreCase = true)
+                var textScore = 0
+                if (!targetText.isNullOrBlank()) {
+                    textScore = when {
+                        t.equals(targetText, ignoreCase = true) -> 45
+                        d.equals(targetText, ignoreCase = true) -> 35
+                        !exact && t.startsWith(targetText, ignoreCase = true) -> 24
+                        !exact && d.startsWith(targetText, ignoreCase = true) -> 18
+                        !exact && t.contains(targetText, ignoreCase = true) -> 12
+                        !exact && d.contains(targetText, ignoreCase = true) -> 6
+                        else -> 0
+                    }
+                }
+                val textMatch = textScore > 0
+                val matched = when {
+                    !targetText.isNullOrBlank() && !targetId.isNullOrBlank() -> textMatch && idMatch
+                    !targetText.isNullOrBlank() -> textMatch
+                    !targetId.isNullOrBlank() -> idMatch
+                    else -> false
+                }
+
+                if (matched) {
+                    node.getBoundsInScreen(rect)
+                    if (!rect.isEmpty && rect.width() > 2 && rect.height() > 2) {
+                        val tappable = hasClickableAncestor(node)
+                        if (!clickableOnly || tappable) {
+                            var score = textScore
+                            if (tappable) score += 100
+                            if (idMatch) score += 50
+                            val idLower = id.lowercase(Locale.US)
+                            if (targetId.isNullOrBlank() && (idLower.contains("toolbar") || idLower.contains("action_bar"))) {
+                                score -= 30
+                            }
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestNode = node
+                            }
+                        }
+                    }
+                }
+            }
+            val count = node.childCount
+            for (i in 0 until count) {
+                walk(node.getChild(i), depth + 1)
+            }
         }
-        for (i in 0 until node.childCount) {
-            val found = findTargetNode(node.getChild(i), targetText, targetId, depth + 1)
-            if (found != null) return found
-        }
-        return null
+
+        walk(root, 0)
+        return bestNode
     }
 
     private fun findFirstEditableNode(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {

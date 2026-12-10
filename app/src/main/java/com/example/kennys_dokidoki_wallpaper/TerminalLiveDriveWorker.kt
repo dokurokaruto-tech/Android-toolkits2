@@ -12,6 +12,9 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -26,11 +29,106 @@ internal object TerminalLiveDriveWorker {
 
     private val VIDEO_EXTS = setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "ts")
 
+    @Volatile private var cachedInboxId: String? = null
+    @Volatile private var cachedOutboxId: String? = null
+    @Volatile private var cachedArchiveId: String? = null
+    @Volatile private var cachedLastResultId: String? = null
+
     data class PollOutcome(
         val processed: Boolean,
         val cmdId: String = "",
         val summary: String = ""
     )
+
+    private suspend fun getInboxId(accessToken: String, terminalId: String): String {
+        cachedInboxId?.let { return it }
+        val id = GoogleDriveClient.ensureSubfolderDirect(
+            accessToken = accessToken,
+            parentFolderId = terminalId,
+            defaultName = "inbox",
+            aliasNames = listOf("inbox", "Inbox")
+        )
+        cachedInboxId = id
+        return id
+    }
+
+    private suspend fun getOutboxId(accessToken: String, terminalId: String): String {
+        cachedOutboxId?.let { return it }
+        val id = GoogleDriveClient.ensureSubfolderDirect(
+            accessToken = accessToken,
+            parentFolderId = terminalId,
+            defaultName = "outbox",
+            aliasNames = listOf("outbox", "Outbox")
+        )
+        cachedOutboxId = id
+        return id
+    }
+
+    private suspend fun archiveProcessedCmdFile(
+        accessToken: String,
+        inboxId: String,
+        cmdFileId: String,
+        safeCmdId: String
+    ) {
+        runCatching {
+            val archiveId = cachedArchiveId ?: GoogleDriveClient.ensureSubfolderDirect(
+                accessToken = accessToken,
+                parentFolderId = inboxId,
+                defaultName = "archive",
+                aliasNames = listOf("archive", "Archive")
+            ).also { cachedArchiveId = it }
+
+            val encAdd = URLEncoder.encode(archiveId, "UTF-8")
+            val encRemove = URLEncoder.encode(inboxId, "UTF-8")
+            val url = URL("https://www.googleapis.com/drive/v3/files/$cmdFileId?addParents=$encAdd&removeParents=$encRemove&fields=id")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+            }
+            val body = JSONObject().put("name", "done_${safeCmdId}.json").toString().toByteArray(Charsets.UTF_8)
+            conn.outputStream.use { it.write(body) }
+            val code = conn.responseCode
+            conn.disconnect()
+            if (code !in 200..299) {
+                cachedArchiveId = null
+            }
+        }
+    }
+
+    private suspend fun writeLastResultFast(
+        accessToken: String,
+        outboxId: String,
+        bytes: ByteArray
+    ) {
+        val knownId = cachedLastResultId
+        if (!knownId.isNullOrBlank()) {
+            val ok = runCatching {
+                GoogleDriveClient.overwriteFileDirect(
+                    accessToken,
+                    knownId,
+                    "live_last_result.json",
+                    "application/json",
+                    bytes
+                )
+                true
+            }.getOrDefault(false)
+            if (ok) return
+            cachedLastResultId = null
+        }
+        val fid = TerminalBridgeEngine.uploadOrOverwrite(
+            accessToken = accessToken,
+            folderId = outboxId,
+            fileName = "live_last_result.json",
+            mimeType = "application/json",
+            bytes = bytes
+        )
+        cachedLastResultId = fid
+    }
 
     suspend fun pollAndProcessOnce(
         context: Context,
@@ -42,12 +140,7 @@ internal object TerminalLiveDriveWorker {
         }
 
         TerminalBridgeEngine.withDriveTerminal(context) { accessToken, terminalId ->
-            val inboxId = GoogleDriveClient.ensureSubfolderDirect(
-                accessToken = accessToken,
-                parentFolderId = terminalId,
-                defaultName = "inbox",
-                aliasNames = listOf("inbox", "Inbox")
-            )
+            val inboxId = getInboxId(accessToken, terminalId)
             val inboxFiles = GoogleDriveClient.listFolderFilesDirect(accessToken, inboxId)
             val cmdFileId = inboxFiles["live_cmd.json"]
             if (cmdFileId.isNullOrBlank()) {
@@ -60,26 +153,13 @@ internal object TerminalLiveDriveWorker {
             if (cmdId.isBlank()) {
                 return@withDriveTerminal PollOutcome(false, "", "live_cmd.json に cmdId がありません")
             }
+            val safeCmdId = cmdId.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48)
             if (cmdId == TerminalBridgePrefs.getLastLiveCmdId(context)) {
+                archiveProcessedCmdFile(accessToken, inboxId, cmdFileId, safeCmdId)
                 return@withDriveTerminal PollOutcome(false, cmdId, "待機中（処理済み: $cmdId）")
             }
 
             onLog("受信: $cmdId")
-
-            val outboxId = GoogleDriveClient.ensureSubfolderDirect(
-                accessToken = accessToken,
-                parentFolderId = terminalId,
-                defaultName = "outbox",
-                aliasNames = listOf("outbox", "Outbox")
-            )
-            val safeCmdId = cmdId.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48)
-            val folderName = "live_$safeCmdId"
-            val resultFolderId = GoogleDriveClient.ensureSubfolderDirect(
-                accessToken = accessToken,
-                parentFolderId = outboxId,
-                defaultName = folderName,
-                aliasNames = listOf(folderName)
-            )
 
             val commandsArr = rootObj.optJSONArray("commands")
             val commandList = mutableListOf<JSONObject>()
@@ -91,11 +171,39 @@ internal object TerminalLiveDriveWorker {
                 commandList.add(rootObj)
             }
 
+            val saveHistory = rootObj.optBoolean("saveHistory", false)
+            val stopOnError = rootObj.optBoolean("stopOnError", true)
+            val autoStateOnError = rootObj.optBoolean("autoStateOnError", true)
+            val autoStateOnEnd = rootObj.optBoolean("autoStateOnEnd", false)
+
+            val needsOutboxFolder = saveHistory || commandList.any { cmd ->
+                val act = cmd.optString("action", "health").lowercase(Locale.US)
+                act == "image" || act == "video_thumb" || act == "gallery" ||
+                    (act == "screen_state" && cmd.optBoolean("screenshot", true))
+            }
+
+            val outboxId = getOutboxId(accessToken, terminalId)
+            val folderName = "live_$safeCmdId"
+            val resultFolderId = if (needsOutboxFolder) {
+                GoogleDriveClient.ensureSubfolderDirect(
+                    accessToken = accessToken,
+                    parentFolderId = outboxId,
+                    defaultName = folderName,
+                    aliasNames = listOf(folderName)
+                )
+            } else {
+                outboxId
+            }
+
             val resultsArr = JSONArray()
             val actionLabels = mutableListOf<String>()
-            commandList.forEachIndexed { idx, cmd ->
+            var abortedRemaining = 0
+            var lastAction = ""
+
+            for ((idx, cmd) in commandList.withIndex()) {
                 val action = cmd.optString("action", "health").lowercase(Locale.US)
                 actionLabels.add(action)
+                lastAction = action
                 if (action.startsWith("screen_") && LunarScreenAgentService.isEmergencyStopped()) {
                     resultsArr.put(
                         JSONObject()
@@ -103,7 +211,8 @@ internal object TerminalLiveDriveWorker {
                             .put("action", action)
                             .put("error", "ユーザーにより緊急停止されたため中断しました")
                     )
-                    return@forEachIndexed
+                    abortedRemaining = commandList.size - 1 - idx
+                    break
                 }
                 val res = try {
                     executeSingleCommand(
@@ -122,52 +231,78 @@ internal object TerminalLiveDriveWorker {
                         .put("error", e.message ?: "コマンド実行エラー")
                 }
                 resultsArr.put(res)
+
+                if (stopOnError && !res.optBoolean("ok", false) && idx < commandList.lastIndex) {
+                    abortedRemaining = commandList.size - 1 - idx
+                    if (autoStateOnError && action.startsWith("screen_") && !LunarScreenAgentService.isEmergencyStopped()) {
+                        LunarScreenAgentService.getActiveInstance()?.let { svc ->
+                            val autoState = svc.dumpUiState(maxNodes = 80)
+                                .put("action", "screen_state")
+                                .put("autoCaptured", true)
+                            resultsArr.put(autoState)
+                        }
+                    }
+                    break
+                }
+            }
+
+            if (autoStateOnEnd && abortedRemaining == 0 && lastAction != "screen_state" && !LunarScreenAgentService.isEmergencyStopped()) {
+                LunarScreenAgentService.getActiveInstance()?.let { svc ->
+                    val autoState = svc.dumpUiState(maxNodes = 80)
+                        .put("action", "screen_state")
+                        .put("autoCaptured", true)
+                    resultsArr.put(autoState)
+                }
             }
 
             val completedAtMs = System.currentTimeMillis()
-            val summary = "${actionLabels.joinToString("+")} (${commandList.size}件完了)"
+            val suffix = if (abortedRemaining > 0) " / 失敗により残り${abortedRemaining}件スキップ" else ""
+            val summary = "${actionLabels.joinToString("+")} (${actionLabels.size}/${commandList.size}件実行$suffix)"
             val fullResult = JSONObject()
                 .put("cmdId", cmdId)
                 .put("completedAtMs", completedAtMs)
                 .put("readOnly", readOnly)
-                .put("outboxFolderName", folderName)
+                .put("fastMode", !needsOutboxFolder)
                 .put("summary", summary)
                 .put("results", resultsArr)
-
-            val fullResultBytes = fullResult.toString(2).toByteArray(Charsets.UTF_8)
-            TerminalBridgeEngine.uploadOrOverwrite(
-                accessToken = accessToken,
-                folderId = resultFolderId,
-                fileName = "result.json",
-                mimeType = "application/json",
-                bytes = fullResultBytes
-            )
-            TerminalBridgeEngine.uploadOrOverwrite(
-                accessToken = accessToken,
-                folderId = outboxId,
-                fileName = "live_last_result.json",
-                mimeType = "application/json",
-                bytes = fullResultBytes
-            )
-
-            val pointer = JSONObject()
-                .put("cmdId", cmdId)
-                .put("completedAtMs", completedAtMs)
-                .put("readOnly", readOnly)
-                .put("outboxFolderName", folderName)
-                .put("outboxFolderId", resultFolderId)
-                .put("summary", summary)
-                .put("ok", true)
-
-            TerminalBridgeEngine.uploadOrOverwrite(
-                accessToken = accessToken,
-                folderId = outboxId,
-                fileName = "live_latest.json",
-                mimeType = "application/json",
-                bytes = pointer.toString(2).toByteArray(Charsets.UTF_8)
-            )
+            if (needsOutboxFolder) {
+                fullResult.put("outboxFolderName", folderName)
+            }
+            if (abortedRemaining > 0) {
+                fullResult.put("abortedRemaining", abortedRemaining)
+            }
 
             TerminalBridgePrefs.setLastLiveCmdId(context, cmdId)
+            archiveProcessedCmdFile(accessToken, inboxId, cmdFileId, safeCmdId)
+
+            val fullResultBytes = fullResult.toString(2).toByteArray(Charsets.UTF_8)
+            writeLastResultFast(accessToken, outboxId, fullResultBytes)
+
+            if (needsOutboxFolder) {
+                TerminalBridgeEngine.uploadOrOverwrite(
+                    accessToken = accessToken,
+                    folderId = resultFolderId,
+                    fileName = "result.json",
+                    mimeType = "application/json",
+                    bytes = fullResultBytes
+                )
+                val pointer = JSONObject()
+                    .put("cmdId", cmdId)
+                    .put("completedAtMs", completedAtMs)
+                    .put("readOnly", readOnly)
+                    .put("outboxFolderName", folderName)
+                    .put("outboxFolderId", resultFolderId)
+                    .put("summary", summary)
+                    .put("ok", true)
+                TerminalBridgeEngine.uploadOrOverwrite(
+                    accessToken = accessToken,
+                    folderId = outboxId,
+                    fileName = "live_latest.json",
+                    mimeType = "application/json",
+                    bytes = pointer.toString(2).toByteArray(Charsets.UTF_8)
+                )
+            }
+
             onLog("返送完了: $cmdId ($summary)")
             PollOutcome(true, cmdId, summary)
         }
@@ -237,6 +372,7 @@ internal object TerminalLiveDriveWorker {
             "screen_launch" -> handleScreenLaunch(cmd, onLog)
             "screen_open_url" -> handleScreenOpenUrl(cmd, onLog)
             "screen_wait_and_tap" -> handleScreenWaitAndTap(cmd, onLog)
+            "screen_scroll_to_tap" -> handleScreenScrollToTap(cmd, onLog)
             else -> JSONObject().put("ok", false).put("action", action).put("error", "未対応のアクション: $action")
         }
     }
@@ -939,9 +1075,11 @@ internal object TerminalLiveDriveWorker {
         val durationMs = cmd.optLong("durationMs", 60L)
         val targetText = cmd.optString("text", "").trim().ifBlank { null }
         val targetId = cmd.optString("id", "").trim().ifBlank { null }
+        val exact = cmd.optBoolean("exact", false)
+        val clickableOnly = cmd.optBoolean("clickableOnly", false)
 
         val (ok, msg) = if (targetText != null || targetId != null) {
-            svc.performTapByTarget(targetText, targetId, durationMs)
+            svc.performTapByTarget(targetText, targetId, durationMs, exact, clickableOnly)
         } else {
             val x = cmd.optDouble("x", -1.0).toFloat()
             val y = cmd.optDouble("y", -1.0).toFloat()
@@ -963,10 +1101,11 @@ internal object TerminalLiveDriveWorker {
         val x2 = cmd.optDouble("x2", -1.0).toFloat()
         val y2 = cmd.optDouble("y2", -1.0).toFloat()
         val durationMs = cmd.optLong("durationMs", 320L)
+        val settleMs = cmd.optLong("settleMs", 350L)
         if (x1 < 0f || y1 < 0f || x2 < 0f || y2 < 0f) {
             return JSONObject().put("ok", false).put("action", "screen_swipe").put("error", "座標 (x1, y1, x2, y2) を指定してください")
         }
-        val (ok, msg) = svc.performSwipe(x1, y1, x2, y2, durationMs)
+        val (ok, msg) = svc.performSwipe(x1, y1, x2, y2, durationMs, settleMs)
         onLog("screen_swipe: $msg")
         return JSONObject().put("ok", ok).put("action", "screen_swipe").put("detail", msg)
     }
@@ -1008,9 +1147,38 @@ internal object TerminalLiveDriveWorker {
         val timeoutMs = cmd.optLong("timeoutMs", 4_000L)
         val pollMs = cmd.optLong("pollMs", 250L)
         val durationMs = cmd.optLong("durationMs", 60L)
-        val (ok, msg) = svc.waitAndTapTarget(targetText, targetId, timeoutMs, pollMs, durationMs)
+        val exact = cmd.optBoolean("exact", false)
+        val clickableOnly = cmd.optBoolean("clickableOnly", false)
+        val (ok, msg) = svc.waitAndTapTarget(targetText, targetId, timeoutMs, pollMs, durationMs, exact, clickableOnly)
         onLog("screen_wait_and_tap: $msg")
         return JSONObject().put("ok", ok).put("action", "screen_wait_and_tap").put("detail", msg)
+    }
+
+    private suspend fun handleScreenScrollToTap(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_scroll_to_tap").put("error", "画面操作エージェントが未接続です")
+        val targetText = cmd.optString("text", "").trim().ifBlank { null }
+        val targetId = cmd.optString("id", "").trim().ifBlank { null }
+        val direction = cmd.optString("direction", "down").trim()
+        val maxSwipes = cmd.optInt("maxSwipes", 5)
+        val swipeDurationMs = cmd.optLong("swipeDurationMs", 320L)
+        val settleMs = cmd.optLong("settleMs", 450L)
+        val durationMs = cmd.optLong("durationMs", 60L)
+        val exact = cmd.optBoolean("exact", false)
+        val clickableOnly = cmd.optBoolean("clickableOnly", false)
+        val (ok, msg) = svc.scrollAndTapTarget(
+            targetText = targetText,
+            targetId = targetId,
+            direction = direction,
+            maxSwipes = maxSwipes,
+            swipeDurationMs = swipeDurationMs,
+            settleMs = settleMs,
+            durationMs = durationMs,
+            exact = exact,
+            clickableOnly = clickableOnly
+        )
+        onLog("screen_scroll_to_tap: $msg")
+        return JSONObject().put("ok", ok).put("action", "screen_scroll_to_tap").put("detail", msg)
     }
 
     private fun handleScreenLaunch(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
