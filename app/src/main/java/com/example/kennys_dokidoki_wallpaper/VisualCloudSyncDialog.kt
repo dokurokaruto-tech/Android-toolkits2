@@ -40,6 +40,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.model.GlideUrl
 import com.bumptech.glide.load.model.LazyHeaders
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -713,44 +714,53 @@ internal object VisualCloudSyncDialog {
             updateDock()
 
             scope.launch {
-                val scan = VisualCloudDiffSync.scanDiffs(
-                    context = context,
-                    forceFullRefresh = forceFullRefresh,
-                    onPartialResult = { partial ->
-                        scope.launch {
-                            if (!VisualCloudDiffSync.isSyncRunning()) {
-                                bindScanResult(partial)
-                            } else {
-                                val existingIds = syncItems.mapTo(HashSet()) { it.id }
-                                val completedIds = VisualCloudDiffSync.sessionState.value.completedKeys
-                                val newlyFound = partial.items.filter { it.id !in existingIds && it.id !in completedIds }
-                                if (newlyFound.isNotEmpty()) {
-                                    syncItems.addAll(newlyFound)
-                                    displayedItems.addAll(newlyFound)
-                                    adapter.notifyDataSetChanged()
-                                    updateDock()
-                                }
-                            }
-                        }
-                    },
-                    onProgress = { msg ->
-                        scope.launch {
-                            if (scanLoadingBox.visibility == View.VISIBLE) {
-                                tvScanLoadingMsg.text = msg
-                            } else if (isScanning) {
-                                tvSubtitle.text = if (displayedItems.isNotEmpty()) {
-                                    "順次検出中（現在 ${displayedItems.size}件）· $msg"
+                val scan = try {
+                    VisualCloudDiffSync.scanDiffs(
+                        context = context,
+                        forceFullRefresh = forceFullRefresh,
+                        onPartialResult = { partial ->
+                            scope.launch {
+                                if (!VisualCloudDiffSync.isSyncRunning()) {
+                                    bindScanResult(partial)
                                 } else {
-                                    msg
+                                    val existingIds = syncItems.mapTo(HashSet()) { it.id }
+                                    val completedIds = VisualCloudDiffSync.sessionState.value.completedKeys
+                                    val newlyFound = partial.items.filter { it.id !in existingIds && it.id !in completedIds }
+                                    if (newlyFound.isNotEmpty()) {
+                                        syncItems.addAll(newlyFound)
+                                        displayedItems.addAll(newlyFound)
+                                        adapter.notifyDataSetChanged()
+                                        updateDock()
+                                    }
+                                }
+                            }
+                        },
+                        onProgress = { msg ->
+                            scope.launch {
+                                if (scanLoadingBox.visibility == View.VISIBLE) {
+                                    tvScanLoadingMsg.text = msg
+                                } else if (isScanning) {
+                                    tvSubtitle.text = if (displayedItems.isNotEmpty()) {
+                                        "順次検出中（現在 ${displayedItems.size}件）· $msg"
+                                    } else {
+                                        msg
+                                    }
                                 }
                             }
                         }
-                    }
-                )
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    VisualDiffScanResult(
+                        errorMessage = "スキャン中にエラーが発生しました: ${e.message ?: e.javaClass.simpleName}"
+                    )
+                }
                 if (!VisualCloudDiffSync.isSyncRunning()) {
                     bindScanResult(scan)
                 } else {
                     isScanning = false
+                    btnRescan.isEnabled = true
                     val existingIds = syncItems.mapTo(HashSet()) { it.id }
                     val completedIds = VisualCloudDiffSync.sessionState.value.completedKeys
                     val newlyFound = scan.items.filter { it.id !in existingIds && it.id !in completedIds }

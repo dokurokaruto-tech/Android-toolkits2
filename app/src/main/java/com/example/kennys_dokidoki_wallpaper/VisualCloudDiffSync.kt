@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1097,7 +1098,7 @@ internal object VisualCloudDiffSync {
         }
 
         // 案C: ローカルの未送信候補（manifest未登録の管理画像）をネットワーク待ち0秒で先行表示
-        run {
+        if (manifestObj.length() > 0) {
             val instantUnuploaded = ArrayList<VisualSyncItem>()
             for (entry in localImages) {
                 val uriStr = entry.uri.toString()
@@ -1126,24 +1127,32 @@ internal object VisualCloudDiffSync {
         coroutineScope {
             // 1. スナップショット ＋ 分離軽量メタデータ(visual_meta_latest.json)を並列ロード
             val visualMetaDef = async(Dispatchers.IO) {
-                loadCloudVisualMetaFast(
-                    app = app,
-                    url = url,
-                    token = token,
-                    directSession = directSession,
-                    snapshotsFolderId = snapshotsFolderId,
-                    userDataFolderId = userDataFolderId
-                )
+                withTimeoutOrNull(25_000L) {
+                    runCatching {
+                        loadCloudVisualMetaFast(
+                            app = app,
+                            url = url,
+                            token = token,
+                            directSession = directSession,
+                            snapshotsFolderId = snapshotsFolderId,
+                            userDataFolderId = userDataFolderId
+                        )
+                    }.getOrNull()
+                }
             }
             val snapDef = async(Dispatchers.IO) {
-                val parsed = loadCloudSnapshotFast(
-                    app = app,
-                    url = url,
-                    token = token,
-                    directSession = directSession,
-                    snapshotsFolderId = snapshotsFolderId,
-                    userDataFolderId = userDataFolderId
-                )
+                val parsed = withTimeoutOrNull(35_000L) {
+                    runCatching {
+                        loadCloudSnapshotFast(
+                            app = app,
+                            url = url,
+                            token = token,
+                            directSession = directSession,
+                            snapshotsFolderId = snapshotsFolderId,
+                            userDataFolderId = userDataFolderId
+                        )
+                    }.getOrNull()
+                }
                 val cloudRoot = parsed?.root
                 val counts = parsed?.counts ?: CloudMetaCounts()
                 val localPromptFp = computeLocalPromptFingerprint()
@@ -1209,7 +1218,11 @@ internal object VisualCloudDiffSync {
 
             // 2. Three.js 作品（軽量なのですぐ完了し先行表示される）
             val threeJsDef = async(Dispatchers.IO) {
-                val remoteThreeJsFiles = listThreeJsWorksFiles(app, url, token, directSession, threeJsWorksFolderId)
+                val remoteThreeJsFiles = withTimeoutOrNull(25_000L) {
+                    runCatching {
+                        listThreeJsWorksFiles(app, url, token, directSession, threeJsWorksFolderId)
+                    }.getOrNull()
+                }.orEmpty()
                 val remoteThreeJsById = LinkedHashMap<String, Pair<String, String>>()
                 for ((cloudName, driveId) in remoteThreeJsFiles.entries.sortedBy { it.key }) {
                     val workId = ThreeJsWorkStore.workIdFromSyncFileName(cloudName)
@@ -1261,7 +1274,11 @@ internal object VisualCloudDiffSync {
 
             // 3. クラウドサムネイル一覧
             val thumbDef = async(Dispatchers.IO) {
-                val remoteThumbs = listCategoryMedia(app, url, token, directSession, VaultMediaCategory.THUMBNAILS)
+                val remoteThumbs = withTimeoutOrNull(25_000L) {
+                    runCatching {
+                        listCategoryMedia(app, url, token, directSession, VaultMediaCategory.THUMBNAILS)
+                    }.getOrNull()
+                }.orEmpty()
                 val detectedThumbs = ArrayList<VisualSyncItem>()
                 for (uriStr in thumbUris) {
                     val recObj = manifestObj.optJSONObject(uriStr)
@@ -1299,13 +1316,17 @@ internal object VisualCloudDiffSync {
                 val imagesFolderId = directSession?.folderIds?.get(VaultMediaCategory.IMAGES)
                 val remoteIncDef = if (!forceFullRefresh && directSession != null && !imagesFolderId.isNullOrBlank()) {
                     async(Dispatchers.IO) {
-                        loadRemoteImagesIncremental(
-                            app = app,
-                            url = url,
-                            token = token,
-                            directSession = directSession,
-                            folderId = imagesFolderId
-                        )
+                        withTimeoutOrNull(20_000L) {
+                            runCatching {
+                                loadRemoteImagesIncremental(
+                                    app = app,
+                                    url = url,
+                                    token = token,
+                                    directSession = directSession,
+                                    folderId = imagesFolderId
+                                )
+                            }.getOrNull()
+                        }
                     }
                 } else {
                     null
@@ -1591,6 +1612,7 @@ internal object VisualCloudDiffSync {
                 // 1) 先読み済みの Changes API 増分キャッシュ v2 (MD5付き) を反映（2回目以降は1リクエストで完了）
                 var usedIncremental = false
                 if (remoteIncDef != null) {
+                    onProgress("Google Drive の画像変更差分を確認中...")
                     val incrementalEntries = remoteIncDef.await()
                     if (incrementalEntries != null) {
                         usedIncremental = true
