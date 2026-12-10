@@ -134,12 +134,20 @@ internal object TerminalLiveDriveWorker {
                 .put("summary", summary)
                 .put("results", resultsArr)
 
+            val fullResultBytes = fullResult.toString(2).toByteArray(Charsets.UTF_8)
             TerminalBridgeEngine.uploadOrOverwrite(
                 accessToken = accessToken,
                 folderId = resultFolderId,
                 fileName = "result.json",
                 mimeType = "application/json",
-                bytes = fullResult.toString(2).toByteArray(Charsets.UTF_8)
+                bytes = fullResultBytes
+            )
+            TerminalBridgeEngine.uploadOrOverwrite(
+                accessToken = accessToken,
+                folderId = outboxId,
+                fileName = "live_last_result.json",
+                mimeType = "application/json",
+                bytes = fullResultBytes
             )
 
             val pointer = JSONObject()
@@ -228,6 +236,7 @@ internal object TerminalLiveDriveWorker {
             "screen_wait" -> handleScreenWait(cmd)
             "screen_launch" -> handleScreenLaunch(cmd, onLog)
             "screen_open_url" -> handleScreenOpenUrl(cmd, onLog)
+            "screen_wait_and_tap" -> handleScreenWaitAndTap(cmd, onLog)
             else -> JSONObject().put("ok", false).put("action", action).put("error", "未対応のアクション: $action")
         }
     }
@@ -989,6 +998,19 @@ internal object TerminalLiveDriveWorker {
         val ms = cmd.optLong("ms", 800L).coerceIn(100L, 5_000L)
         delay(ms)
         return JSONObject().put("ok", true).put("action", "screen_wait").put("waitedMs", ms)
+    }
+
+    private suspend fun handleScreenWaitAndTap(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_wait_and_tap").put("error", "画面操作エージェントが未接続です")
+        val targetText = cmd.optString("text", "").trim().ifBlank { null }
+        val targetId = cmd.optString("id", "").trim().ifBlank { null }
+        val timeoutMs = cmd.optLong("timeoutMs", 4_000L)
+        val pollMs = cmd.optLong("pollMs", 250L)
+        val durationMs = cmd.optLong("durationMs", 60L)
+        val (ok, msg) = svc.waitAndTapTarget(targetText, targetId, timeoutMs, pollMs, durationMs)
+        onLog("screen_wait_and_tap: $msg")
+        return JSONObject().put("ok", ok).put("action", "screen_wait_and_tap").put("detail", msg)
     }
 
     private fun handleScreenLaunch(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {

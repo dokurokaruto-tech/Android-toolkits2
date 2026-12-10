@@ -568,6 +568,48 @@ class LunarScreenAgentService : AccessibilityService() {
     }
 
     /**
+     * 指定した text または viewId を持つ要素が現れるまで待機し、見つかった瞬間にタップする。
+     * タイムアウト内に見つからない場合は何も押さずに安全終了する。
+     */
+    suspend fun waitAndTapTarget(
+        targetText: String?,
+        targetId: String?,
+        timeoutMs: Long = 4_000L,
+        pollMs: Long = 250L,
+        durationMs: Long = 60L
+    ): Pair<Boolean, String> {
+        if (targetText.isNullOrBlank() && targetId.isNullOrBlank()) {
+            return false to "text または id を指定してください"
+        }
+        val maxWait = timeoutMs.coerceIn(500L, 10_000L)
+        val interval = pollMs.coerceIn(150L, 1_000L)
+        val startMs = System.currentTimeMillis()
+
+        while (System.currentTimeMillis() - startMs <= maxWait) {
+            val (safe, err) = checkScreenSafety()
+            if (!safe) return false to (err ?: "安全ブロック")
+
+            val root = rootInActiveWindow
+            if (root != null) {
+                val node = findTargetNode(root, targetText, targetId)
+                if (node != null) {
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    val elapsed = System.currentTimeMillis() - startMs
+                    if (!rect.isEmpty) {
+                        val (ok, detail) = performTap(rect.centerX().toFloat(), rect.centerY().toFloat(), durationMs)
+                        return if (ok) true to "要素検出後に即タップ (${elapsed}ms): $detail" else false to detail
+                    }
+                    val clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    return if (clicked) true to "要素検出後にクリック完了 (${elapsed}ms)" else false to "要素クリックに失敗しました"
+                }
+            }
+            kotlinx.coroutines.delay(interval)
+        }
+        return false to "タイムアウト (${maxWait}ms): 指定要素が見つかりませんでした (text=${targetText.orEmpty()}, id=${targetId.orEmpty()})"
+    }
+
+    /**
      * 指定座標間をスワイプ／スクロールする。
      */
     suspend fun performSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 320L): Pair<Boolean, String> {
