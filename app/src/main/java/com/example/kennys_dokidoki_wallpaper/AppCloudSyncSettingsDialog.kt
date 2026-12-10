@@ -216,20 +216,26 @@ internal object AppCloudSyncSettingsDialog {
         // セクション3: 同期オプション
         content.addView(sectionTitle(context, dp, "同期オプション"))
         val optCard = createCard(context, dp)
-        val swAutoBackup = Switch(context).apply {
-            isChecked = DriveBackupSync.isAutoBackupEnabled(context)
-        }
         val swPersistConfig = Switch(context).apply {
             isChecked = PersistentSyncConfigStore.isPersistEnabled(context)
         }
         optCard.addView(
-            createSwitchRow(
-                context,
-                dp,
-                "自動クラウドバックアップ",
-                "変更時に音楽・イラスト・タグ・AIチャット・日記を自動保存",
-                swAutoBackup
-            )
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+                addView(TextView(context).apply {
+                    text = "同期方式: 手動のみ（自動バックアップ廃止）"
+                    textSize = 14.5f
+                    setTextColor(COLOR_TEXT_PRIMARY)
+                    setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                })
+                addView(TextView(context).apply {
+                    text = "意図しない上書きを防ぐため、クラウドへの保存・復元はすべて手動で行います。"
+                    textSize = 12f
+                    setTextColor(COLOR_TEXT_SECONDARY)
+                    setPadding(0, (3 * dp).toInt(), 0, 0)
+                })
+            }
         )
         optCard.addView(divider(context, dp))
         optCard.addView(
@@ -366,17 +372,8 @@ internal object AppCloudSyncSettingsDialog {
                 )
             }
 
-            val autoMode = if (swAutoBackup.isChecked) {
-                DriveAutoBackupMode.ENABLED
-            } else {
-                DriveAutoBackupMode.DISABLED
-            }
-            DriveBackupSync.setAutoBackupMode(context, autoMode)
+            DriveBackupSync.setAutoBackupMode(context, DriveAutoBackupMode.DISABLED)
             PersistentSyncConfigStore.setPersistEnabled(context, swPersistConfig.isChecked)
-
-            if (url.isNotEmpty() && token.isNotEmpty() && swAutoBackup.isChecked) {
-                DriveBackupSync.enableAndSyncAfterConfig(context)
-            }
             Toast.makeText(context, "クラウド設定を保存しました", Toast.LENGTH_SHORT).show()
             dialog.dismiss()
             onSaved()

@@ -74,12 +74,10 @@ internal class DriveVaultDialog(
 
         refreshStatus()
 
-        cbAutoSync.setOnClickListener {
-            val mode = if (cbAutoSync.isChecked) DriveAutoBackupMode.ENABLED else DriveAutoBackupMode.DISABLED
-            DriveBackupSync.setAutoBackupMode(context, mode)
-            val label = if (mode == DriveAutoBackupMode.ENABLED) "ON" else "OFF"
-            Toast.makeText(context, "自動クラウド保存を $label にしました", Toast.LENGTH_SHORT).show()
-        }
+        cbAutoSync.isChecked = false
+        cbAutoSync.isEnabled = false
+        cbAutoSync.text = "自動クラウド保存は廃止されました（手動同期のみ）"
+        cbAutoSync.alpha = 0.6f
         btnFullBackup.setOnClickListener { runFullBackup() }
         btnFullRestore.setOnClickListener { confirmFullRestore() }
         btnConfig.setOnClickListener {
@@ -125,7 +123,7 @@ internal class DriveVaultDialog(
             appendLine("クラウド退避済みサムネ: ${summary.syncedThumbs} / ${summary.totalThumbs} 枚$missingThumbNote")
             append("日記: ${summary.totalDiaryEntries} 日分（写真退避: ${summary.syncedDiaryPhotos} / ${summary.totalDiaryPhotos} 枚）")
         }
-        cbAutoSync.isChecked = summary.autoEnabled
+        cbAutoSync.isChecked = false
     }
 
     private fun runFullBackup() {

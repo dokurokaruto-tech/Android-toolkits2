@@ -135,21 +135,17 @@ internal object DriveBackupSync {
         return true
     }
 
-    fun isAutoBackupEnabled(context: Context): Boolean {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_AUTO_ENABLED, false)
-    }
+    /** 自動クラウドバックアップは廃止済み（常に手動同期のみ）。 */
+    fun isAutoBackupEnabled(context: Context): Boolean = false
 
     fun setAutoBackupMode(context: Context, mode: DriveAutoBackupMode) {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_AUTO_ENABLED, mode == DriveAutoBackupMode.ENABLED).apply()
-        if (mode == DriveAutoBackupMode.ENABLED) {
-            ensureBackgroundMediaWorker(app)
-        } else {
-            mediaWorkerJob?.cancel()
-            mediaWorkerJob = null
-        }
+        prefs.edit().putBoolean(KEY_AUTO_ENABLED, false).apply()
+        realtimeJob?.cancel()
+        realtimeJob = null
+        mediaWorkerJob?.cancel()
+        mediaWorkerJob = null
     }
 
     fun lastSyncedAtMs(context: Context): Long {
@@ -256,34 +252,14 @@ internal object DriveBackupSync {
     fun enableAndSyncAfterConfig(context: Context) {
         val app = context.applicationContext
         DriveSessionCache.invalidate(app)
-        setAutoBackupMode(app, DriveAutoBackupMode.ENABLED)
-        scope.launch {
-            runCatching { uploadSnapshot(app, BackupTriggerMode.MANUAL_FORCE) }
-                .onFailure { Log.w(TAG, "Initial Drive backup failed: ${it.message}") }
-            ensureBackgroundMediaWorker(app)
-        }
+        // 自動クラウドバックアップ廃止済みのため常に無効化する
+        setAutoBackupMode(app, DriveAutoBackupMode.DISABLED)
     }
 
     fun scheduleRealtimeSync(context: Context) {
-        val app = context.applicationContext
-        if (!isAutoBackupEnabled(app)) {
-            return
-        }
-        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
-        if (url.isBlank() || token.isBlank()) {
-            return
-        }
+        // 自動クラウドバックアップ廃止済み（すべて手動同期）
         realtimeJob?.cancel()
-        realtimeJob = scope.launch {
-            delay(REALTIME_DEBOUNCE_MS)
-            runCatching {
-                syncMutex.withLock {
-                    syncDiaryPhotosUnlocked(app, url, token)
-                    uploadSnapshotUnlocked(app, BackupTriggerMode.AUTO_IF_CHANGED)
-                }
-            }.onFailure { Log.w(TAG, "Realtime diary sync failed: ${it.message}") }
-            ensureBackgroundMediaWorker(app)
-        }
+        realtimeJob = null
     }
 
     suspend fun backupNow(context: Context): String =
@@ -579,45 +555,13 @@ internal object DriveBackupSync {
     }
 
     fun scheduleAutoBackupIfEnabled(context: Context) {
-        val app = context.applicationContext
-        if (!isAutoBackupEnabled(app)) {
-            return
-        }
-        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
-        if (url.isBlank() || token.isBlank()) {
-            return
-        }
-        val now = System.currentTimeMillis()
-        if (now - lastAttemptMs >= AUTO_SYNC_MIN_INTERVAL_MS) {
-            lastAttemptMs = now
-            scope.launch {
-                runCatching {
-                    syncMutex.withLock {
-                        uploadSnapshotUnlocked(app, BackupTriggerMode.AUTO_IF_CHANGED)
-                    }
-                }.onFailure { Log.w(TAG, "Auto snapshot sync failed: ${it.message}") }
-            }
-        }
-        // メタデータ更新時は軽量スナップショットのみ同期し、重いメディア Vault 全走査は起動しない
+        // 自動クラウドバックアップ廃止済み（すべて手動同期）
     }
 
     private fun ensureBackgroundMediaWorker(app: Context) {
-        if (!isAutoBackupEnabled(app)) {
-            return
-        }
-        if (mediaWorkerJob?.isActive == true) {
-            return
-        }
-        val (url, token) = MusicLibraryStore.loadDriveSyncConfig(app)
-        if (url.isBlank() || token.isBlank()) {
-            return
-        }
-
-        mediaWorkerJob = scope.launch {
-            runCatching {
-                fullVaultBackupNow(app) {}
-            }.onFailure { Log.w(TAG, "Background media worker stopped: ${it.message}") }
-        }
+        // 自動クラウドバックアップ廃止済み
+        mediaWorkerJob?.cancel()
+        mediaWorkerJob = null
     }
 
     private data class BatchStats(

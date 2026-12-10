@@ -1117,24 +1117,45 @@ internal object VisualCloudDiffSync {
                 )
                 val cloudRoot = parsed?.root
                 val counts = parsed?.counts ?: CloudMetaCounts()
+                val localPromptFp = computeLocalPromptFingerprint()
+                val cloudPromptFp = counts.promptFingerprint
+                val promptsDiffer = cloudRoot != null && localPromptFp.overallHash != cloudPromptFp.overallHash
+                val changedPromptTags = if (promptsDiffer) {
+                    (localPromptFp.perTagHashes.keys + cloudPromptFp.perTagHashes.keys)
+                        .sorted()
+                        .filter { tag -> localPromptFp.perTagHashes[tag] != cloudPromptFp.perTagHashes[tag] }
+                } else {
+                    emptyList()
+                }
                 val localMetaItems = ArrayList<VisualSyncItem>(1)
                 val hasMetadataDiff = cloudRoot != null && (
                     counts.imageCount != localImages.size ||
                         counts.tagCount != localTagCount ||
-                        counts.chatCount != localChatCount
+                        counts.chatCount != localChatCount ||
+                        promptsDiffer
                     )
-                val shouldUploadInitialMeta = cloudRoot == null && (localImages.isNotEmpty() || localTagCount > 0 || localChatCount > 0)
+                val shouldUploadInitialMeta = cloudRoot == null && (localImages.isNotEmpty() || localTagCount > 0 || localChatCount > 0 || localPromptFp.totalVariantCount > 0)
                 if (hasMetadataDiff || shouldUploadInitialMeta) {
                     val preferCloud = counts.imageCount > localImages.size ||
                         counts.chatCount > localChatCount ||
+                        cloudPromptFp.totalVariantCount > localPromptFp.totalVariantCount ||
+                        (promptsDiffer && cloudPromptFp.totalVariantCount == localPromptFp.totalVariantCount && counts.snapshotTimestampMs > DriveBackupSync.lastSyncedAtMs(app)) ||
                         (localImages.isEmpty() && counts.imageCount > 0)
-                    val metaSubtitle = "端末: 画像${localImages.size} / タグ${localTagCount} / チャット${localChatCount}  ↔  クラウド: 画像${counts.imageCount} / タグ${counts.tagCount} / チャット${counts.chatCount}"
-                    val metaReasons = listOf(
-                        "画像インデックス: 端末 ${localImages.size}件 ↔ クラウド ${counts.imageCount}件",
-                        "タグ定義: 端末 ${localTagCount}件 ↔ クラウド ${counts.tagCount}件",
-                        "AIチャット履歴: 端末 ${localChatCount}件 ↔ クラウド ${counts.chatCount}件",
-                        if (preferCloud) "推奨: クラウドを反映（クラウド側が多い）" else "推奨: この端末を反映（端末側が最新）"
-                    )
+                    val metaSubtitle = "端末: 画像${localImages.size} / タグ${localTagCount} / 指示書${localPromptFp.totalVariantCount} / チャット${localChatCount}  ↔  クラウド: 画像${counts.imageCount} / タグ${counts.tagCount} / 指示書${cloudPromptFp.totalVariantCount} / チャット${counts.chatCount}"
+                    val metaReasons = ArrayList<String>(5).apply {
+                        add("画像インデックス: 端末 ${localImages.size}件 ↔ クラウド ${counts.imageCount}件")
+                        add("タグ定義: 端末 ${localTagCount}件 ↔ クラウド ${counts.tagCount}件")
+                        if (promptsDiffer) {
+                            val tagPreview = changedPromptTags.take(4).joinToString("・")
+                            val extra = if (changedPromptTags.size > 4) " ほか${changedPromptTags.size - 4}件" else ""
+                            val detail = if (tagPreview.isNotEmpty()) " ($tagPreview$extra)" else ""
+                            add("キャラ指示書・プロンプト差分: 端末 ${localPromptFp.totalVariantCount}件 ↔ クラウド ${cloudPromptFp.totalVariantCount}件$detail")
+                        } else {
+                            add("キャラ指示書・プロンプト: 一致 (${localPromptFp.totalVariantCount}件)")
+                        }
+                        add("AIチャット履歴: 端末 ${localChatCount}件 ↔ クラウド ${counts.chatCount}件")
+                        add(if (preferCloud) "推奨: クラウドを反映（クラウド側に新規/更新あり）" else "推奨: この端末を反映（端末側が最新）")
+                    }
                     localMetaItems.add(
                         VisualSyncItem(
                             id = "meta_bundle",
@@ -2163,10 +2184,18 @@ internal object VisualCloudDiffSync {
         }.getOrDefault(false)
     }
 
+    private data class TagPromptFingerprint(
+        val totalVariantCount: Int = 0,
+        val perTagHashes: Map<String, String> = emptyMap(),
+        val overallHash: String = ""
+    )
+
     private data class CloudMetaCounts(
         val imageCount: Int = 0,
         val tagCount: Int = 0,
-        val chatCount: Int = 0
+        val chatCount: Int = 0,
+        val promptFingerprint: TagPromptFingerprint = TagPromptFingerprint(),
+        val snapshotTimestampMs: Long = 0L
     )
 
     /** クラウドから復元されたタグが TagManager に未登録なら「その他」カテゴリへ補完する */
@@ -2200,7 +2229,87 @@ internal object VisualCloudDiffSync {
         val tagObj = root.optJSONObject("tag_manager")
         val tagCount = countCloudTags(tagObj)
         val chatCount = root.optJSONObject("chat_sessions")?.length() ?: 0
-        return CloudMetaCounts(imageCount = imageCount, tagCount = tagCount, chatCount = chatCount)
+        val promptFp = computeCloudPromptFingerprint(tagObj)
+        val ts = root.optLong("timestamp", 0L)
+        return CloudMetaCounts(
+            imageCount = imageCount,
+            tagCount = tagCount,
+            chatCount = chatCount,
+            promptFingerprint = promptFp,
+            snapshotTimestampMs = ts
+        )
+    }
+
+    private fun computeLocalPromptFingerprint(): TagPromptFingerprint {
+        val rawMap = LinkedHashMap<String, List<Pair<String, String>>>()
+        synchronized(TagManager) {
+            for ((rawTag, variants) in TagManager.tagPromptVariants) {
+                val tag = rawTag.trim()
+                if (tag.isEmpty()) continue
+                val list = variants.map { v ->
+                    val name = v.name.trim().ifEmpty { "オリジナル" }
+                    val text = v.text.replace("\r\n", "\n").trim()
+                    name to text
+                }
+                if (list.isNotEmpty()) {
+                    rawMap[tag] = list
+                }
+            }
+        }
+        return buildPromptFingerprint(rawMap)
+    }
+
+    private fun computeCloudPromptFingerprint(tagObj: JSONObject?): TagPromptFingerprint {
+        val promptsObj = tagObj?.optJSONObject("prompts") ?: return buildPromptFingerprint(emptyMap())
+        val rawMap = LinkedHashMap<String, List<Pair<String, String>>>()
+        val keys = promptsObj.keys()
+        while (keys.hasNext()) {
+            val rawTag = keys.next()
+            val tag = rawTag.trim()
+            if (tag.isEmpty()) continue
+            val value = promptsObj.opt(rawTag)
+            val list = ArrayList<Pair<String, String>>()
+            when (value) {
+                is JSONArray -> {
+                    for (i in 0 until value.length()) {
+                        val obj = value.optJSONObject(i) ?: continue
+                        val name = obj.optString("name", "").trim().ifEmpty { "オリジナル" }
+                        val text = obj.optString("text", "").replace("\r\n", "\n").trim()
+                        list.add(name to text)
+                    }
+                }
+                is String -> {
+                    list.add("オリジナル" to value.replace("\r\n", "\n").trim())
+                }
+            }
+            if (list.isNotEmpty()) {
+                rawMap[tag] = list
+            }
+        }
+        return buildPromptFingerprint(rawMap)
+    }
+
+    private fun buildPromptFingerprint(rawMap: Map<String, List<Pair<String, String>>>): TagPromptFingerprint {
+        var totalCount = 0
+        val perTagHashes = LinkedHashMap<String, String>()
+        val md = MessageDigest.getInstance("SHA-256")
+        for (tag in rawMap.keys.sorted()) {
+            val sortedVariants = rawMap[tag].orEmpty().sortedWith(compareBy<Pair<String, String>>({ it.first }, { it.second }))
+            totalCount += sortedVariants.size
+            val payload = sortedVariants.joinToString("\u001E") { "${it.first}\u001F${it.second}" }
+            md.reset()
+            val digest = md.digest(payload.toByteArray(Charsets.UTF_8))
+            perTagHashes[tag] = digest.take(8).joinToString("") { "%02x".format(it) }
+        }
+        val overallPayload = perTagHashes.entries.joinToString("\n") { "${it.key}=${it.value}" }
+        md.reset()
+        val overallDigest = md.digest(overallPayload.toByteArray(Charsets.UTF_8))
+        val overallHash = overallDigest.take(8).joinToString("") { "%02x".format(it) }
+        return TagPromptFingerprint(
+            totalVariantCount = totalCount,
+            perTagHashes = perTagHashes,
+            overallHash = overallHash
+        )
     }
 
     private fun countCloudTags(tagObj: JSONObject?): Int {
