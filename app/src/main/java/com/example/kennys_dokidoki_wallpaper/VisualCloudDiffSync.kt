@@ -61,7 +61,8 @@ internal data class CloudImageMeta(
 internal data class CloudImageIndex(
     val byExactName: Map<String, CloudImageMeta> = emptyMap(),
     val byCleanName: Map<String, CloudImageMeta> = emptyMap(),
-    val byCanonicalKey: Map<String, CloudImageMeta> = emptyMap()
+    val byCanonicalKey: Map<String, CloudImageMeta> = emptyMap(),
+    val byBaseName: Map<String, CloudImageMeta> = emptyMap()
 )
 
 internal data class ImageMetaDiff(
@@ -156,6 +157,7 @@ internal object VisualCloudDiffSync {
     private val TIMESTAMP_REGEX = Regex("""(20\d{2})[-_年]?(\d{1,2})[-_月]?(\d{1,2})[-_日\sT]*(\d{2})[-_:]?(\d{2})[-_:]?(\d{2})""")
     private val TRAILING_NUM_REGEX = Regex("""(?:task--|_|-)?(\d{1,4})$""")
     private val VAULT_HASH_PREFIX_REGEX = Regex("""^[0-9a-fA-F]{16}_(.+)$""")
+    private val LEADING_TS_PREFIX_REGEX = Regex("""^20\d{6}_\d{6}_(.+)$""")
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
@@ -336,6 +338,52 @@ internal object VisualCloudDiffSync {
         return if (tail.isNotEmpty()) "$ts|$tail" else ts
     }
 
+    /**
+     * 先頭の `YYYYMMDD_HHMMSS_` および 16桁ハッシュ接頭辞を剥がした固有ベースファイル名を返す。
+     * `image.png` のような汎用的で短い名前は誤結合を防ぐため null を返す。
+     */
+    internal fun baseOriginalFileName(fileName: String): String? {
+        var cur = fileName.trim().substringAfterLast('/').substringAfterLast('\\')
+        if (cur.isEmpty()) return null
+        var changed = true
+        var guard = 0
+        while (changed && guard < 4) {
+            changed = false
+            guard++
+            LEADING_TS_PREFIX_REGEX.matchEntire(cur)?.groupValues?.getOrNull(1)?.let { next ->
+                if (next.isNotBlank()) {
+                    cur = next
+                    changed = true
+                }
+            }
+            VAULT_HASH_PREFIX_REGEX.matchEntire(cur)?.groupValues?.getOrNull(1)?.let { next ->
+                if (next.isNotBlank()) {
+                    cur = next
+                    changed = true
+                }
+            }
+        }
+        val stem = cur.substringBeforeLast('.').trim()
+        // 8文字未満や数字だけの汎用名（例: image.png, 001.jpg）は誤一致防止のため除外
+        if (stem.length < 8 || stem.all { it.isDigit() || it == '_' || it == '-' }) {
+            return null
+        }
+        return cur.lowercase()
+    }
+
+    private fun isRicherCloudMeta(candidate: CloudImageMeta, existing: CloudImageMeta?): Boolean {
+        if (existing == null) return true
+        if (candidate.tags.size != existing.tags.size) {
+            return candidate.tags.size > existing.tags.size
+        }
+        val candDesc = candidate.description.orEmpty().length
+        val existDesc = existing.description.orEmpty().length
+        if (candDesc != existDesc) {
+            return candDesc > existDesc
+        }
+        return candidate.updatedAtMs > existing.updatedAtMs
+    }
+
     /** クラウドスナップショット内の全画像メタデータをファイル名・正規化キーで高速検索できる索引を構築する */
     internal fun buildCloudImageIndex(cloudRoot: JSONObject?): CloudImageIndex {
         if (cloudRoot == null) {
@@ -349,6 +397,7 @@ internal object VisualCloudDiffSync {
         val byExact = HashMap<String, CloudImageMeta>(imagesArr.length())
         val byClean = HashMap<String, CloudImageMeta>(imagesArr.length())
         val byCanonical = HashMap<String, CloudImageMeta>(imagesArr.length())
+        val byBase = HashMap<String, CloudImageMeta>(imagesArr.length())
 
         for (i in 0 until imagesArr.length()) {
             val obj = imagesArr.optJSONObject(i) ?: continue
@@ -419,9 +468,18 @@ internal object VisualCloudDiffSync {
             if (clean.isNotBlank()) {
                 byClean.putIfAbsent(clean, meta)
             }
-            canonicalImageMatchKey(fileName)?.let { byCanonical.putIfAbsent(it, meta) }
+            canonicalImageMatchKey(fileName)?.let { key ->
+                if (isRicherCloudMeta(meta, byCanonical[key])) {
+                    byCanonical[key] = meta
+                }
+            }
+            baseOriginalFileName(fileName)?.let { base ->
+                if (isRicherCloudMeta(meta, byBase[base])) {
+                    byBase[base] = meta
+                }
+            }
         }
-        return CloudImageIndex(byExact, byClean, byCanonical)
+        return CloudImageIndex(byExact, byClean, byCanonical, byBase)
     }
 
     internal fun findCloudMeta(index: CloudImageIndex, fileName: String): CloudImageMeta? {
@@ -447,7 +505,11 @@ internal object VisualCloudDiffSync {
         }
         val canonical = canonicalImageMatchKey(candidate)
         if (canonical != null) {
-            return index.byCanonicalKey[canonical]
+            index.byCanonicalKey[canonical]?.let { return it }
+        }
+        val base = baseOriginalFileName(candidate)
+        if (base != null) {
+            index.byBaseName[base]?.let { return it }
         }
         return null
     }
@@ -710,11 +772,13 @@ internal object VisualCloudDiffSync {
 
         val managedFileNames = HashSet<String>()
         val managedCanonicalKeys = HashSet<String>()
+        val managedBaseNames = HashSet<String>()
         for (visualDir in ManagedVisualStorage.managedImageDirs(app)) {
             visualDir.listFiles()?.forEach { f ->
                 if (f.isFile && f.length() > 0L) {
                     managedFileNames.add(f.name)
                     canonicalImageMatchKey(f.name)?.let(managedCanonicalKeys::add)
+                    baseOriginalFileName(f.name)?.let(managedBaseNames::add)
                 }
             }
         }
@@ -927,6 +991,7 @@ internal object VisualCloudDiffSync {
                 val localByDisplay = HashMap<String, PreparedLocalImg>()
                 val localByClean = HashMap<String, PreparedLocalImg>()
                 val localByCanonical = HashMap<String, PreparedLocalImg>()
+                val localByBase = HashMap<String, PreparedLocalImg>()
 
                 for (entry in localImages) {
                     val uriStr = entry.uri.toString()
@@ -954,6 +1019,13 @@ internal object VisualCloudDiffSync {
                         if (displayName.isNotBlank()) localByDisplay.putIfAbsent(displayName, prep)
                         if (cleanTsName.isNotBlank()) localByClean.putIfAbsent(cleanTsName, prep)
                         if (canonicalKey != null) localByCanonical.putIfAbsent(canonicalKey, prep)
+                        val baseName = baseOriginalFileName(displayName)
+                        if (baseName != null) {
+                            val existing = localByBase[baseName]
+                            if (existing == null || entry.tags.size > existing.entry.tags.size || entry.updatedAtMs > existing.entry.updatedAtMs) {
+                                localByBase[baseName] = prep
+                            }
+                        }
                     }
                 }
 
@@ -991,16 +1063,24 @@ internal object VisualCloudDiffSync {
                             ImageTimestampPolicy.extractTimestampMs(cloudName)
                         ).orEmpty()
 
+                        val cloudBase = baseOriginalFileName(cloudName)
                         val matchedLocal = localByMapped[cloudName]
                             ?: localByDisplay[cloudName]
                             ?: (if (cleanCloud.isNotBlank()) localByClean[cleanCloud] else null)
                             ?: (if (cloudKey != null) localByCanonical[cloudKey] else null)
+                            ?: (if (cloudBase != null) localByBase[cloudBase] else null)
 
                         if (matchedLocal != null) {
                             if (matchedLocalUris.add(matchedLocal.uriStr)) {
                                 syncedCnt++
-                                val cloudMeta = findCloudMeta(cloudImageIndex, cloudName)
-                                    ?: findCloudMeta(cloudImageIndex, matchedLocal.displayName)
+                                val m1 = findCloudMeta(cloudImageIndex, cloudName)
+                                val m2 = findCloudMeta(cloudImageIndex, matchedLocal.displayName)
+                                val cloudMeta = when {
+                                    m1 == null -> m2
+                                    m2 == null -> m1
+                                    isRicherCloudMeta(m2, m1) -> m2
+                                    else -> m1
+                                }
                                 if (cloudMeta != null) {
                                     val metaDiff = computeImageMetaDiff(matchedLocal.entry, cloudMeta)
                                     if (metaDiff != null) {
@@ -1030,7 +1110,10 @@ internal object VisualCloudDiffSync {
                             continue
                         }
 
-                        if (cloudName in managedFileNames || (cloudKey != null && cloudKey in managedCanonicalKeys)) {
+                        if (cloudName in managedFileNames ||
+                            (cloudKey != null && cloudKey in managedCanonicalKeys) ||
+                            (cloudBase != null && cloudBase in managedBaseNames)
+                        ) {
                             continue
                         }
 
