@@ -26,7 +26,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            jniLibs.srcDir(layout.buildDirectory.dir("generated/cloudflaredJniLibs"))
+            jniLibs.directories.add(layout.buildDirectory.dir("generated/cloudflaredJniLibs").get().asFile.absolutePath)
         }
     }
 
