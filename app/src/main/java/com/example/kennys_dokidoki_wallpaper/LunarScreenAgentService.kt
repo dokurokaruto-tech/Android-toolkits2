@@ -13,6 +13,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -602,7 +603,8 @@ class LunarScreenAgentService : AccessibilityService() {
         targetText: String? = null,
         targetId: String? = null,
         tapX: Float? = null,
-        tapY: Float? = null
+        tapY: Float? = null,
+        submit: Boolean = false
     ): Pair<Boolean, String> {
         val (safe, err) = checkScreenSafety()
         if (!safe) return false to (err ?: "安全ブロック")
@@ -636,11 +638,104 @@ class LunarScreenAgentService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, inputText)
         }
         val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        var submitted = false
+        if (ok && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            kotlinx.coroutines.delay(180L)
+            submitted = runCatching {
+                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }.getOrDefault(false)
+        }
         if (ok) {
-            lastActionSummary = "文字入力 (${inputText.length}文字)"
+            lastActionSummary = "文字入力 (${inputText.length}文字)" + if (submitted) "・送信済" else ""
             notifyStateChanged()
         }
-        return if (ok) true to "文字入力完了 (${inputText.length}文字)" else false to "文字入力に失敗しました"
+        return if (ok) {
+            true to ("文字入力完了 (${inputText.length}文字)" + if (submitted) " + IME確定" else "")
+        } else {
+            false to "文字入力に失敗しました"
+        }
+    }
+
+    /**
+     * パッケージ名またはアプリ名から直接アプリを起動する。
+     */
+    fun launchApp(packageOrName: String): Pair<Boolean, String> {
+        val (safe, err) = checkScreenSafety()
+        if (!safe) return false to (err ?: "安全ブロック")
+
+        val query = packageOrName.trim()
+        if (query.isBlank()) return false to "アプリ名またはパッケージ名を指定してください"
+        val lower = query.lowercase(Locale.US)
+        if (SENSITIVE_PACKAGE_KEYWORDS.any { lower.contains(it) }) {
+            return false to "機密保護対象アプリのため起動をブロックしました: $query"
+        }
+
+        val pm = packageManager
+        var launchIntent = pm.getLaunchIntentForPackage(query)
+        var resolvedPkg = query
+
+        if (launchIntent == null) {
+            val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolvedList = pm.queryIntentActivities(mainIntent, 0)
+            val matched = resolvedList.firstOrNull { ri ->
+                val pkg = ri.activityInfo?.packageName.orEmpty()
+                val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault("")
+                pkg.equals(query, ignoreCase = true) ||
+                    label.equals(query, ignoreCase = true) ||
+                    label.contains(query, ignoreCase = true) ||
+                    pkg.contains(query, ignoreCase = true)
+            }
+            if (matched != null) {
+                resolvedPkg = matched.activityInfo.packageName
+                if (SENSITIVE_PACKAGE_KEYWORDS.any { resolvedPkg.lowercase(Locale.US).contains(it) }) {
+                    return false to "機密保護対象アプリのため起動をブロックしました: $resolvedPkg"
+                }
+                launchIntent = pm.getLaunchIntentForPackage(resolvedPkg)
+            }
+        }
+
+        if (launchIntent == null) {
+            return false to "起動できるアプリが見つかりません: $query"
+        }
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching {
+            startActivity(launchIntent)
+            lastActionSummary = "アプリ起動: $resolvedPkg"
+            notifyStateChanged()
+            true to "アプリを起動しました: $resolvedPkg"
+        }.getOrElse { e ->
+            false to "アプリ起動エラー: ${e.message}"
+        }
+    }
+
+    /**
+     * URL（Webページや YouTube 検索リンクなど）を直接開く。
+     */
+    fun openUrl(rawUrl: String, targetPackage: String? = null): Pair<Boolean, String> {
+        val (safe, err) = checkScreenSafety()
+        if (!safe) return false to (err ?: "安全ブロック")
+
+        val url = rawUrl.trim()
+        if (url.isBlank() || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+            return false to "http:// または https:// の URL を指定してください"
+        }
+        val pkg = targetPackage?.trim()?.ifBlank { null }
+        if (pkg != null && SENSITIVE_PACKAGE_KEYWORDS.any { pkg.lowercase(Locale.US).contains(it) }) {
+            return false to "機密保護対象アプリのためブロックしました: $pkg"
+        }
+
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (pkg != null) setPackage(pkg)
+        }
+        return runCatching {
+            startActivity(intent)
+            lastActionSummary = "URLを開く"
+            notifyStateChanged()
+            true to "URLを開きました: $url" + if (pkg != null) " ($pkg)" else ""
+        }.getOrElse { e ->
+            false to "URL起動エラー: ${e.message}"
+        }
     }
 
     /**

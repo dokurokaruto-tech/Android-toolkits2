@@ -113,6 +113,7 @@ class TerminalBridgeService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollLoopJob: Job? = null
+    private var liveSnapshotJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -178,7 +179,21 @@ class TerminalBridgeService : Service() {
         pollLoopJob = serviceScope.launch {
             while (isActive && isRunning) {
                 runSinglePoll()
-                delay(if (LunarScreenAgentService.isArmed) 3_000L else POLL_INTERVAL_MS)
+                delay(if (LunarScreenAgentService.isArmed) 1_500L else POLL_INTERVAL_MS)
+            }
+        }
+
+        liveSnapshotJob?.cancel()
+        liveSnapshotJob = serviceScope.launch {
+            while (isActive && isRunning) {
+                if (LunarScreenAgentService.isArmed && !LunarScreenAgentService.isEmergencyStopped() && !isBusyProcessing) {
+                    runCatching {
+                        TerminalLiveDriveWorker.pushLiveScreenSnapshotOnce(applicationContext)
+                    }
+                    delay(5_000L)
+                } else {
+                    delay(2_000L)
+                }
             }
         }
     }
@@ -217,6 +232,8 @@ class TerminalBridgeService : Service() {
         isBusyProcessing = false
         pollLoopJob?.cancel()
         pollLoopJob = null
+        liveSnapshotJob?.cancel()
+        liveSnapshotJob = null
         lastStatusLine = "オフライン"
         if (LunarScreenAgentService.isArmed) LunarScreenAgentService.disarm("Live Bridge 停止")
         appendLog("Live Bridge を停止しました")

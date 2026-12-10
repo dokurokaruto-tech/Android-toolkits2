@@ -226,6 +226,8 @@ internal object TerminalLiveDriveWorker {
             "screen_text" -> handleScreenText(cmd, onLog)
             "screen_global" -> handleScreenGlobal(cmd, onLog)
             "screen_wait" -> handleScreenWait(cmd)
+            "screen_launch" -> handleScreenLaunch(cmd, onLog)
+            "screen_open_url" -> handleScreenOpenUrl(cmd, onLog)
             else -> JSONObject().put("ok", false).put("action", action).put("error", "未対応のアクション: $action")
         }
     }
@@ -968,7 +970,8 @@ internal object TerminalLiveDriveWorker {
         val targetId = cmd.optString("targetId", "").trim().ifBlank { null }
         val tapX = if (cmd.has("x")) cmd.optDouble("x").toFloat() else null
         val tapY = if (cmd.has("y")) cmd.optDouble("y").toFloat() else null
-        val (ok, msg) = svc.performTextInput(text, targetText, targetId, tapX, tapY)
+        val submit = cmd.optBoolean("submit", false)
+        val (ok, msg) = svc.performTextInput(text, targetText, targetId, tapX, tapY, submit)
         onLog("screen_text: $msg")
         return JSONObject().put("ok", ok).put("action", "screen_text").put("detail", msg)
     }
@@ -986,5 +989,70 @@ internal object TerminalLiveDriveWorker {
         val ms = cmd.optLong("ms", 800L).coerceIn(100L, 5_000L)
         delay(ms)
         return JSONObject().put("ok", true).put("action", "screen_wait").put("waitedMs", ms)
+    }
+
+    private fun handleScreenLaunch(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_launch").put("error", "画面操作エージェントが未接続です")
+        val target = cmd.optString("package", "").trim().ifBlank { cmd.optString("app", "").trim() }
+        val (ok, msg) = svc.launchApp(target)
+        onLog("screen_launch: $msg")
+        return JSONObject().put("ok", ok).put("action", "screen_launch").put("detail", msg)
+    }
+
+    private fun handleScreenOpenUrl(cmd: JSONObject, onLog: (String) -> Unit): JSONObject {
+        val svc = LunarScreenAgentService.getActiveInstance()
+            ?: return JSONObject().put("ok", false).put("action", "screen_open_url").put("error", "画面操作エージェントが未接続です")
+        val url = cmd.optString("url", "").trim()
+        val pkg = cmd.optString("package", "").trim().ifBlank { null }
+        val (ok, msg) = svc.openUrl(url, pkg)
+        onLog("screen_open_url: $msg")
+        return JSONObject().put("ok", ok).put("action", "screen_open_url").put("detail", msg)
+    }
+
+    /**
+     * 画面操作オン中の継続スナップショット送信。
+     * outbox/live_screen_latest.json と outbox/live_screen_latest.jpg を上書き更新する。
+     */
+    suspend fun pushLiveScreenSnapshotOnce(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val svc = LunarScreenAgentService.getActiveInstance() ?: return@withContext false
+        if (!LunarScreenAgentService.isArmed || LunarScreenAgentService.isEmergencyStopped()) {
+            return@withContext false
+        }
+        val stateObj = svc.dumpUiState(maxNodes = 60)
+        if (!stateObj.optBoolean("ok", false)) {
+            return@withContext false
+        }
+        val (jpeg, _) = svc.captureScreenshotJpeg(maxSide = 720)
+        stateObj.put("capturedAtMs", System.currentTimeMillis())
+
+        TerminalBridgeEngine.withDriveTerminal(context) { accessToken, terminalId ->
+            val outboxId = GoogleDriveClient.ensureSubfolderDirect(
+                accessToken = accessToken,
+                parentFolderId = terminalId,
+                defaultName = "outbox",
+                aliasNames = listOf("outbox", "Outbox")
+            )
+            if (jpeg != null) {
+                val jpgId = TerminalBridgeEngine.uploadOrOverwrite(
+                    accessToken = accessToken,
+                    folderId = outboxId,
+                    fileName = "live_screen_latest.jpg",
+                    mimeType = "image/jpeg",
+                    bytes = jpeg
+                )
+                stateObj.put("screenshotFile", "live_screen_latest.jpg")
+                stateObj.put("screenshotFileId", jpgId)
+                stateObj.put("screenshotBytes", jpeg.size)
+            }
+            TerminalBridgeEngine.uploadOrOverwrite(
+                accessToken = accessToken,
+                folderId = outboxId,
+                fileName = "live_screen_latest.json",
+                mimeType = "application/json",
+                bytes = stateObj.toString(2).toByteArray(Charsets.UTF_8)
+            )
+            true
+        }
     }
 }
