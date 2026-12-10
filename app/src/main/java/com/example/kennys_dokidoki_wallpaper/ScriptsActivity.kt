@@ -77,21 +77,18 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
     // Header
     private lateinit var driveBadgeView: TextView
 
-    // Live Bridge Hero Card (Standalone Cloudflare Quick Tunnel + Local HTTP Server)
+    // Live Bridge Hero Card (Drive 自動リアルタイム中継)
     private lateinit var liveStatusDot: View
     private lateinit var liveStatusLabel: TextView
     private lateinit var liveBridgeSwitch: MaterialSwitch
     private lateinit var liveModeReadOnlyBtn: TextView
     private lateinit var liveModeReadWriteBtn: TextView
     private lateinit var liveInfoBox: LinearLayout
-    private lateinit var liveTunnelUrlView: TextView
-    private lateinit var liveTunnelSubView: TextView
-    private lateinit var liveTokenView: TextView
+    private lateinit var liveStateHeadlineView: TextView
+    private lateinit var liveStateDetailView: TextView
     private lateinit var liveActionsBox: LinearLayout
-    private lateinit var btnCopyLiveHandoff: TextView
     private lateinit var liveOfflineHintView: TextView
     private var suppressLiveSwitchCallback = false
-    private var revealLiveToken = false
     private var livePollScheduled = false
 
     // Storage Bridge Hero Card
@@ -301,7 +298,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
 
         // Badge + Header + Switch
         card.addView(TextView(this).apply {
-            text = "LIVE BRIDGE"
+            text = "LIVE BRIDGE  •  DRIVE AUTO RELAY"
             setTextColor(colorAccentRed)
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -319,9 +316,9 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "リアルタイム探索サーバー"
+            text = "リアルタイム探索（自動中継）"
             setTextColor(colorTextPrimary)
-            textSize = 20f
+            textSize = 19.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         })
 
@@ -392,7 +389,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
         modeBar.addView(liveModeReadWriteBtn)
         card.addView(modeBar)
 
-        // Connection info box (visible when running)
+        // Live status info box (visible when running)
         liveInfoBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(Color.parseColor("#141416"), 14)
@@ -403,38 +400,19 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             ).apply { bottomMargin = dp(12) }
         }
 
-        liveTunnelUrlView = TextView(this).apply {
-            setTextColor(colorBlue)
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setOnClickListener {
-                val url = TerminalBridgeService.publicTunnelUrl
-                if (url.isNotBlank()) {
-                    copyToClipboard("Live Bridge URL", url)
-                    Toast.makeText(this@ScriptsActivity, "公開 URL をコピーしました", Toast.LENGTH_SHORT).show()
-                }
-            }
+        liveStateHeadlineView = TextView(this).apply {
+            setTextColor(colorTextPrimary)
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
-        liveInfoBox.addView(liveTunnelUrlView)
+        liveInfoBox.addView(liveStateHeadlineView)
 
-        liveTunnelSubView = TextView(this).apply {
+        liveStateDetailView = TextView(this).apply {
             setTextColor(colorTextSecondary)
             textSize = 12f
             setPadding(0, dp(4), 0, 0)
         }
-        liveInfoBox.addView(liveTunnelSubView)
-
-        liveTokenView = TextView(this).apply {
-            setTextColor(colorTextSecondary)
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setPadding(0, dp(6), 0, 0)
-            setOnClickListener {
-                revealLiveToken = !revealLiveToken
-                refreshLiveBridgeUi()
-            }
-        }
-        liveInfoBox.addView(liveTokenView)
+        liveInfoBox.addView(liveStateDetailView)
         card.addView(liveInfoBox)
 
         // Action buttons (visible when running)
@@ -442,8 +420,8 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             orientation = LinearLayout.VERTICAL
         }
 
-        btnCopyLiveHandoff = TextView(this).apply {
-            text = "Gemini 向け接続情報をコピー"
+        val btnCopyReady = TextView(this).apply {
+            text = "Gemini に準備完了を伝える文をコピー"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             textSize = 15f
@@ -455,35 +433,34 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
             setOnClickListener {
-                if (TerminalBridgeService.publicTunnelUrl.isBlank()) {
-                    Toast.makeText(this@ScriptsActivity, "公開 URL の発行を待っています...", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                val handoff = TerminalBridgeService.buildHandoffText()
-                copyToClipboard("LunarTerminal Live Bridge", handoff)
-                Toast.makeText(this@ScriptsActivity, "Gemini に貼る接続情報をコピーしました", Toast.LENGTH_SHORT).show()
+                copyToClipboard("LunarTerminal Live Bridge", TerminalBridgeService.buildReadyMessage())
+                Toast.makeText(this@ScriptsActivity, "Gemini への合図メッセージをコピーしました", Toast.LENGTH_SHORT).show()
             }
         }
-        liveActionsBox.addView(btnCopyLiveHandoff)
+        liveActionsBox.addView(btnCopyReady)
 
         val secondaryRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val btnAccessLogs = TextView(this).apply {
-            text = "アクセスログ"
+        val btnPollNow = TextView(this).apply {
+            text = "今すぐ確認"
             gravity = Gravity.CENTER
-            setTextColor(colorTextPrimary)
+            setTextColor(colorBlue)
             textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            background = roundedBg(colorSurfaceElevated, 12)
+            background = roundedBg(colorBlueTint, 12)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(8)
             }
-            setOnClickListener { showLiveAccessLogsDialog() }
+            setOnClickListener {
+                TerminalBridgeService.pollNow(this@ScriptsActivity)
+                Toast.makeText(this@ScriptsActivity, "Drive の新着リクエストを即時チェックします", Toast.LENGTH_SHORT).show()
+                window.decorView.postDelayed({ refreshLiveBridgeUi() }, 900L)
+            }
         }
-        val btnTunnelLogs = TextView(this).apply {
-            text = "トンネルログ"
+        val btnLogs = TextView(this).apply {
+            text = "実行ログ"
             gravity = Gravity.CENTER
             setTextColor(colorTextPrimary)
             textSize = 13.5f
@@ -491,15 +468,15 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             background = roundedBg(colorSurfaceElevated, 12)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { showLiveTunnelLogsDialog() }
+            setOnClickListener { showLiveAccessLogsDialog() }
         }
-        secondaryRow.addView(btnAccessLogs)
-        secondaryRow.addView(btnTunnelLogs)
+        secondaryRow.addView(btnPollNow)
+        secondaryRow.addView(btnLogs)
         liveActionsBox.addView(secondaryRow)
         card.addView(liveActionsBox)
 
         liveOfflineHintView = TextView(this).apply {
-            text = "オンにするだけでスマホ内に探索サーバーと Cloudflare Quick Tunnel が自動起動します（PC・追加アプリ・アカウント登録すべて不要）。画像・動画サムネ・バイナリ先頭まで Gemini がリアルタイムで確認でき、終了時はスイッチか通知バーから即停止できます。"
+            text = "オンにしている間、10秒ごとに Drive を自動監視し、Gemini からの写真・動画サムネ・ギャラリー・テキスト／バイナリ確認リクエストへ自動応答します（PC・追加アプリ不要、エラー遮断なし）。"
             setTextColor(colorTextSecondary)
             textSize = 13f
             setLineSpacing(dp(2).toFloat(), 1f)
@@ -512,6 +489,13 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
 
     private fun onLiveBridgeSwitchToggled(checked: Boolean) {
         if (checked) {
+            if (!isDriveConfigured()) {
+                Toast.makeText(this, "先に Google Drive 同期設定を完了してください", Toast.LENGTH_LONG).show()
+                suppressLiveSwitchCallback = true
+                liveBridgeSwitch.isChecked = false
+                suppressLiveSwitchCallback = false
+                return
+            }
             if (!ensureAllFilesPermission()) {
                 suppressLiveSwitchCallback = true
                 liveBridgeSwitch.isChecked = false
@@ -520,7 +504,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             }
             val ro = TerminalBridgePrefs.isLiveReadOnly(this)
             TerminalBridgeService.start(this, readOnly = ro)
-            Toast.makeText(this, "公開トンネルを開通しています...", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Drive 自動リアルタイム中継を開始しました", Toast.LENGTH_SHORT).show()
             scheduleLiveBridgePoll()
         } else {
             TerminalBridgeService.stop(this)
@@ -539,15 +523,13 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
                     return
                 }
                 refreshLiveBridgeUi()
-                val shouldKeepPolling = TerminalBridgeService.isRunning &&
-                    TerminalBridgeService.tunnelState == CloudflaredTunnelManager.TunnelState.STARTING
-                if (shouldKeepPolling) {
-                    window.decorView.postDelayed(this, 800L)
+                if (TerminalBridgeService.isRunning) {
+                    window.decorView.postDelayed(this, 2500L)
                 } else {
                     livePollScheduled = false
                 }
             }
-        }, 450L)
+        }, 500L)
     }
 
     private fun updateLiveReadOnlyMode(readOnly: Boolean) {
@@ -571,7 +553,8 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
     private fun refreshLiveBridgeUi() {
         val running = TerminalBridgeService.isRunning
         val ro = if (running) TerminalBridgeService.isReadOnly else TerminalBridgePrefs.isLiveReadOnly(this)
-        val tState = TerminalBridgeService.tunnelState
+        val busy = TerminalBridgeService.isBusyProcessing
+        val err = TerminalBridgeService.lastError
 
         suppressLiveSwitchCallback = true
         liveBridgeSwitch.isChecked = running
@@ -580,23 +563,25 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
         when {
             !running -> {
                 liveStatusDot.background = roundedBg(colorTextTertiary, 99)
-                liveStatusLabel.text = "オフライン（タップで起動）"
+                liveStatusLabel.text = "オフライン（タップで監視開始）"
                 liveStatusLabel.setTextColor(colorTextSecondary)
             }
-            tState == CloudflaredTunnelManager.TunnelState.CONNECTED -> {
-                liveStatusDot.background = roundedBg(colorGreen, 99)
-                liveStatusLabel.text = "公開トンネル接続中  •  " + if (ro) "読み取り専用" else "安全退避可"
-                liveStatusLabel.setTextColor(colorGreen)
+            busy -> {
+                liveStatusDot.background = roundedBg(colorAmber, 99)
+                liveStatusLabel.text = "リクエスト処理中..."
+                liveStatusLabel.setTextColor(colorAmber)
+                scheduleLiveBridgePoll()
             }
-            tState == CloudflaredTunnelManager.TunnelState.ERROR -> {
+            !err.isNullOrBlank() -> {
                 liveStatusDot.background = roundedBg(colorAccentRed, 99)
-                liveStatusLabel.text = "トンネルエラー（ログを確認）"
+                liveStatusLabel.text = "通信エラー（10秒後に自動再試行）"
                 liveStatusLabel.setTextColor(colorAccentRed)
+                scheduleLiveBridgePoll()
             }
             else -> {
-                liveStatusDot.background = roundedBg(colorAmber, 99)
-                liveStatusLabel.text = "Cloudflare トンネル接続中..."
-                liveStatusLabel.setTextColor(colorAmber)
+                liveStatusDot.background = roundedBg(colorGreen, 99)
+                liveStatusLabel.text = "監視中（10秒ごと自動応答）  •  " + if (ro) "読み取り専用" else "安全退避可"
+                liveStatusLabel.setTextColor(colorGreen)
                 scheduleLiveBridgePoll()
             }
         }
@@ -618,58 +603,26 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
         liveOfflineHintView.visibility = if (running) View.GONE else View.VISIBLE
 
         if (running) {
-            val url = TerminalBridgeService.publicTunnelUrl
-            liveTunnelUrlView.text = if (url.isNotBlank()) {
-                url
+            liveStateHeadlineView.text = TerminalBridgeService.lastStatusLine
+            val checkMs = TerminalBridgeService.lastCheckTimeMs
+            val timeStr = if (checkMs > 0L) {
+                SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(checkMs))
             } else {
-                "公開 URL を自動発行中..."
+                "初回チェック中..."
             }
-            liveTunnelSubView.text = TerminalBridgeService.tunnelStatusMessage.ifBlank {
-                "127.0.0.1:${TerminalBridgeService.currentPort} → Cloudflare Quick Tunnel"
-            }
-            val token = TerminalBridgeService.currentToken
-            val tokenDisplay = if (revealLiveToken || token.length < 8) {
-                token
-            } else {
-                token.take(6) + "••••••••••" + token.takeLast(4)
-            }
-            liveTokenView.text = "ワンタイムトークン: $tokenDisplay  (タップで表示切替)"
-
-            val ready = url.isNotBlank() && tState == CloudflaredTunnelManager.TunnelState.CONNECTED
-            btnCopyLiveHandoff.background = roundedBg(if (ready) colorAccentRed else colorSurfaceElevated, 14)
-            btnCopyLiveHandoff.text = if (ready) {
-                "Gemini 向け接続情報をコピー"
-            } else if (url.isNotBlank()) {
-                "接続完了待ち...（URL 発行済み）"
-            } else {
-                "公開 URL を準備中..."
-            }
+            liveStateDetailView.text = "最終チェック: $timeStr  •  監視先: My digital record/terminal/inbox"
         }
     }
 
     private fun showLiveAccessLogsDialog() {
         val logs = TerminalBridgeService.getRecentLogs()
         val msg = if (logs.isEmpty()) {
-            "まだ Gemini からのアクセス履歴はありません。"
+            "まだ実行ログはありません。"
         } else {
             logs.joinToString("\n")
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("アクセスログ（最新${logs.size}件）")
-            .setMessage(msg)
-            .setPositiveButton("閉じる", null)
-            .show()
-    }
-
-    private fun showLiveTunnelLogsDialog() {
-        val logs = TerminalBridgeService.getRecentTunnelLogs()
-        val msg = if (logs.isEmpty()) {
-            "トンネルログはまだありません。"
-        } else {
-            logs.joinToString("\n")
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Cloudflare トンネルログ（最新${logs.size}件）")
+            .setTitle("Live Bridge 実行ログ（最新${logs.size}件）")
             .setMessage(msg)
             .setPositiveButton("閉じる", null)
             .show()

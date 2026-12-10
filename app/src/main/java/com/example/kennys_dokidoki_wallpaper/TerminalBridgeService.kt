@@ -11,56 +11,72 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * TerminalHttpServer（127.0.0.1:8787）と CloudflaredTunnelManager（Quick Tunnel）を
- * バックグラウンド／スリープ中も安定稼働させる ForegroundService。
- * PC不要・追加アプリ不要でワンタップ起動し、通知バーからも即停止できる。
+ * Drive 自動リアルタイム中継（Live Bridge）のフォアグラウンド監視サービス。
+ * オンの間、10秒ごとに My digital record/terminal/inbox/live_cmd.json をチェックし、
+ * Gemini からの画像・動画サムネ・バイナリ・一覧・安全退避リクエストへ自動応答する。
  */
 class TerminalBridgeService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "lunar_terminal_live_bridge"
         private const val NOTIFICATION_ID = 7871
+        private const val POLL_INTERVAL_MS = 10_000L
+
         const val ACTION_START = "com.example.kennys_dokidoki_wallpaper.TERMINAL_BRIDGE_START"
         const val ACTION_STOP = "com.example.kennys_dokidoki_wallpaper.TERMINAL_BRIDGE_STOP"
         const val ACTION_UPDATE_MODE = "com.example.kennys_dokidoki_wallpaper.TERMINAL_BRIDGE_MODE"
+        const val ACTION_POLL_NOW = "com.example.kennys_dokidoki_wallpaper.TERMINAL_BRIDGE_POLL_NOW"
         const val EXTRA_READ_ONLY = "extra_read_only"
 
         @Volatile
-        private var activeServer: TerminalHttpServer? = null
+        var isRunning: Boolean = false
+            private set
 
         @Volatile
-        private var activeTunnel: CloudflaredTunnelManager? = null
+        var isBusyProcessing: Boolean = false
+            private set
+
+        @Volatile
+        var isReadOnly: Boolean = true
+            private set
+
+        @Volatile
+        var lastCheckTimeMs: Long = 0L
+            private set
+
+        @Volatile
+        var lastStatusLine: String = "オフライン"
+            private set
 
         @Volatile
         var lastError: String? = null
             private set
 
-        val isRunning: Boolean
-            get() = activeServer?.isRunning == true
+        private val logsLock = Any()
+        private val recentLogs = ArrayDeque<String>()
 
-        val currentToken: String
-            get() = activeServer?.token ?: ""
+        fun getRecentLogs(): List<String> = synchronized(logsLock) { recentLogs.toList() }
 
-        val currentPort: Int
-            get() = activeServer?.boundPort ?: TerminalHttpServer.DEFAULT_PORT
-
-        val isReadOnly: Boolean
-            get() = activeServer?.readOnly ?: true
-
-        val tunnelState: CloudflaredTunnelManager.TunnelState
-            get() = activeTunnel?.state ?: CloudflaredTunnelManager.TunnelState.STOPPED
-
-        val publicTunnelUrl: String
-            get() = activeTunnel?.publicUrl ?: ""
-
-        val tunnelStatusMessage: String
-            get() = activeTunnel?.statusMessage ?: ""
-
-        fun getRecentLogs(): List<String> = activeServer?.getRecentLogs() ?: emptyList()
-
-        fun getRecentTunnelLogs(): List<String> = activeTunnel?.getRecentLogs() ?: emptyList()
+        private fun appendLog(message: String) {
+            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            synchronized(logsLock) {
+                recentLogs.addLast("[$stamp] $message")
+                while (recentLogs.size > 80) recentLogs.removeFirst()
+            }
+        }
 
         fun start(context: Context, readOnly: Boolean) {
             val intent = Intent(context, TerminalBridgeService::class.java).apply {
@@ -81,116 +97,132 @@ class TerminalBridgeService : Service() {
             runCatching { context.startService(intent) }
         }
 
-        fun setReadOnly(readOnly: Boolean) {
-            activeServer?.readOnly = readOnly
+        fun pollNow(context: Context) {
+            if (!isRunning) return
+            val intent = Intent(context, TerminalBridgeService::class.java).apply {
+                action = ACTION_POLL_NOW
+            }
+            runCatching { context.startService(intent) }
         }
 
-        fun buildHandoffText(): String {
-            val urlLine = publicTunnelUrl.ifBlank { "http://127.0.0.1:$currentPort" }
-            val modeLabel = if (isReadOnly) "READ-ONLY（見るだけ）" else "READ-WRITE（.lunarterminal-trash への安全退避のみ許可）"
-            return """
-                私のAndroidスマホ（LunarTerminal Live Bridge）が稼働中です。ストレージの中身を確認して整理を手伝ってください。
+        fun setReadOnly(readOnly: Boolean) {
+            isReadOnly = readOnly
+        }
 
-                URL: $urlLine
-                TOKEN: $currentToken
-                モード: $modeLabel
-
-                【使える主な GET エンドポイント（末尾に ?token=... を付与）】
-                ・/health … 空き容量・モード確認
-                ・/help … エンドポイント一覧
-                ・/du?path=&depth=2 … フォルダ別容量集計
-                ・/list?path=...&sort=size … フォルダ一覧
-                ・/top?n=50 … 大容量ファイル上位
-                ・/find?q=...&ext=...&min_mb=... … 条件検索
-                ・/read?path=... / /hex?path=... … テキスト・バイナリ先頭確認
-                ・/image?path=...&max_side=900 … 画像サムネイル (JPEG)
-                ・/video_thumb?path=... … 動画フレームサムネイル (JPEG)
-                ・/gallery?path=... … 写真・動画のブラウザ目視ギャラリー (HTML)
-                ・/trash?path=...&ack=1 … 安全退避（READ-WRITE時のみ）
-            """.trimIndent()
+        fun buildReadyMessage(): String {
+            val modeLabel = if (isReadOnly) "読み取り専用（見るだけ）" else "安全退避を許可（.lunarterminal-trash）"
+            return "LunarTerminal の Live Bridge（Drive 自動リアルタイム中継・$modeLabel）をオンにしたよ！My digital record/terminal/inbox/live_cmd.json にリクエストを置いてくれれば10秒以内に画像・動画サムネや中身を返すから、整理を始めよう！"
         }
     }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pollLoopJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopAllInternal()
+                stopLoopInternal()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
 
             ACTION_UPDATE_MODE -> {
-                val ro = intent.getBooleanExtra(EXTRA_READ_ONLY, true)
-                activeServer?.readOnly = ro
+                isReadOnly = intent.getBooleanExtra(EXTRA_READ_ONLY, true)
+                appendLog(if (isReadOnly) "モード変更: 読み取り専用" else "モード変更: 安全退避を許可")
                 updateNotification()
+                return START_STICKY
+            }
+
+            ACTION_POLL_NOW -> {
+                if (isRunning && !isBusyProcessing) {
+                    serviceScope.launch { runSinglePoll() }
+                }
                 return START_STICKY
             }
 
             else -> {
                 val ro = intent?.getBooleanExtra(EXTRA_READ_ONLY, true) ?: true
-                startAllInternal(ro)
+                startLoopInternal(ro)
                 return START_STICKY
             }
         }
     }
 
     override fun onDestroy() {
-        stopAllInternal()
+        stopLoopInternal()
+        serviceScope.cancel()
         super.onDestroy()
     }
 
-    private fun startAllInternal(readOnly: Boolean) {
+    private fun startLoopInternal(readOnly: Boolean) {
+        isReadOnly = readOnly
         ensureNotificationChannel()
-        val notif = buildNotification(readOnly)
+        val notif = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notif)
         }
 
-        if (activeServer?.isRunning == true) {
-            activeServer?.readOnly = readOnly
+        if (isRunning && pollLoopJob?.isActive == true) {
             updateNotification()
             return
         }
 
-        try {
-            lastError = null
-            // pcbridge と同じく 127.0.0.1 のみにバインドし、外部からは暗号化トンネル経由のみ許可
-            val srv = TerminalHttpServer(
-                context = applicationContext,
-                port = TerminalHttpServer.DEFAULT_PORT,
-                bindAllInterfaces = false,
-                readOnly = readOnly
-            )
-            srv.start()
-            activeServer = srv
+        isRunning = true
+        lastError = null
+        lastStatusLine = "監視を開始しました（10秒ごと自動チェック）"
+        appendLog("Live Bridge 監視開始（10秒間隔・Drive 自動中継）")
+        updateNotification()
 
-            val tunnel = CloudflaredTunnelManager()
-            activeTunnel = tunnel
-            tunnel.start(applicationContext, srv.boundPort) { state, _, msg ->
-                if (state == CloudflaredTunnelManager.TunnelState.ERROR) {
-                    lastError = msg
-                }
-                updateNotification()
+        pollLoopJob?.cancel()
+        pollLoopJob = serviceScope.launch {
+            while (isActive && isRunning) {
+                runSinglePoll()
+                delay(POLL_INTERVAL_MS)
             }
-            updateNotification()
-        } catch (e: Exception) {
-            lastError = e.message ?: "サーバー起動に失敗しました"
-            stopAllInternal()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
     }
 
-    private fun stopAllInternal() {
-        runCatching { activeTunnel?.stop() }
-        activeTunnel = null
-        runCatching { activeServer?.stop() }
-        activeServer = null
+    private suspend fun runSinglePoll() {
+        if (isBusyProcessing) return
+        isBusyProcessing = true
+        updateNotification()
+        try {
+            val outcome = TerminalLiveDriveWorker.pollAndProcessOnce(
+                context = applicationContext,
+                readOnly = isReadOnly,
+                onLog = { line -> appendLog(line) }
+            )
+            lastCheckTimeMs = System.currentTimeMillis()
+            lastError = null
+            lastStatusLine = if (outcome.processed) {
+                "応答完了: ${outcome.summary}"
+            } else {
+                outcome.summary.ifBlank { "監視中（新着リクエスト待機）" }
+            }
+        } catch (e: Exception) {
+            lastCheckTimeMs = System.currentTimeMillis()
+            val msg = e.message ?: "Drive チェックエラー"
+            lastError = msg
+            lastStatusLine = "エラー: $msg"
+            appendLog("ERROR: $msg")
+        } finally {
+            isBusyProcessing = false
+            updateNotification()
+        }
+    }
+
+    private fun stopLoopInternal() {
+        isRunning = false
+        isBusyProcessing = false
+        pollLoopJob?.cancel()
+        pollLoopJob = null
+        lastStatusLine = "オフライン"
+        appendLog("Live Bridge を停止しました")
     }
 
     private fun ensureNotificationChannel() {
@@ -202,14 +234,14 @@ class TerminalBridgeService : Service() {
                     "Terminal Live Bridge",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "LunarTerminal リアルタイム探索サーバー稼働中の通知"
+                    description = "LunarTerminal Drive 自動リアルタイム中継の稼働通知"
                 }
                 nm.createNotificationChannel(ch)
             }
         }
     }
 
-    private fun buildNotification(readOnly: Boolean): Notification {
+    private fun buildNotification(): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -222,22 +254,16 @@ class TerminalBridgeService : Service() {
             Intent(this, TerminalBridgeService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val modeText = if (readOnly) "読み取り専用" else "安全退避可"
-        val title = when (tunnelState) {
-            CloudflaredTunnelManager.TunnelState.CONNECTED -> "Live Bridge 接続中（$modeText）"
-            CloudflaredTunnelManager.TunnelState.STARTING -> "Live Bridge トンネル接続中..."
-            CloudflaredTunnelManager.TunnelState.ERROR -> "Live Bridge トンネルエラー"
-            CloudflaredTunnelManager.TunnelState.STOPPED -> "Live Bridge 待機中"
-        }
-        val subtitle = when {
-            publicTunnelUrl.isNotBlank() -> publicTunnelUrl
-            tunnelStatusMessage.isNotBlank() -> tunnelStatusMessage
-            else -> "タップして管理画面を開く"
+        val modeText = if (isReadOnly) "読み取り専用" else "安全退避可"
+        val title = if (isBusyProcessing) {
+            "Live Bridge 処理中...（$modeText）"
+        } else {
+            "Live Bridge 監視中（$modeText）"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_home_scripts)
             .setContentTitle(title)
-            .setContentText(subtitle)
+            .setContentText(lastStatusLine)
             .setOngoing(true)
             .setContentIntent(openIntent)
             .addAction(0, "停止する", stopIntent)
@@ -245,7 +271,8 @@ class TerminalBridgeService : Service() {
     }
 
     private fun updateNotification() {
+        if (!isRunning) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(isReadOnly))
+        nm.notify(NOTIFICATION_ID, buildNotification())
     }
 }

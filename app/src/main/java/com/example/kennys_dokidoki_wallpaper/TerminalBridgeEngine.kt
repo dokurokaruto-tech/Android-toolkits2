@@ -251,6 +251,7 @@ internal object TerminalBridgePrefs {
     private const val KEY_LIVE_PUBLIC_URL = "live_public_url"
     private const val KEY_LIVE_BIND_ALL = "live_bind_all"
     private const val KEY_LIVE_READ_ONLY = "live_read_only"
+    private const val KEY_LAST_LIVE_CMD_ID = "last_live_cmd_id"
 
     fun isBridgeEnabled(context: Context): Boolean =
         context.applicationContext
@@ -320,6 +321,19 @@ internal object TerminalBridgePrefs {
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_LIVE_READ_ONLY, readOnly)
+            .apply()
+    }
+
+    fun getLastLiveCmdId(context: Context): String =
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_LIVE_CMD_ID, "") ?: ""
+
+    fun setLastLiveCmdId(context: Context, cmdId: String) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_LIVE_CMD_ID, cmdId)
             .apply()
     }
 }
@@ -400,7 +414,7 @@ internal object TerminalBridgeEngine {
         return sum
     }
 
-    private suspend fun <T> withDriveTerminal(
+    internal suspend fun <T> withDriveTerminal(
         context: Context,
         block: suspend (accessToken: String, terminalFolderId: String) -> T
     ): T {
@@ -1165,7 +1179,7 @@ internal object TerminalBridgeEngine {
         }
     }
 
-    private suspend fun uploadOrOverwrite(
+    internal suspend fun uploadOrOverwrite(
         accessToken: String,
         folderId: String,
         fileName: String,
@@ -1203,7 +1217,7 @@ internal object TerminalBridgeEngine {
         }
     }
 
-    private fun encodeThumbnailJpeg(file: File, maxSide: Int): ByteArray? {
+    internal fun encodeThumbnailJpeg(file: File, maxSide: Int): ByteArray? {
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, opts)
