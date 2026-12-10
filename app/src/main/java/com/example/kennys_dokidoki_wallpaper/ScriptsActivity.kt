@@ -420,25 +420,6 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             orientation = LinearLayout.VERTICAL
         }
 
-        val btnCopyReady = TextView(this).apply {
-            text = "Gemini に準備完了を伝える文をコピー"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            background = roundedBg(colorAccentRed, 14)
-            setPadding(dp(16), dp(13), dp(16), dp(13))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-            setOnClickListener {
-                copyToClipboard("LunarTerminal Live Bridge", TerminalBridgeService.buildReadyMessage())
-                Toast.makeText(this@ScriptsActivity, "Gemini への合図メッセージをコピーしました", Toast.LENGTH_SHORT).show()
-            }
-        }
-        liveActionsBox.addView(btnCopyReady)
-
         val secondaryRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }

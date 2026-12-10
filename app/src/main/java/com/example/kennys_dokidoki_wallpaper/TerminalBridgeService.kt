@@ -109,10 +109,6 @@ class TerminalBridgeService : Service() {
             isReadOnly = readOnly
         }
 
-        fun buildReadyMessage(): String {
-            val modeLabel = if (isReadOnly) "読み取り専用（見るだけ）" else "安全退避を許可（.lunarterminal-trash）"
-            return "LunarTerminal の Live Bridge（Drive 自動リアルタイム中継・$modeLabel）をオンにしたよ！My digital record/terminal/inbox/live_cmd.json にリクエストを置いてくれれば10秒以内に画像・動画サムネや中身を返すから、整理を始めよう！"
-        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
