@@ -997,7 +997,7 @@ internal object VisualCloudSyncDialog {
                 val emptyHint = TextView(context).apply {
                     text = "タグ未設定（右上の「＋ タグを追加」から追加できます）"
                     textSize = 12f
-                    setTextColor(COLOR_TERTIARY)
+                    setTextColor(COLOR_SECONDARY)
                     setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
                 }
                 tagChipRow.addView(emptyHint)

@@ -371,10 +371,85 @@ internal object LunarTerminalUpdater {
         }.getOrNull()
     }
 
+    private const val COPY_WARN_CHAR_THRESHOLD = 20_000
+    private const val COPY_SHORT_HEAD_CHARS = 4_000
+    private const val COPY_SHORT_TAIL_CHARS = 4_000
+
+    private fun buildShortenedLog(raw: String): String {
+        val maxKeep = COPY_SHORT_HEAD_CHARS + COPY_SHORT_TAIL_CHARS
+        if (raw.length <= maxKeep) {
+            return raw
+        }
+        val omitted = raw.length - maxKeep
+        return buildString {
+            append(raw.take(COPY_SHORT_HEAD_CHARS))
+            appendLine()
+            appendLine("... (中略: ${omitted}文字を省略) ...")
+            append(raw.takeLast(COPY_SHORT_TAIL_CHARS))
+        }
+    }
+
+    private fun formatBuildErrorForGemini(body: String): String = buildString {
+        appendLine("Fix this issue")
+        appendLine()
+        appendLine("```")
+        appendLine(body)
+        appendLine("```")
+    }
+
     private fun copyTextForGemini(context: Context, label: String, text: String, toastMessage: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+        val ok = runCatching {
+            cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "テキストが大きすぎるためコピーできませんでした（短縮コピーをお試しください）", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun copyBuildErrorWithLengthGuard(context: Context, raw: String) {
+        val fullFormatted = formatBuildErrorForGemini(raw)
+        if (fullFormatted.length <= COPY_WARN_CHAR_THRESHOLD) {
+            copyTextForGemini(
+                context = context,
+                label = "LunarBuildError",
+                text = fullFormatted,
+                toastMessage = "ビルドエラー全文をコピーしました（${fullFormatted.length}文字）"
+            )
+            return
+        }
+        val shortFormatted = formatBuildErrorForGemini(buildShortenedLog(raw))
+        AlertDialog.Builder(context)
+            .setTitle("コピーする文章が長すぎます")
+            .setMessage(
+                "このエラーログは合計 ${fullFormatted.length} 文字あります。
+" +
+                    "長すぎるとチャット欄への貼り付けが重くなったり途切れたりする場合があります。
+
+" +
+                    "どちらの方法でコピーしますか？"
+            )
+            .setPositiveButton("すべてコピー (${fullFormatted.length}文字)") { _, _ ->
+                copyTextForGemini(
+                    context = context,
+                    label = "LunarBuildError",
+                    text = fullFormatted,
+                    toastMessage = "ビルドエラー全文をコピーしました（${fullFormatted.length}文字）"
+                )
+            }
+            .setNeutralButton("短くしてコピー (${shortFormatted.length}文字)") { _, _ ->
+                copyTextForGemini(
+                    context = context,
+                    label = "LunarBuildError",
+                    text = shortFormatted,
+                    toastMessage = "ビルドエラー短縮版（先頭＋末尾）をコピーしました（${shortFormatted.length}文字）"
+                )
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     suspend fun downloadApk(
@@ -1368,14 +1443,7 @@ internal object LunarTerminalUpdater {
         val btnCopyBuildError = makePillButton("エラーログをコピーしてGeminiへ送る", COLOR_DANGER, Color.WHITE).apply {
             setOnClickListener {
                 val raw = uiState.buildErrorLog.orEmpty()
-                val formatted = buildString {
-                    appendLine("Fix this issue")
-                    appendLine()
-                    appendLine("```")
-                    appendLine(raw.take(6000))
-                    appendLine("```")
-                }
-                copyTextForGemini(context, "LunarBuildError", formatted, "ビルドエラーをコピーしました（そのままチャットに貼れます）")
+                copyBuildErrorWithLengthGuard(context, raw)
             }
         }
         buildErrorCard.addView(btnCopyBuildError)
