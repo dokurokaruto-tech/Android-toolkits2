@@ -928,7 +928,7 @@ internal object VisualCloudDiffSync {
                     VisualSyncKind.PHONE_ONLY_THUMB,
                     VisualSyncKind.PHONE_ONLY_THREEJS -> VisualSyncAction.PHONE_TO_DRIVE
                     VisualSyncKind.MODIFIED_IMAGE -> item.defaultAction
-                    VisualSyncKind.METADATA_BUNDLE -> item.action
+                    VisualSyncKind.METADATA_BUNDLE -> item.defaultAction
                 }
             }
         }
@@ -1165,7 +1165,8 @@ internal object VisualCloudDiffSync {
                             title = "全画像インデックス・タグ・AIキャラチャット記録",
                             subtitle = metaSubtitle,
                             changeReasons = metaReasons,
-                            action = if (preferCloud) VisualSyncAction.DRIVE_TO_PHONE else VisualSyncAction.PHONE_TO_DRIVE
+                            action = if (preferCloud) VisualSyncAction.DRIVE_TO_PHONE else VisualSyncAction.PHONE_TO_DRIVE,
+                            defaultAction = if (preferCloud) VisualSyncAction.DRIVE_TO_PHONE else VisualSyncAction.PHONE_TO_DRIVE
                         )
                     )
                 }

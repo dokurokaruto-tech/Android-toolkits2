@@ -2,7 +2,15 @@ package com.example.kennys_dokidoki_wallpaper
 
 import android.app.Dialog
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -1727,24 +1735,26 @@ internal object VisualCloudSyncDialog {
 
             val topRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                gravity = Gravity.TOP
             }
 
             val thumbSize = (54 * dp).toInt()
             val thumbBox = FrameLayout(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(thumbSize, thumbSize).apply {
                     marginEnd = (12 * dp).toInt()
+                    topMargin = (2 * dp).toInt()
                 }
                 background = GradientDrawable().apply {
-                    cornerRadius = 10f * dp
+                    cornerRadius = 12f * dp
                     setColor(COLOR_ELEVATED)
                 }
                 clipToOutline = true
             }
             val tvThumbIcon = TextView(ctx).apply {
-                text = "🖼"
+                text = ""
                 textSize = 20f
                 gravity = Gravity.CENTER
+                visibility = View.GONE
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT
@@ -1762,41 +1772,60 @@ internal object VisualCloudSyncDialog {
 
             val textCol = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = (10 * dp).toInt()
-                }
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val statusBadgeRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
             val tvStatusDot = TextView(ctx).apply {
                 textSize = 11f
                 setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (8 * dp).toInt()
+                }
             }
+            val tvBadge = TextView(ctx).apply {
+                textSize = 11f
+                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+                setPadding((9 * dp).toInt(), (4 * dp).toInt(), (9 * dp).toInt(), (4 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            statusBadgeRow.addView(tvStatusDot)
+            statusBadgeRow.addView(tvBadge)
+
             val tvTitle = TextView(ctx).apply {
                 textSize = 14.5f
                 setTextColor(Color.WHITE)
                 setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-                setPadding(0, (1 * dp).toInt(), 0, 0)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(2f * dp, 1f)
+                setPadding(0, (4 * dp).toInt(), 0, 0)
             }
             val tvSub = TextView(ctx).apply {
                 textSize = 12f
                 setTextColor(COLOR_SECONDARY)
-                maxLines = 1
+                maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, (2 * dp).toInt(), 0, 0)
+                setLineSpacing(1.5f * dp, 1f)
+                setPadding(0, (3 * dp).toInt(), 0, 0)
             }
-            textCol.addView(tvStatusDot)
+            textCol.addView(statusBadgeRow)
             textCol.addView(tvTitle)
             textCol.addView(tvSub)
 
-            val tvBadge = TextView(ctx).apply {
-                textSize = 11.5f
-                setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
-                setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
-            }
             topRow.addView(thumbBox)
             topRow.addView(textCol)
-            topRow.addView(tvBadge)
             card.addView(topRow)
 
             val tvReasons = TextView(ctx).apply {
@@ -1972,6 +2001,15 @@ internal object VisualCloudSyncDialog {
                     }
                     holder.tvStatusDot.text = dotLabel
                     holder.tvStatusDot.setTextColor(dotColor)
+                    holder.tvTitle.ellipsize = if (
+                        item.kind == VisualSyncKind.METADATA_BUNDLE ||
+                        item.kind == VisualSyncKind.CLOUD_ONLY_THREEJS ||
+                        item.kind == VisualSyncKind.PHONE_ONLY_THREEJS
+                    ) {
+                        TextUtils.TruncateAt.END
+                    } else {
+                        TextUtils.TruncateAt.MIDDLE
+                    }
                     holder.tvTitle.text = item.title
                     holder.tvSub.text = item.subtitle
                     holder.tvBadge.text = badgeLabel
@@ -2106,12 +2144,156 @@ internal object VisualCloudSyncDialog {
             }
         }
 
+        private fun createStylishVectorIcon(kind: VisualSyncKind): Drawable = object : Drawable() {
+            private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1f * dp
+            }
+            private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+            }
+            private val rect = RectF()
+
+            override fun draw(canvas: Canvas) {
+                val w = bounds.width().toFloat()
+                val h = bounds.height().toFloat()
+                if (w <= 0f || h <= 0f) return
+                val r = 12f * dp
+                rect.set(0f, 0f, w, h)
+
+                val (bgStart, bgEnd, borderColor, accentColor) = when (kind) {
+                    VisualSyncKind.METADATA_BUNDLE -> intArrayOf(
+                        0xFF2D2218.toInt(), 0xFF17161C.toInt(), 0x55FF9F0A, 0xFFFFB340.toInt()
+                    )
+                    VisualSyncKind.CLOUD_ONLY_THREEJS,
+                    VisualSyncKind.PHONE_ONLY_THREEJS -> intArrayOf(
+                        0xFF142632.toInt(), 0xFF12161E.toInt(), 0x5564D2FF, 0xFF64D2FF.toInt()
+                    )
+                    else -> intArrayOf(
+                        0xFF24242A.toInt(), 0xFF17171C.toInt(), 0x33FFFFFF, 0xFF8E8E93.toInt()
+                    )
+                }
+
+                bgPaint.shader = LinearGradient(0f, 0f, w, h, bgStart, bgEnd, Shader.TileMode.CLAMP)
+                canvas.drawRoundRect(rect, r, r, bgPaint)
+                borderPaint.color = borderColor
+                rect.inset(0.5f * dp, 0.5f * dp)
+                canvas.drawRoundRect(rect, r, r, borderPaint)
+
+                // 24x24 SVG座標系をアイコン中央へスケーリング
+                val iconSize = minOf(w, h) * 0.54f
+                val scale = iconSize / 24f
+                val dx = (w - iconSize) * 0.5f
+                val dy = (h - iconSize) * 0.5f
+
+                canvas.save()
+                canvas.translate(dx, dy)
+                canvas.scale(scale, scale)
+                strokePaint.color = accentColor
+                strokePaint.strokeWidth = 1.85f
+
+                when (kind) {
+                    VisualSyncKind.METADATA_BUNDLE -> {
+                        // Lucide "layers" スタイルの3層メタデータベクターアイコン
+                        val topDiamond = Path().apply {
+                            moveTo(12f, 2.5f)
+                            lineTo(21.5f, 7.25f)
+                            lineTo(12f, 12f)
+                            lineTo(2.5f, 7.25f)
+                            close()
+                        }
+                        fillPaint.color = (accentColor and 0x00FFFFFF) or 0x33000000
+                        canvas.drawPath(topDiamond, fillPaint)
+                        canvas.drawPath(topDiamond, strokePaint)
+
+                        val midLayer = Path().apply {
+                            moveTo(2.5f, 12.25f)
+                            lineTo(12f, 17f)
+                            lineTo(21.5f, 12.25f)
+                        }
+                        canvas.drawPath(midLayer, strokePaint)
+
+                        val botLayer = Path().apply {
+                            moveTo(2.5f, 16.75f)
+                            lineTo(12f, 21.5f)
+                            lineTo(21.5f, 16.75f)
+                        }
+                        strokePaint.alpha = 185
+                        canvas.drawPath(botLayer, strokePaint)
+                        strokePaint.alpha = 255
+                    }
+                    VisualSyncKind.CLOUD_ONLY_THREEJS,
+                    VisualSyncKind.PHONE_ONLY_THREEJS -> {
+                        // 等角投影3Dキューブのワイヤーフレームベクターアイコン
+                        val hex = Path().apply {
+                            moveTo(12f, 2.5f)
+                            lineTo(20.5f, 7.3f)
+                            lineTo(20.5f, 16.7f)
+                            lineTo(12f, 21.5f)
+                            lineTo(3.5f, 16.7f)
+                            lineTo(3.5f, 7.3f)
+                            close()
+                        }
+                        fillPaint.color = (accentColor and 0x00FFFFFF) or 0x26000000
+                        canvas.drawPath(hex, fillPaint)
+                        canvas.drawPath(hex, strokePaint)
+
+                        val inner = Path().apply {
+                            moveTo(3.5f, 7.3f)
+                            lineTo(12f, 12f)
+                            lineTo(20.5f, 7.3f)
+                            moveTo(12f, 12f)
+                            lineTo(12f, 21.5f)
+                        }
+                        canvas.drawPath(inner, strokePaint)
+                    }
+                    else -> {
+                        // ミニマルなフレーム付きギャラリーベクターアイコン
+                        val frame = RectF(3f, 4f, 21f, 20f)
+                        canvas.drawRoundRect(frame, 2.5f, 2.5f, strokePaint)
+                        fillPaint.color = accentColor
+                        canvas.drawCircle(8.5f, 9f, 1.5f, fillPaint)
+                        val mtn = Path().apply {
+                            moveTo(4f, 18.5f)
+                            lineTo(10f, 12.5f)
+                            lineTo(14f, 16.5f)
+                            lineTo(16.5f, 14f)
+                            lineTo(20f, 17.5f)
+                        }
+                        canvas.drawPath(mtn, strokePaint)
+                    }
+                }
+                canvas.restore()
+            }
+
+            override fun setAlpha(alpha: Int) {
+                bgPaint.alpha = alpha
+                strokePaint.alpha = alpha
+                fillPaint.alpha = alpha
+            }
+
+            override fun setColorFilter(colorFilter: ColorFilter?) {
+                bgPaint.colorFilter = colorFilter
+                strokePaint.colorFilter = colorFilter
+                fillPaint.colorFilter = colorFilter
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        }
+
         private fun bindThumbnail(iv: ImageView, icon: TextView, item: VisualSyncItem) {
+            icon.visibility = View.GONE
             if (item.kind == VisualSyncKind.METADATA_BUNDLE) {
                 Glide.with(iv).clear(iv)
-                iv.setImageDrawable(null)
-                icon.text = "🗂"
-                icon.visibility = View.VISIBLE
+                iv.scaleType = ImageView.ScaleType.FIT_XY
+                iv.setImageDrawable(createStylishVectorIcon(item.kind))
                 return
             }
             if (item.kind == VisualSyncKind.CLOUD_ONLY_THREEJS || item.kind == VisualSyncKind.PHONE_ONLY_THREEJS) {
@@ -2122,22 +2304,20 @@ internal object VisualCloudSyncDialog {
                     null
                 }
                 if (thumbFile != null) {
-                    icon.visibility = View.GONE
+                    iv.scaleType = ImageView.ScaleType.CENTER_CROP
                     Glide.with(iv)
                         .load(thumbFile)
                         .centerCrop()
                         .into(iv)
                 } else {
                     Glide.with(iv).clear(iv)
-                    iv.setImageDrawable(null)
-                    icon.text = "🧊"
-                    icon.visibility = View.VISIBLE
+                    iv.scaleType = ImageView.ScaleType.FIT_XY
+                    iv.setImageDrawable(createStylishVectorIcon(item.kind))
                 }
                 return
             }
-            icon.text = "🖼"
             if (!item.localUri.isNullOrBlank()) {
-                icon.visibility = View.GONE
+                iv.scaleType = ImageView.ScaleType.CENTER_CROP
                 Glide.with(iv)
                     .load(Uri.parse(item.localUri))
                     .centerCrop()
@@ -2150,7 +2330,7 @@ internal object VisualCloudSyncDialog {
                     "https://www.googleapis.com/drive/v3/files/$fid?alt=media"
                 }
             if (!effectiveUrl.isNullOrBlank()) {
-                icon.visibility = View.GONE
+                iv.scaleType = ImageView.ScaleType.CENTER_CROP
                 val model: Any = if (!token.isNullOrBlank()) {
                     GlideUrl(
                         effectiveUrl,
@@ -2161,14 +2341,15 @@ internal object VisualCloudSyncDialog {
                 }
                 Glide.with(iv)
                     .load(model)
+                    .placeholder(createStylishVectorIcon(item.kind))
                     .override(480)
                     .centerCrop()
                     .into(iv)
                 return
             }
             Glide.with(iv).clear(iv)
-            iv.setImageDrawable(null)
-            icon.visibility = View.VISIBLE
+            iv.scaleType = ImageView.ScaleType.FIT_XY
+            iv.setImageDrawable(createStylishVectorIcon(item.kind))
         }
     }
 }
