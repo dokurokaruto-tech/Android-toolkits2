@@ -293,23 +293,26 @@ internal object VisualCloudSyncDialog {
             val addable = syncItems.filter { it.action != VisualSyncAction.SKIP && it.id !in queued }
             val downCount = addable.count { it.action == VisualSyncAction.DRIVE_TO_PHONE }
             val upCount = addable.count { it.action == VisualSyncAction.PHONE_TO_DRIVE }
-            val activeTotal = downCount + upCount
+            val trashCount = addable.count { it.action == VisualSyncAction.TRASH_DRIVE }
+            val activeTotal = downCount + upCount + trashCount
+            val trashSuffix = if (trashCount > 0) "  /  クラウド削除: ${trashCount}件" else ""
 
             if (running) {
                 executeBox.visibility = if (activeTotal > 0) View.VISIBLE else View.GONE
-                tvDockHint.text = "同期中に追加可能: 取得 ${downCount}件 / 保存 ${upCount}件"
+                tvDockHint.text = "同期中に追加可能: 取得 ${downCount}件 / 保存 ${upCount}件" +
+                    (if (trashCount > 0) " / 削除 ${trashCount}件" else "")
                 btnExecute.isEnabled = activeTotal > 0
                 btnExecute.alpha = 1f
                 btnExecute.text = "＋ キューへ追加 (${activeTotal}件)"
             } else if (isScanning) {
                 executeBox.visibility = View.VISIBLE
-                tvDockHint.text = "順次検出中 · 端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件"
+                tvDockHint.text = "順次検出中 · 端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件$trashSuffix"
                 btnExecute.isEnabled = false
                 btnExecute.alpha = 0.45f
                 btnExecute.text = if (activeTotal > 0) "スキャン完了待ち (${activeTotal}件検出)" else "スキャン中..."
             } else {
                 executeBox.visibility = View.VISIBLE
-                tvDockHint.text = "端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件"
+                tvDockHint.text = "端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件$trashSuffix"
                 btnExecute.isEnabled = activeTotal > 0
                 btnExecute.alpha = if (activeTotal > 0) 1f else 0.4f
                 btnExecute.text = if (activeTotal > 0) "${activeTotal}件の同期を実行" else "実行対象なし"
@@ -348,6 +351,7 @@ internal object VisualCloudSyncDialog {
         addPresetPill("自動判定（新しい方）", VisualSyncPreset.BIDIRECTIONAL)
         addPresetPill("クラウドを優先", VisualSyncPreset.PREFER_CLOUD)
         addPresetPill("この端末を優先", VisualSyncPreset.PREFER_DEVICE)
+        addPresetPill("端末に揃える（クラウド削除）", VisualSyncPreset.MIRROR_DEVICE)
         addPresetPill("すべてスキップ", VisualSyncPreset.CLEAR_ALL)
 
         fun makeStatChip(label: String, color: Int): TextView = TextView(context).apply {
@@ -465,11 +469,18 @@ internal object VisualCloudSyncDialog {
                 }
             }
 
-            // 部分結果でまだ1件も検出されていない間はローディングを維持（既存表示がある場合はそのまま）
-            if (scan.isPartial && mergedItems.isEmpty() && displayedItems.isEmpty()) {
-                scanLoadingBox.visibility = View.VISIBLE
-                tvScanLoadingMsg.text = scan.scanProgressText ?: "2ハッシュで照合中..."
-                tvSubtitle.text = scan.scanProgressText ?: "My digital record / user data を検査中..."
+            // スキャン途中(isPartial=true)でまだ0件の間は絶対に「完全一致」を表示しない
+            if (scan.isPartial && mergedItems.isEmpty()) {
+                tvEmpty.visibility = View.GONE
+                if (displayedItems.isEmpty()) {
+                    scanLoadingBox.visibility = View.VISIBLE
+                    tvScanLoadingMsg.text = scan.scanProgressText ?: "2ハッシュで照合中..."
+                    tvSubtitle.text = scan.scanProgressText ?: "My digital record / user data を検査中..."
+                } else {
+                    scanLoadingBox.visibility = View.GONE
+                    val tail = scan.scanProgressText ?: "最新状態を確認中..."
+                    tvSubtitle.text = "最新状態を確認中... · $tail"
+                }
                 updateDock()
                 return
             }
@@ -606,6 +617,7 @@ internal object VisualCloudSyncDialog {
                 tvScanLoadingMsg.text = "Google Drive と照合中..."
                 tvSubtitle.text = "My digital record / user data を検査中..."
             } else {
+                tvEmpty.visibility = View.GONE
                 tvSubtitle.text = "最新状態を確認中..."
             }
             updateDock()
@@ -647,17 +659,33 @@ internal object VisualCloudSyncDialog {
                 runScan()
             }
         }
+        fun launchSyncQueue(toQueue: List<VisualSyncItem>) {
+            val wasRunning = VisualCloudDiffSync.isSyncRunning()
+            val added = VisualCloudDiffSync.startBackgroundSync(context, toQueue)
+            if (added && wasRunning) {
+                Toast.makeText(context, "${toQueue.size}件を同期キューへ追加しました", Toast.LENGTH_SHORT).show()
+                renderActiveSyncUi(VisualCloudDiffSync.sessionState.value)
+            }
+        }
+
         btnExecute.setOnClickListener {
             val queued = VisualCloudDiffSync.queuedKeys()
             val toQueue = syncItems.filter { it.action != VisualSyncAction.SKIP && it.id !in queued }
             if (toQueue.isEmpty()) {
                 return@setOnClickListener
             }
-            val wasRunning = VisualCloudDiffSync.isSyncRunning()
-            val added = VisualCloudDiffSync.startBackgroundSync(context, toQueue)
-            if (added && wasRunning) {
-                Toast.makeText(context, "${toQueue.size}件を同期キューへ追加しました", Toast.LENGTH_SHORT).show()
-                renderActiveSyncUi(VisualCloudDiffSync.sessionState.value)
+            val trashCount = toQueue.count { it.action == VisualSyncAction.TRASH_DRIVE }
+            if (trashCount > 0) {
+                android.app.AlertDialog.Builder(context)
+                    .setTitle("クラウド上のファイルを削除")
+                    .setMessage("選択したクラウド側の ${trashCount} 件を Google Drive のゴミ箱へ移動します。よろしいですか？")
+                    .setPositiveButton("実行する") { _, _ ->
+                        launchSyncQueue(toQueue)
+                    }
+                    .setNegativeButton("キャンセル", null)
+                    .show()
+            } else {
+                launchSyncQueue(toQueue)
             }
         }
 
@@ -1049,6 +1077,7 @@ internal object VisualCloudSyncDialog {
                     Triple("↑ 端末で上書き", "↑ 上書き", COLOR_UPLOAD)
                 item.action == VisualSyncAction.DRIVE_TO_PHONE -> Triple("↓ 端末へ取得", "↓ 取得", COLOR_CLOUD)
                 item.action == VisualSyncAction.PHONE_TO_DRIVE -> Triple("↑ クラウドへ保存", "↑ 保存", COLOR_UPLOAD)
+                item.action == VisualSyncAction.TRASH_DRIVE -> Triple("× クラウド削除", "× 削除", COLOR_DANGER)
                 else -> Triple("スキップ", "SKIP", COLOR_SECONDARY)
             }
 
@@ -1082,7 +1111,9 @@ internal object VisualCloudSyncDialog {
 
                     val isBidirectional = item.kind == VisualSyncKind.MODIFIED_IMAGE ||
                         item.kind == VisualSyncKind.METADATA_BUNDLE
-                    if (isBidirectional && !isQueued) {
+                    val isCloudOnlyDeletable = item.kind == VisualSyncKind.CLOUD_ONLY_IMAGE ||
+                        item.kind == VisualSyncKind.CLOUD_ONLY_THREEJS
+                    if ((isBidirectional || isCloudOnlyDeletable) && !isQueued) {
                         holder.choiceRow.visibility = View.VISIBLE
                         fun styleChip(tv: TextView, selected: Boolean, activeColor: Int) {
                             tv.setTextColor(if (selected) Color.WHITE else COLOR_SECONDARY)
@@ -1091,19 +1122,40 @@ internal object VisualCloudSyncDialog {
                                 setColor(if (selected) activeColor else COLOR_ELEVATED)
                             }
                         }
-                        styleChip(holder.btnUseCloud, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_SUCCESS)
-                        styleChip(holder.btnUsePhone, item.action == VisualSyncAction.PHONE_TO_DRIVE, COLOR_ACCENT)
-                        styleChip(holder.btnUseSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
-
-                        holder.btnUseCloud.setOnClickListener {
-                            item.action = VisualSyncAction.DRIVE_TO_PHONE
-                            notifyItemChanged(position)
-                            onChanged()
-                        }
-                        holder.btnUsePhone.setOnClickListener {
-                            item.action = VisualSyncAction.PHONE_TO_DRIVE
-                            notifyItemChanged(position)
-                            onChanged()
+                        if (isBidirectional) {
+                            holder.btnUseCloud.text = "クラウドを採用"
+                            holder.btnUsePhone.text = "端末を採用"
+                            holder.btnUseSkip.text = "スキップ"
+                            styleChip(holder.btnUseCloud, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_SUCCESS)
+                            styleChip(holder.btnUsePhone, item.action == VisualSyncAction.PHONE_TO_DRIVE, COLOR_ACCENT)
+                            styleChip(holder.btnUseSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
+                            holder.btnUseCloud.setOnClickListener {
+                                item.action = VisualSyncAction.DRIVE_TO_PHONE
+                                notifyItemChanged(position)
+                                onChanged()
+                            }
+                            holder.btnUsePhone.setOnClickListener {
+                                item.action = VisualSyncAction.PHONE_TO_DRIVE
+                                notifyItemChanged(position)
+                                onChanged()
+                            }
+                        } else {
+                            holder.btnUseCloud.text = "↓ 端末へ取得"
+                            holder.btnUsePhone.text = "× クラウド削除"
+                            holder.btnUseSkip.text = "スキップ"
+                            styleChip(holder.btnUseCloud, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_SUCCESS)
+                            styleChip(holder.btnUsePhone, item.action == VisualSyncAction.TRASH_DRIVE, COLOR_DANGER)
+                            styleChip(holder.btnUseSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
+                            holder.btnUseCloud.setOnClickListener {
+                                item.action = VisualSyncAction.DRIVE_TO_PHONE
+                                notifyItemChanged(position)
+                                onChanged()
+                            }
+                            holder.btnUsePhone.setOnClickListener {
+                                item.action = VisualSyncAction.TRASH_DRIVE
+                                notifyItemChanged(position)
+                                onChanged()
+                            }
                         }
                         holder.btnUseSkip.setOnClickListener {
                             item.action = VisualSyncAction.SKIP

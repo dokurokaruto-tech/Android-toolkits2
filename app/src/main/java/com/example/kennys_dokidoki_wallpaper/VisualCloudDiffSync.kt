@@ -32,6 +32,7 @@ internal enum class VisualSyncPreset {
     BIDIRECTIONAL,
     PREFER_CLOUD,
     PREFER_DEVICE,
+    MIRROR_DEVICE,
     CLEAR_ALL
 }
 
@@ -48,6 +49,7 @@ internal enum class VisualSyncKind {
 internal enum class VisualSyncAction {
     DRIVE_TO_PHONE,
     PHONE_TO_DRIVE,
+    TRASH_DRIVE,
     SKIP
 }
 
@@ -108,6 +110,7 @@ internal data class VisualSyncItem(
         VisualSyncKind.CLOUD_ONLY_IMAGE,
         VisualSyncKind.CLOUD_ONLY_THREEJS -> listOf(
             VisualSyncAction.DRIVE_TO_PHONE,
+            VisualSyncAction.TRASH_DRIVE,
             VisualSyncAction.SKIP
         )
         VisualSyncKind.PHONE_ONLY_IMAGE,
@@ -154,6 +157,7 @@ internal data class VisualSyncExecResult(
     val uploadedThumbs: Int = 0,
     val downloadedThreeJs: Int = 0,
     val uploadedThreeJs: Int = 0,
+    val trashedCloud: Int = 0,
     val failed: Int = 0
 )
 
@@ -293,6 +297,7 @@ internal object VisualCloudDiffSync {
                 var totalUp = 0
                 var totalDownThreeJs = 0
                 var totalUpThreeJs = 0
+                var totalTrashed = 0
                 var totalFail = 0
                 var anyMetaRestored = false
                 var anyMetaUploaded = false
@@ -309,6 +314,7 @@ internal object VisualCloudDiffSync {
                         totalUp += res.uploadedImages
                         totalDownThreeJs += res.downloadedThreeJs
                         totalUpThreeJs += res.uploadedThreeJs
+                        totalTrashed += res.trashedCloud
                         totalFail += res.failed
                         anyMetaRestored = anyMetaRestored || res.metadataRestored
                         anyMetaUploaded = anyMetaUploaded || res.metadataUploaded
@@ -327,6 +333,9 @@ internal object VisualCloudDiffSync {
                         }
                         if (totalUpdated > 0) {
                             append(" / メタ反映 ${totalUpdated}件")
+                        }
+                        if (totalTrashed > 0) {
+                            append(" / クラウド削除 ${totalTrashed}件")
                         }
                         if (anyMetaRestored) {
                             append(" / メタデータ復元")
@@ -823,6 +832,15 @@ internal object VisualCloudDiffSync {
                     VisualSyncKind.PHONE_ONLY_THREEJS -> VisualSyncAction.PHONE_TO_DRIVE
                     VisualSyncKind.CLOUD_ONLY_IMAGE,
                     VisualSyncKind.CLOUD_ONLY_THREEJS -> VisualSyncAction.SKIP
+                }
+                VisualSyncPreset.MIRROR_DEVICE -> when (item.kind) {
+                    VisualSyncKind.METADATA_BUNDLE,
+                    VisualSyncKind.MODIFIED_IMAGE,
+                    VisualSyncKind.PHONE_ONLY_IMAGE,
+                    VisualSyncKind.PHONE_ONLY_THUMB,
+                    VisualSyncKind.PHONE_ONLY_THREEJS -> VisualSyncAction.PHONE_TO_DRIVE
+                    VisualSyncKind.CLOUD_ONLY_IMAGE,
+                    VisualSyncKind.CLOUD_ONLY_THREEJS -> VisualSyncAction.TRASH_DRIVE
                 }
                 VisualSyncPreset.BIDIRECTIONAL -> when (item.kind) {
                     VisualSyncKind.CLOUD_ONLY_IMAGE,
@@ -1942,8 +1960,58 @@ internal object VisualCloudDiffSync {
             }
         }
 
-        // 6. 分離軽量メタデータ (visual_meta_latest.json) を2ハッシュ付きで最新化
-        if (downloadedImages > 0 || updatedImages > 0 || uploadedImages > 0 || metadataUploaded || metadataRestored) {
+        // 6. クラウド側ファイルの削除（Google Drive のゴミ箱へ移動）
+        val cloudToTrash = items.filter {
+            it.action == VisualSyncAction.TRASH_DRIVE && !it.driveFileId.isNullOrBlank()
+        }
+        var trashedCloud = 0
+        if (cloudToTrash.isNotEmpty()) {
+            tracker?.startPhase("クラウドの不要ファイルを削除中", cloudToTrash.size)
+            var activeToken = runCatching {
+                DriveSessionCache.acquire(app, url, token).accessToken
+            }.getOrNull()
+            for ((idx, item) in cloudToTrash.withIndex()) {
+                val fileId = item.driveFileId.orEmpty()
+                val label = "× ${item.title.take(32)}"
+                tracker?.taskStarted(label, item.id)
+                onProgress("クラウドから削除中 (${idx + 1} / ${cloudToTrash.size})...")
+                var ok = false
+                if (!activeToken.isNullOrBlank() && fileId.isNotBlank()) {
+                    ok = try {
+                        GoogleDriveClient.trashFileDirect(activeToken, fileId)
+                        true
+                    } catch (exc: IOException) {
+                        if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                            DriveSessionCache.invalidate(app)
+                            activeToken = runCatching {
+                                DriveSessionCache.acquire(app, url, token, SessionFetchMode.FORCE_REFRESH).accessToken
+                            }.getOrNull()
+                            if (!activeToken.isNullOrBlank()) {
+                                runCatching {
+                                    GoogleDriveClient.trashFileDirect(activeToken, fileId)
+                                    true
+                                }.getOrDefault(false)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                if (ok) {
+                    trashedCloud++
+                } else {
+                    failed++
+                }
+                tracker?.taskFinished(label, item.id, success = ok)
+            }
+        }
+
+        // 7. 分離軽量メタデータ (visual_meta_latest.json) を2ハッシュ付きで最新化
+        if (downloadedImages > 0 || updatedImages > 0 || uploadedImages > 0 || trashedCloud > 0 || metadataUploaded || metadataRestored) {
             runCatching {
                 onProgress("2ハッシュメタデータ (visual_meta_latest.json) を更新中...")
                 uploadVisualMetaJsonDirect(app, url, token)
@@ -1959,6 +2027,7 @@ internal object VisualCloudDiffSync {
             uploadedThumbs = uploadedThumbs,
             downloadedThreeJs = downloadedThreeJs,
             uploadedThreeJs = uploadedThreeJs,
+            trashedCloud = trashedCloud,
             failed = failed
         )
     }
