@@ -1138,7 +1138,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
                 if (!silent) {
                     Toast.makeText(
                         this@ScriptsActivity,
-                        "スクリプト同期完了（全 ${res.totalScripts} 件 / 更新 ${res.downloadedCount} 件）",
+                        res.message.ifBlank { "スクリプト同期完了（${res.syncedCount} 件）" },
                         Toast.LENGTH_SHORT
                     ).show()
                 }

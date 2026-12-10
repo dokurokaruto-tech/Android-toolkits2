@@ -578,7 +578,7 @@ internal object TerminalBridgeEngine {
         onProgress(70, "Google Drive へ送信中 (${TerminalBridgePolicy.formatBytes(payloadBytes.size.toLong())})...")
 
         var uploadedParts = 1
-        val drivePathLabel: String
+        var drivePathLabel = ""
         withDriveTerminal(context) { accessToken, terminalId ->
             val indexFolderId = GoogleDriveClient.ensureSubfolderDirect(
                 accessToken = accessToken,
