@@ -22,6 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -1806,17 +1807,20 @@ internal object VisualCloudDiffSync {
             it.kind == VisualSyncKind.METADATA_BUNDLE && it.action == VisualSyncAction.DRIVE_TO_PHONE
         }
         if (restoreMeta) {
-            tracker?.startPhase("タグ・全画像・チャット記録を復元中", 1)
+            tracker?.startPhase("タグ・指示書・メタデータを復元中", 1)
             tracker?.taskStarted("メタデータ復元", metaItem?.id)
-            onProgress("クラウドから全画像・タグ・チャット記録を復元中...")
-            val report = DriveBackupSync.fullVaultRestore(app) { msg ->
-                tracker?.updateDetail(msg)
-                onProgress(msg)
+            onProgress("クラウドからタグ・指示書・メタデータを高速復元中...")
+            val ok = runCatching {
+                restoreMetadataBundleFast(app, url, token) { msg ->
+                    tracker?.updateDetail(msg)
+                    onProgress(msg)
+                }
+            }.getOrDefault(false)
+            metadataRestored = ok
+            if (!ok) {
+                failed++
             }
-            metadataRestored = report.metadataRestored
-            downloadedImages += report.downloadedImages
-            failed += report.failedMediaCount
-            tracker?.taskFinished("メタデータ復元", metaItem?.id, success = report.metadataRestored)
+            tracker?.taskFinished("メタデータ復元", metaItem?.id, success = ok)
         }
 
         // 1.5. 個別画像のメタデータ差分をクラウド→端末へ上書き反映
@@ -2330,9 +2334,10 @@ internal object VisualCloudDiffSync {
             }
         }
 
-        // 7. 分離軽量メタデータ (visual_meta_latest.json) を2ハッシュ付きで最新化
-        if (downloadedImages > 0 || updatedImages > 0 || uploadedImages > 0 || trashedCloud > 0 || metadataUploaded || metadataRestored) {
+        // 7. 分離軽量メタデータ (visual_meta_latest.json) を2ハッシュ付きで最新化（クラウド→端末のメタ復元のみでは再送信しない）
+        if (downloadedImages > 0 || updatedImages > 0 || uploadedImages > 0 || trashedCloud > 0 || metadataUploaded) {
             runCatching {
+                tracker?.updateDetail("2ハッシュメタデータ (visual_meta_latest.json) を更新中...")
                 onProgress("2ハッシュメタデータ (visual_meta_latest.json) を更新中...")
                 uploadVisualMetaJsonDirect(app, url, token)
             }
@@ -2384,6 +2389,155 @@ internal object VisualCloudDiffSync {
             onBytesRead(bytes.size.toLong())
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * メタデータ（タグ・キャラ指示書・チャット等）を全画像実体スキャンなしで高速復元する。
+     * 1) スキャン時に保存済みのスナップショットキャッシュを再利用（再DLなし）
+     * 2) 画像数・チャット数が一致しタグ/指示書のみ差分がある場合は TagManager のみ直接反映（約0.1秒）
+     * 3) それ以外は BackupManager.importBackup のみ実行し、1,125枚の欠損実体チェックをスキップ
+     */
+    private suspend fun restoreMetadataBundleFast(
+        app: Context,
+        gasUrl: String,
+        gasToken: String,
+        onDetail: (String) -> Unit
+    ): Boolean {
+        onDetail("最新メタデータを読み込み中...")
+        val cachedFile = syncCacheFile(app, SNAPSHOT_CACHE_FILE_NAME)
+        val rawJson = if (cachedFile.isFile && cachedFile.length() > 0L) {
+            runCatching { cachedFile.readText(Charsets.UTF_8) }.getOrNull()
+        } else {
+            null
+        }?.takeIf { it.isNotBlank() } ?: run {
+            onDetail("Google Drive から最新メタデータを取得中...")
+            GoogleDriveClient.downloadBackupJson(gasUrl, gasToken)
+        }
+        if (rawJson.isBlank()) {
+            return false
+        }
+
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
+        val cloudCounts = parseCloudMetadataCounts(root)
+        val localImgCount = DataManager.allImages.size
+        val localChatCount = countLocalChatFiles(app)
+        val tagObj = root.optJSONObject("tag_manager")
+
+        val isTagPromptOnlyDiff = tagObj != null &&
+            (cloudCounts.imageCount == 0 || cloudCounts.imageCount == localImgCount) &&
+            cloudCounts.chatCount == localChatCount
+
+        if (isTagPromptOnlyDiff) {
+            onDetail("タグ・キャラ指示書のみ超高速反映中...")
+            applyTagManagerJsonFast(app, tagObj!!)
+            return true
+        }
+
+        onDetail("全メタデータ（タグ・チャット・設定）を反映中...")
+        val ok = BackupManager.importBackup(app, ByteArrayInputStream(rawJson.toByteArray(Charsets.UTF_8)))
+        if (!ok) {
+            return false
+        }
+        TagManager.loadTags(app, forceReload = true)
+        DataManager.loadData(app, forceReload = true)
+        PromptCardManager.loadCards(app)
+        PresetManager.loadPresets(app)
+        BackupManager.initializeLastKnownCounts(app)
+        TagManager.resurrectHiddenTags(app)
+        return true
+    }
+
+    private fun applyTagManagerJsonFast(app: Context, tagObj: JSONObject) {
+        TagManager.loadTags(app)
+        val catsArr = tagObj.optJSONArray("categories")
+        if (catsArr != null) {
+            val newCats = ArrayList<TagCategory>(catsArr.length())
+            for (i in 0 until catsArr.length()) {
+                val cObj = catsArr.optJSONObject(i) ?: continue
+                val name = cObj.optString("name", "").trim()
+                if (name.isEmpty()) continue
+                val tagsArr = cObj.optJSONArray("tags")
+                val tagList = mutableListOf<String>()
+                if (tagsArr != null) {
+                    for (j in 0 until tagsArr.length()) {
+                        val t = tagsArr.optString(j, "").trim()
+                        if (t.isNotEmpty() && t !in tagList) {
+                            tagList.add(t)
+                        }
+                    }
+                }
+                newCats.add(TagCategory(name, tagList))
+            }
+            if (newCats.isNotEmpty()) {
+                TagManager.categories.clear()
+                TagManager.categories.addAll(newCats)
+            }
+        }
+
+        val promptsObj = tagObj.optJSONObject("prompts")
+        if (promptsObj != null) {
+            TagManager.tagPromptVariants.clear()
+            val keys = promptsObj.keys()
+            while (keys.hasNext()) {
+                val tag = keys.next()
+                val rawVal = promptsObj.opt(tag) ?: continue
+                val list = mutableListOf<TagPromptVariant>()
+                when (rawVal) {
+                    is JSONArray -> {
+                        for (i in 0 until rawVal.length()) {
+                            val vObj = rawVal.optJSONObject(i) ?: continue
+                            val vName = vObj.optString("name", "").trim().ifEmpty { "オリジナル" }
+                            val vText = vObj.optString("text", "")
+                            if (vText.isNotBlank()) {
+                                list.add(TagPromptVariant(vName, vText))
+                            }
+                        }
+                    }
+                    is String -> {
+                        if (rawVal.isNotBlank()) {
+                            list.add(TagPromptVariant("オリジナル", rawVal))
+                        }
+                    }
+                }
+                if (list.isNotEmpty()) {
+                    TagManager.tagPromptVariants[tag] = list
+                }
+            }
+        }
+
+        val remoteIdsObj = tagObj.optJSONObject("remote_ids")
+        if (remoteIdsObj != null) {
+            TagManager.tagRemoteCardIds.clear()
+            val keys = remoteIdsObj.keys()
+            while (keys.hasNext()) {
+                val tag = keys.next()
+                val rid = remoteIdsObj.optString(tag, "").trim()
+                if (rid.isNotEmpty()) {
+                    TagManager.tagRemoteCardIds[tag] = rid
+                }
+            }
+        }
+
+        val impliedObj = tagObj.optJSONObject("implied_tags")
+        if (impliedObj != null) {
+            TagManager.impliedTagsMap.clear()
+            val keys = impliedObj.keys()
+            while (keys.hasNext()) {
+                val tag = keys.next()
+                val arr = impliedObj.optJSONArray(tag) ?: continue
+                val set = LinkedHashSet<String>()
+                for (i in 0 until arr.length()) {
+                    val t = arr.optString(i, "").trim()
+                    if (t.isNotEmpty()) set.add(t)
+                }
+                if (set.isNotEmpty()) {
+                    TagManager.impliedTagsMap[tag] = set
+                }
+            }
+        }
+
+        TagManager.saveTags(app)
+        TagManager.resurrectHiddenTags(app)
     }
 
     /** Drive API v3 直接アップロードを優先し、失敗時のみ GAS へフォールバックする */
