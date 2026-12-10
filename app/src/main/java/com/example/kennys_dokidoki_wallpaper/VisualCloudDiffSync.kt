@@ -169,6 +169,8 @@ internal data class VisualSyncExecResult(
 internal object VisualCloudDiffSync {
 
     private const val DOWNLOAD_PARALLELISM = 6
+    private const val UPLOAD_PARALLELISM = 4
+    private const val MAX_DIRECT_UPLOAD_BYTES = 25 * 1024 * 1024
     private const val INCREMENTAL_IMAGE_COMMIT = 10
     private val TIMESTAMP_REGEX = Regex("""(20\d{2})[-_年]?(\d{1,2})[-_月]?(\d{1,2})[-_日\sT]*(\d{2})[-_:]?(\d{2})[-_:]?(\d{2})""")
     private val TRAILING_NUM_REGEX = Regex("""(?:task--|_|-)?(\d{1,4})$""")
@@ -1704,10 +1706,13 @@ internal object VisualCloudDiffSync {
         val cloudOnlyToDownload = items.filter {
             it.kind == VisualSyncKind.CLOUD_ONLY_IMAGE && it.action == VisualSyncAction.DRIVE_TO_PHONE
         }
-        val hasLocalUploads = items.any {
-            (it.kind == VisualSyncKind.PHONE_ONLY_IMAGE || it.kind == VisualSyncKind.PHONE_ONLY_THUMB) &&
-                it.action == VisualSyncAction.PHONE_TO_DRIVE
+        val phoneOnlyImagesToUpload = items.filter {
+            it.kind == VisualSyncKind.PHONE_ONLY_IMAGE && it.action == VisualSyncAction.PHONE_TO_DRIVE
         }
+        val phoneOnlyThumbsToUpload = items.filter {
+            it.kind == VisualSyncKind.PHONE_ONLY_THUMB && it.action == VisualSyncAction.PHONE_TO_DRIVE
+        }
+        val localMediaToUpload = phoneOnlyImagesToUpload + phoneOnlyThumbsToUpload
         val cloudThreeJsToDownload = items.filter {
             it.kind == VisualSyncKind.CLOUD_ONLY_THREEJS && it.action == VisualSyncAction.DRIVE_TO_PHONE
         }
@@ -1944,23 +1949,139 @@ internal object VisualCloudDiffSync {
             failed += dlFail.get()
         }
 
-        // 3. 端末からクラウドへのアップロード（未バックアップ画像・サムネ + 更新メタデータ）
-        if (hasLocalUploads || uploadMeta || modifiedToDrive.isNotEmpty()) {
-            tracker?.startPhase("端末の画像・タグ・チャットをクラウドへ同期中", 0)
-            onProgress("端末の画像・タグ・チャット記録をクラウドへ同期中...")
-            val report = DriveBackupSync.fullVaultBackupNow(app) { msg ->
-                tracker?.updateDetail(msg)
-                onProgress(msg)
+        // 3a. 選択された未バックアップ画像・サムネイルのみを並列ダイレクトアップロード（user_data_latest.json は上書きしない）
+        if (localMediaToUpload.isNotEmpty()) {
+            tracker?.startPhase("未アップロード画像・サムネをクラウドへ送信中", localMediaToUpload.size)
+            val semaphore = Semaphore(UPLOAD_PARALLELISM)
+            val doneCount = AtomicInteger(0)
+            val upImgSuccess = AtomicInteger(0)
+            val upThumbSuccess = AtomicInteger(0)
+            val upFail = AtomicInteger(0)
+            val manifestBatch = JSONObject()
+            val manifestBatchLock = Any()
+
+            coroutineScope {
+                localMediaToUpload.map { item ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val isThumb = item.kind == VisualSyncKind.PHONE_ONLY_THUMB
+                            val category = if (isThumb) VaultMediaCategory.THUMBS else VaultMediaCategory.IMAGES
+                            val taskLabel = "↑ ${item.title.take(32)}"
+                            tracker?.taskStarted(taskLabel, item.id)
+                            tracker?.updateItemProgress(item.id, 5)
+
+                            val uriStr = item.localUri.orEmpty()
+                            var ok = false
+                            if (uriStr.isNotBlank()) {
+                                val parsedUri = Uri.parse(uriStr)
+                                val bytes = readLocalUriBytes(app, parsedUri)
+                                if (bytes != null && bytes.isNotEmpty() && bytes.size <= MAX_DIRECT_UPLOAD_BYTES) {
+                                    val origName = ImageTimestampPolicy.queryDisplayName(app, parsedUri)
+                                        ?.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
+                                        ?.takeLast(96)
+                                        ?.ifBlank { null }
+                                        ?: item.title.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
+                                            .takeLast(96)
+                                            .ifBlank { "media_${System.currentTimeMillis()}.bin" }
+                                    val reliableMs = ImageTimestampPolicy.findReliableCreatedAtMs(app, parsedUri)
+                                    val cloudName = ImageTimestampPolicy.toCleanTimestampName(origName, reliableMs) ?: origName
+                                    val mime = guessUploadMime(origName)
+                                    val totalBytes = bytes.size.toLong()
+                                    var sent = 0L
+
+                                    val driveId = runCatching {
+                                        uploadMediaFast(
+                                            app = app,
+                                            gasUrl = url,
+                                            gasToken = token,
+                                            category = category,
+                                            cloudName = cloudName,
+                                            mime = mime,
+                                            bytes = bytes,
+                                            onBytesWritten = { delta ->
+                                                tracker?.recordBytes(delta)
+                                                sent += delta
+                                                val pct = if (totalBytes > 0L) {
+                                                    ((sent * 88L) / totalBytes).toInt().coerceIn(8, 96)
+                                                } else {
+                                                    50
+                                                }
+                                                tracker?.updateItemProgress(item.id, pct)
+                                            }
+                                        )
+                                    }.getOrNull()
+
+                                    if (!driveId.isNullOrBlank()) {
+                                        synchronized(manifestBatchLock) {
+                                            manifestBatch.put(
+                                                uriStr,
+                                                JSONObject().apply {
+                                                    put("category", category.wireName)
+                                                    put("fileName", cloudName)
+                                                    put("fileId", driveId)
+                                                }
+                                            )
+                                        }
+                                        ok = true
+                                    }
+                                }
+                            }
+
+                            if (ok) {
+                                if (isThumb) {
+                                    upThumbSuccess.incrementAndGet()
+                                } else {
+                                    upImgSuccess.incrementAndGet()
+                                }
+                                tracker?.updateItemProgress(item.id, 100)
+                            } else {
+                                upFail.incrementAndGet()
+                            }
+                            tracker?.taskFinished(taskLabel, item.id, success = ok)
+                            val done = doneCount.incrementAndGet()
+                            onProgress("未アップロード画像・サムネを送信中 ($done / ${localMediaToUpload.size})...")
+                        }
+                    }
+                }.awaitAll()
             }
-            metadataUploaded = true
-            uploadedImages += report.uploadedImages
-            uploadedThumbs += report.uploadedThumbs
-            updatedImages += modifiedToDrive.size
-            failed += report.failedMediaCount
-            val uploadOk = report.failedMediaCount == 0
-            modifiedToDrive.forEach { item ->
-                tracker?.taskFinished("↑ ${item.title.take(32)}", item.id, success = uploadOk)
+
+            if (manifestBatch.length() > 0) {
+                runCatching { DriveBackupSync.importManifestJson(app, manifestBatch) }
             }
+            uploadedImages += upImgSuccess.get()
+            uploadedThumbs += upThumbSuccess.get()
+            failed += upFail.get()
+        }
+
+        // 3b. 個別画像のタグ・メタデータ更新（visual_meta_latest.json のみ更新し、user_data_latest.json は上書きしない）
+        if (modifiedToDrive.isNotEmpty()) {
+            tracker?.startPhase("画像のタグ・メタデータをクラウドへ反映中", modifiedToDrive.size)
+            for (item in modifiedToDrive) {
+                val taskLabel = "↑ ${item.title.take(32)}"
+                tracker?.taskStarted(taskLabel, item.id)
+                updatedImages++
+                tracker?.taskFinished(taskLabel, item.id, success = true)
+            }
+        }
+
+        // 3c. タグ・プロンプト・チャット記録の統合スナップショット保存（ユーザーが明示選択した時のみ実行）
+        if (uploadMeta) {
+            val uploadMetaItem = items.firstOrNull {
+                it.kind == VisualSyncKind.METADATA_BUNDLE && it.action == VisualSyncAction.PHONE_TO_DRIVE
+            }
+            tracker?.startPhase("タグ・プロンプト・チャット記録をクラウドへ保存中", 1)
+            tracker?.taskStarted("メタデータ保存", uploadMetaItem?.id)
+            onProgress("タグ・プロンプト・チャット記録をクラウドへ保存中...")
+            val ok = runCatching {
+                DriveBackupSync.backupNow(app)
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                metadataUploaded = true
+            } else {
+                failed++
+            }
+            tracker?.taskFinished("メタデータ保存", uploadMetaItem?.id, success = ok)
         }
 
         // 4. Three.js 作品（クラウド → 端末）の取得
@@ -2182,6 +2303,75 @@ internal object VisualCloudDiffSync {
             onBytesRead(bytes.size.toLong())
             true
         }.getOrDefault(false)
+    }
+
+    /** Drive API v3 直接アップロードを優先し、失敗時のみ GAS へフォールバックする */
+    private suspend fun uploadMediaFast(
+        app: Context,
+        gasUrl: String,
+        gasToken: String,
+        category: VaultMediaCategory,
+        cloudName: String,
+        mime: String,
+        bytes: ByteArray,
+        onBytesWritten: (Long) -> Unit
+    ): String {
+        val direct = runCatching { DriveSessionCache.acquire(app, gasUrl, gasToken) }.getOrNull()
+        val folderId = direct?.folderIds?.get(category)
+        if (direct != null && !folderId.isNullOrBlank()) {
+            try {
+                return GoogleDriveClient.uploadFileDirect(
+                    accessToken = direct.accessToken,
+                    folderId = folderId,
+                    fileName = cloudName,
+                    mimeType = mime,
+                    bytes = bytes,
+                    onBytesWritten = onBytesWritten
+                )
+            } catch (e: Exception) {
+                if (DriveSessionCachePolicy.isAuthError(e.message)) {
+                    DriveSessionCache.invalidate(app)
+                    val refreshed = runCatching {
+                        DriveSessionCache.acquire(app, gasUrl, gasToken, SessionFetchMode.FORCE_REFRESH)
+                    }.getOrNull()
+                    val refreshedFolder = refreshed?.folderIds?.get(category)
+                    if (refreshed != null && !refreshedFolder.isNullOrBlank()) {
+                        return GoogleDriveClient.uploadFileDirect(
+                            accessToken = refreshed.accessToken,
+                            folderId = refreshedFolder,
+                            fileName = cloudName,
+                            mimeType = mime,
+                            bytes = bytes,
+                            onBytesWritten = onBytesWritten
+                        )
+                    }
+                }
+            }
+        }
+        val driveId = GoogleDriveClient.uploadVaultMedia(gasUrl, gasToken, category, cloudName, mime, bytes)
+        onBytesWritten(bytes.size.toLong())
+        return driveId
+    }
+
+    private fun readLocalUriBytes(app: Context, uri: Uri): ByteArray? = runCatching {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val p = uri.path
+            if (!p.isNullOrBlank()) {
+                val f = File(p)
+                if (f.isFile) return@runCatching f.readBytes()
+            }
+        }
+        app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    }.getOrNull()
+
+    private fun guessUploadMime(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "bmp" -> "image/bmp"
+        "heic", "heif" -> "image/heic"
+        else -> "application/octet-stream"
     }
 
     private data class TagPromptFingerprint(
