@@ -643,11 +643,13 @@ class VisualThemeActivity : AppCompatActivity() {
             val imagesArr = JSONArray()
             for (i in orderedImages.indices) {
                 val entry = orderedImages[i]
+                val uid = buildThumbCacheKey(entry, 0).take(12)
                 val obj = JSONObject()
                 obj.put("index", i)
-                obj.put("thumbUrl", "https://lunar.local/thumb?i=$i&max=320")
-                obj.put("hiThumbUrl", "https://lunar.local/thumb?i=$i&max=640")
-                obj.put("fullUrl", "https://lunar.local/full?i=$i")
+                obj.put("uid", uid)
+                obj.put("thumbUrl", "https://lunar.local/thumb?i=$i&max=320&k=$uid")
+                obj.put("hiThumbUrl", "https://lunar.local/thumb?i=$i&max=640&k=$uid")
+                obj.put("fullUrl", "https://lunar.local/full?i=$i&k=$uid")
                 obj.put("description", entry.description.orEmpty())
                 obj.put("isActive", entry.isActive)
                 obj.put("isCropped", entry.cropRect != null || entry.croppedUri != null)
