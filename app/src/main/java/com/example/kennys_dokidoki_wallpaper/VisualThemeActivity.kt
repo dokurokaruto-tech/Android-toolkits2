@@ -36,6 +36,9 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.security.MessageDigest
+import java.io.FileOutputStream
+import android.util.LruCache
 import java.util.Locale
 
 /**
@@ -54,6 +57,12 @@ class VisualThemeActivity : AppCompatActivity() {
 
     private var activeThemeId: String = LunarThemeManager.THEME_ID_DEFAULT
     private var orderedImages: List<ImageEntry> = emptyList()
+    @Volatile
+    private var cachedThumbDir: File? = null
+
+    private val thumbMemCache = object : LruCache<String, ByteArray>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -253,11 +262,40 @@ class VisualThemeActivity : AppCompatActivity() {
         return WebResourceResponse(mime, "UTF-8", 200, "OK", headers, FileInputStream(file))
     }
 
+    /**
+     * コンテンツの保存先（本体ストレージ or SDカード）配下に、クラウド非同期の
+     * ローカル専用サムネイルキャッシュフォルダ (`MyDigitalRecord/visual/local_theme_thumbs`) を解決する。
+     */
+    private fun resolveLocalThumbCacheDir(): File {
+        cachedThumbDir?.let { if (it.isDirectory && it.canWrite()) return it }
+        val preferred = runCatching {
+            val base = PersistentStorageResolver.resolveBaseDir(this, StorageDataCategory.VISUAL)
+            val dir = File(File(base, "visual"), "local_theme_thumbs")
+            if (!dir.exists()) dir.mkdirs()
+            if (dir.isDirectory && dir.canWrite()) {
+                val nomedia = File(dir, ".nomedia")
+                if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+                dir
+            } else null
+        }.getOrNull()
+        val resolved = preferred ?: File(cacheDir, "local_theme_thumbs").apply { if (!exists()) mkdirs() }
+        cachedThumbDir = resolved
+        return resolved
+    }
+
+    private fun buildThumbCacheKey(entry: ImageEntry, maxDim: Int): String {
+        val raw = "${entry.displayUri}|${entry.cropRect ?: ""}|${entry.updatedAtMs}|$maxDim"
+        val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) sb.append(String.format(Locale.US, "%02x", b))
+        return sb.toString()
+    }
+
     private fun serveImageThumb(uri: Uri): WebResourceResponse {
         val index = uri.getQueryParameter("i")?.toIntOrNull() ?: return emptyNotFound()
         val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 512).coerceIn(96, 1024)
         val entry = orderedImages.getOrNull(index) ?: return emptyNotFound()
-        return decodeUriToJpegResponse(entry.displayUri, maxSize)
+        return decodeEntryThumbCached(entry, maxSize)
     }
 
     private fun serveSetCover(uri: Uri): WebResourceResponse {
@@ -265,11 +303,37 @@ class VisualThemeActivity : AppCompatActivity() {
         val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 384).coerceIn(128, 768)
         val set = DataManager.imageSetList.firstOrNull { it.name == setName } ?: return emptyNotFound()
         val firstMatch = set.filterImages(orderedImages).firstOrNull() ?: return emptyNotFound()
-        return decodeUriToJpegResponse(firstMatch.displayUri, maxSize)
+        return decodeEntryThumbCached(firstMatch, maxSize)
     }
 
-    private fun decodeUriToJpegResponse(imageUri: Uri, maxDim: Int): WebResourceResponse {
+    private fun jpegResponse(bytes: ByteArray): WebResourceResponse {
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "public, max-age=86400"
+        )
+        return WebResourceResponse("image/jpeg", null, 200, "OK", headers, ByteArrayInputStream(bytes))
+    }
+
+    private fun decodeEntryThumbCached(entry: ImageEntry, maxDim: Int): WebResourceResponse {
         return try {
+            val cacheKey = buildThumbCacheKey(entry, maxDim)
+
+            // 1. RAMキャッシュ即返却
+            thumbMemCache.get(cacheKey)?.let { return jpegResponse(it) }
+
+            // 2. 永続ストレージキャッシュ（本体 or SDカード）から即返却
+            val cacheDir = resolveLocalThumbCacheDir()
+            val cacheFile = File(cacheDir, "$cacheKey.jpg")
+            if (cacheFile.isFile && cacheFile.length() > 0L) {
+                val diskBytes = runCatching { cacheFile.readBytes() }.getOrNull()
+                if (diskBytes != null && diskBytes.isNotEmpty()) {
+                    thumbMemCache.put(cacheKey, diskBytes)
+                    return jpegResponse(diskBytes)
+                }
+            }
+
+            // 3. 未キャッシュ時のみ原寸からサムネイル変換し、永続キャッシュへ保存
+            val imageUri = entry.displayUri
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             openImageStream(imageUri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
             val srcW = boundsOpts.outWidth
@@ -303,11 +367,18 @@ class VisualThemeActivity : AppCompatActivity() {
             finalBitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
             finalBitmap.recycle()
             val bytes = baos.toByteArray()
-            val headers = mapOf(
-                "Access-Control-Allow-Origin" to "*",
-                "Cache-Control" to "max-age=300"
-            )
-            WebResourceResponse("image/jpeg", null, 200, "OK", headers, ByteArrayInputStream(bytes))
+
+            // アトミック書き込みで永続保存（クラウド非同期）
+            runCatching {
+                val tmp = File(cacheDir, "$cacheKey.${Thread.currentThread().id}.tmp")
+                FileOutputStream(tmp).use { it.write(bytes) }
+                if (!tmp.renameTo(cacheFile)) {
+                    tmp.copyTo(cacheFile, overwrite = true)
+                    tmp.delete()
+                }
+            }
+            thumbMemCache.put(cacheKey, bytes)
+            jpegResponse(bytes)
         } catch (_: Exception) {
             emptyNotFound()
         }
