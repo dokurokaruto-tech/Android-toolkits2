@@ -3,12 +3,14 @@ package com.example.kennys_dokidoki_wallpaper
 import android.content.Context
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +32,12 @@ object DataManager {
         private set
 
     private val pngEnrichScheduled = AtomicBoolean(false)
+    private val fileIoLock = Any()
+    private val saveQueued = AtomicBoolean(false)
+    private val pendingSaveBackup = AtomicBoolean(false)
+    private val saveExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DataManager-SaveIO").apply { isDaemon = true }
+    }
 
     @Volatile
     private var isLoading = false
@@ -258,49 +266,90 @@ object DataManager {
         entry.tags.addAll(sortedList)
     }
 
-    @Synchronized
     fun sortEntryTags(context: Context, entry: ImageEntry) {
         val allTagsOrdered = TagManager.categories.flatMap { it.tags }
         val priorityMap = allTagsOrdered.withIndex().associate { it.value to it.index }
         sortEntryTagsWithMap(entry, priorityMap)
     }
 
-    @Synchronized
+    /**
+     * UIスレッドを絶対にブロックせずに非同期・合流（デバウンス）してディスクへ保存する。
+     * イメージセットの連続切替時でもメインスレッドの I/O 待ち（ANR）を防ぐ。
+     */
+    fun saveDataAsync(context: Context, createBackup: Boolean = false) {
+        if (!isLoaded) {
+            Log.e("DataManager", "saveDataAsync BLOCKED: Data has not been fully loaded yet.")
+            return
+        }
+        val app = context.applicationContext
+        // リビジョン更新だけは即時に反映して壁紙・UI側の整合性を保つ
+        app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_REVISION, System.currentTimeMillis())
+            .apply()
+        if (createBackup) {
+            pendingSaveBackup.set(true)
+        }
+        if (saveQueued.compareAndSet(false, true)) {
+            saveExecutor.execute {
+                try {
+                    Thread.sleep(150L)
+                } catch (_: InterruptedException) {
+                }
+                saveQueued.set(false)
+                val doBackup = pendingSaveBackup.getAndSet(false)
+                saveDataSyncInternal(app, doBackup)
+            }
+        }
+    }
+
     fun saveData(context: Context, createBackup: Boolean = true): Boolean {
         if (!isLoaded) {
             Log.e("DataManager", "saveData BLOCKED: Data has not been fully loaded yet. Preventing accidental overwrite!")
             return false
         }
+        // メインスレッドからの呼び出しは同期ディスクI/OによるANRを防ぐため非同期合流保存へ委譲する
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            saveDataAsync(context, createBackup)
+            return true
+        }
+        return saveDataSyncInternal(context.applicationContext, createBackup)
+    }
 
-        if (!BackupManager.validateDataIntegrity(context)) {
-            if (allImages.isEmpty()) {
-                Log.e("DataManager", "saveData blocked by BackupManager due to data integrity failure!")
-                BackupManager.restoreLatestAutoBackup(context)
+    private fun saveDataSyncInternal(app: Context, createBackup: Boolean): Boolean {
+        synchronized(fileIoLock) {
+            if (!isLoaded) return false
+
+            if (!BackupManager.validateDataIntegrity(app)) {
+                if (allImages.isEmpty()) {
+                    Log.e("DataManager", "saveData blocked by BackupManager due to data integrity failure!")
+                    BackupManager.restoreLatestAutoBackup(app)
+                    return false
+                }
+                Log.w("DataManager", "integrity warning, but in-memory images exist. Saving user edits.")
+            }
+
+            trackDirtyChangesLocked(app)
+
+            try {
+                persistToFile(app)
+            } catch (e: Exception) {
+                Log.e("DataManager", "saveData failed to persist file!", e)
                 return false
             }
-            Log.w("DataManager", "integrity warning, but in-memory images exist. Saving user edits.")
+
+            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .remove(KEY_ALL_IMAGES)
+                .remove(KEY_IMAGE_SETS)
+                .putLong(KEY_REVISION, System.currentTimeMillis())
+                .apply()
+
+            if (createBackup) {
+                BackupManager.createAutoBackup(app)
+            }
+            return true
         }
-
-        trackDirtyChangesLocked(context)
-
-        try {
-            persistToFile(context)
-        } catch (e: Exception) {
-            Log.e("DataManager", "saveData failed to persist file!", e)
-            return false
-        }
-
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .remove(KEY_ALL_IMAGES)
-            .remove(KEY_IMAGE_SETS)
-            .putLong(KEY_REVISION, System.currentTimeMillis())
-            .apply()
-
-        if (createBackup) {
-            BackupManager.createAutoBackup(context)
-        }
-        return true
     }
 
     fun findImageByUri(uriString: String?): ImageEntry? {
@@ -441,8 +490,18 @@ object DataManager {
     }
 
     private fun persistToFile(context: Context) {
+        val tagPriorityMap = runCatching {
+            TagManager.categories.toList()
+                .flatMap { it.tags.toList() }
+                .withIndex()
+                .associate { it.value to it.index }
+        }.getOrDefault(emptyMap())
+
+        val imagesSnapshot = ArrayList(allImages)
+        val setsSnapshot = ArrayList(imageSetList)
+
         val imagesArray = JSONArray()
-        allImages.forEach { entry ->
+        imagesSnapshot.forEach { entry ->
             val obj = JSONObject().apply {
                 put("uri", entry.uri.toString())
                 put("isActive", entry.isActive)
@@ -474,17 +533,19 @@ object DataManager {
                     put("updatedAtMs", entry.updatedAtMs)
                 }
 
-                sortEntryTags(context, entry)
+                val sortedTags = entry.tags.toList().sortedWith(
+                    compareBy<String> { tagPriorityMap[it] ?: Int.MAX_VALUE }.thenBy { it }
+                )
 
                 val tagsArray = JSONArray()
-                entry.tags.forEach { tagsArray.put(it) }
+                sortedTags.forEach { tagsArray.put(it) }
                 put("tags", tagsArray)
             }
             imagesArray.put(obj)
         }
 
         val setsArray = JSONArray()
-        imageSetList.forEach { set ->
+        setsSnapshot.forEach { set ->
             val obj = JSONObject().apply {
                 put("name", set.name)
                 put("matchMode", set.matchMode.name)
@@ -521,7 +582,7 @@ object DataManager {
 
     private fun setsFingerprint(): Int {
         var h = imageSetList.size
-        for (set in imageSetList) {
+        for (set in ArrayList(imageSetList)) {
             h = 31 * h + set.name.hashCode()
             h = 31 * h + set.matchMode.hashCode()
             h = 31 * h + set.isActive.hashCode()
@@ -545,8 +606,9 @@ object DataManager {
             return
         }
         val now = System.currentTimeMillis()
-        val currentMap = HashMap<String, Int>(allImages.size)
-        for (entry in allImages) {
+        val imagesSnapshot = ArrayList(allImages)
+        val currentMap = HashMap<String, Int>(imagesSnapshot.size)
+        for (entry in imagesSnapshot) {
             val key = entry.uri.toString()
             val fp = imageFingerprint(entry)
             currentMap[key] = fp
