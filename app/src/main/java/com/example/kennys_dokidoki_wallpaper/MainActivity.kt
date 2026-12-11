@@ -668,11 +668,9 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        DataManager.loadData(this)
         TagManager.loadTags(this)
         PromptCardManager.loadCards(this)
         PresetManager.loadPresets(this)
-        ThumbnailLocalCache.adoptExisting(this)
         
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         isSortAscending = settingsPrefs.getBoolean("sort_ascending", true)
@@ -719,12 +717,23 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         
         updateActiveImageHighlight()
 
-        // 起動時のデータ件数を記憶しておくわ
-        BackupManager.initializeLastKnownCounts(this)
-
-        // 起動時に最初の自動バックアップを作成（非同期処理でメインスレッドを止めないように）
+        // 画像一覧の読み込み・サムネ復旧・自動バックアップは画面表示を止めないよう裏スレッドで実行する
         lifecycleScope.launch(Dispatchers.IO) {
-            BackupManager.createAutoBackup(this@MainActivity)
+            val loadedNow = !DataManager.isLoaded
+            if (loadedNow) {
+                DataManager.loadData(this@MainActivity)
+            }
+            runCatching { ThumbnailLocalCache.adoptExisting(this@MainActivity) }
+            runCatching { BackupManager.initializeLastKnownCounts(this@MainActivity) }
+            runCatching { BackupManager.createAutoBackup(this@MainActivity) }
+            if (loadedNow) {
+                withContext(Dispatchers.Main) {
+                    if (!isFinishing && !isDestroyed) {
+                        refreshAllUI()
+                        updateActiveImageHighlight()
+                    }
+                }
+            }
         }
         window.decorView.post { maybePromptDriveVaultSyncOnStartup() }
     }
@@ -825,8 +834,18 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
 
     override fun onResume() {
         super.onResume()
-        DataManager.loadData(this)
         TagManager.loadTags(this)
+        if (!DataManager.isLoaded) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                DataManager.loadData(this@MainActivity)
+                withContext(Dispatchers.Main) {
+                    if (!isFinishing && !isDestroyed) {
+                        refreshAllUI()
+                        updateActiveImageHighlight()
+                    }
+                }
+            }
+        }
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         genWidth = settingsPrefs.getInt("gen_width", 720)
         genHeight = settingsPrefs.getInt("gen_height", 1280)
@@ -910,7 +929,18 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
         val watchKeys = listOf("all_images", "image_sets", DataManager.KEY_REVISION, "tag_prompts", "active_image_index", "active_album_name", "show_tags_on_thumbnail", "sort_ascending")
         if (key in watchKeys) {
             runOnUiThread {
-                DataManager.loadData(this)
+                if (!DataManager.isLoaded) {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        DataManager.loadData(this@MainActivity)
+                        withContext(Dispatchers.Main) {
+                            if (!isFinishing && !isDestroyed) {
+                                updateActiveImageHighlight()
+                                applyQuickFilter()
+                                imageSetAdapter.notifyDataSetChanged()
+                            }
+                        }
+                    }
+                }
                 TagManager.loadTags(this)
                 if (key == "sort_ascending") {
                     isSortAscending = sharedPreferences?.getBoolean("sort_ascending", true) ?: true

@@ -140,6 +140,7 @@ object WallpaperSetupCoordinator {
             return
         }
         val md3 = Md3PopupDialog.wrap(activity)
+        var openedPicker = false
         val dialog = MaterialAlertDialogBuilder(
             md3,
             com.google.android.material.R.style.ThemeOverlay_Material3_MaterialAlertDialog
@@ -148,11 +149,13 @@ object WallpaperSetupCoordinator {
             .setMessage(WallpaperSetupPolicy.MESSAGE)
             .setNegativeButton(WallpaperSetupPolicy.NEGATIVE, null)
             .setPositiveButton(WallpaperSetupPolicy.POSITIVE) { _, _ ->
+                openedPicker = true
                 openSystemPicker(activity)
             }
             .create()
         dialog.setOnDismissListener {
-            if (!activity.isFinishing && !activity.isDestroyed) {
+            // ライブ壁紙ピッカーへ遷移する直前に後続ダイアログ・重い起動スキャンを重ねない
+            if (!openedPicker && !activity.isFinishing && !activity.isDestroyed) {
                 onFinished()
             }
         }

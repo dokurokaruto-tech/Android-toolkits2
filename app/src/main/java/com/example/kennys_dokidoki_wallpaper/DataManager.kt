@@ -9,6 +9,11 @@ import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import java.io.FileNotFoundException
 
 object DataManager {
@@ -22,6 +27,7 @@ object DataManager {
 
     @Volatile
     var isLoaded = false
+    private val pngEnrichScheduled = AtomicBoolean(false)
         private set
 
     @Volatile
@@ -65,10 +71,25 @@ object DataManager {
             val newImages = mutableListOf<ImageEntry>()
             if (imagesJson != null) {
                 val array = JSONArray(imagesJson)
+                val tagPriorityMap = TagManager.categories
+                    .flatMap { it.tags }
+                    .withIndex()
+                    .associate { it.value to it.index }
+                val visualDir = PersistentStorageResolver.visualImagesDir(context)
+                val visualDirEntries = visualDir.listFiles().orEmpty()
+                val visualDirectFiles = HashMap<String, File>(visualDirEntries.size)
+                val visualSubDirs = ArrayList<File>()
+                for (f in visualDirEntries) {
+                    if (f.isDirectory) {
+                        visualSubDirs.add(f)
+                    } else if (f.isFile) {
+                        visualDirectFiles[f.name] = f
+                    }
+                }
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     val rawUri = Uri.parse(obj.getString("uri"))
-                    val uri = resolveRelocatedVisualUri(context, rawUri)
+                    val uri = resolveRelocatedVisualUriFast(rawUri, visualDir, visualDirectFiles, visualSubDirs)
                     val isActive = obj.optBoolean("isActive", true)
                     
                     // クロップ済みURIの読み込み（互換性のために残す）
@@ -120,7 +141,7 @@ object DataManager {
                         createdAtMs = resolvedCreatedMs,
                         updatedAtMs = storedUpdatedMs
                     )
-                    sortEntryTags(context, entry)
+                    sortEntryTagsWithMap(entry, tagPriorityMap)
                     newImages.add(entry)
                 }
             }
@@ -186,18 +207,33 @@ object DataManager {
             imageSetList.clear()
             imageSetList.addAll(newSets)
             ChatSessionManager.applyImageLinks(context, allImages)
-            val pngEnriched = PngPromptTagExtractor.enrichEmptyEntries(context, allImages)
             captureBaselineLocked()
             isLoaded = true
-            Log.i("DataManager", "loadData: successfully loaded ${allImages.size} images (pngEnriched=$pngEnriched) and ${imageSetList.size} sets.")
+            Log.i("DataManager", "loadData: successfully loaded ${allImages.size} images and ${imageSetList.size} sets.")
 
-            if (loadedFromPrefs || pngEnriched > 0) {
+            if (loadedFromPrefs) {
                 persistToFile(context)
                 prefs.edit()
                     .remove(KEY_ALL_IMAGES)
                     .remove(KEY_IMAGE_SETS)
                     .putLong(KEY_REVISION, System.currentTimeMillis())
                     .apply()
+            }
+            // PNGチャンクからの未タグ補完は起動ブロックを避けるため裏スレッドで1回だけ実行する
+            if (pngEnrichScheduled.compareAndSet(false, true)) {
+                val appCtx = context.applicationContext
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    runCatching {
+                        val snapshot = synchronized(this@DataManager) { allImages.toList() }
+                        val pngEnriched = PngPromptTagExtractor.enrichEmptyEntries(appCtx, snapshot)
+                        if (pngEnriched > 0) {
+                            synchronized(this@DataManager) {
+                                persistToFile(appCtx)
+                            }
+                            Log.i("DataManager", "loadData(bg): enriched $pngEnriched images from PNG metadata.")
+                        }
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e("DataManager", "loadData failed!", e)
@@ -214,13 +250,18 @@ object DataManager {
         isLoaded = true
     }
 
+    private fun sortEntryTagsWithMap(entry: ImageEntry, priorityMap: Map<String, Int>) {
+        if (entry.tags.size <= 1) return
+        val sortedList = entry.tags.toList().sortedBy { priorityMap[it] ?: Int.MAX_VALUE }
+        entry.tags.clear()
+        entry.tags.addAll(sortedList)
+    }
+
     @Synchronized
     fun sortEntryTags(context: Context, entry: ImageEntry) {
         val allTagsOrdered = TagManager.categories.flatMap { it.tags }
         val priorityMap = allTagsOrdered.withIndex().associate { it.value to it.index }
-        val sortedList = entry.tags.toList().sortedBy { priorityMap[it] ?: Int.MAX_VALUE }
-        entry.tags.clear()
-        entry.tags.addAll(sortedList)
+        sortEntryTagsWithMap(entry, priorityMap)
     }
 
     @Synchronized
@@ -363,22 +404,37 @@ object DataManager {
     }
 
     /** 再インストールやストレージ切替で file:// パスが変わった場合、現在の共有フォルダから同名画像を再解決する */
-    private fun resolveRelocatedVisualUri(context: Context, uri: Uri): Uri {
+    private fun resolveRelocatedVisualUriFast(
+        uri: Uri,
+        visualDir: File,
+        visualDirectFiles: Map<String, File>,
+        visualSubDirs: List<File>
+    ): Uri {
         if (!uri.scheme.equals("file", ignoreCase = true)) {
             return uri
         }
         val path = uri.path ?: return uri
+        val fileName = File(path).name
+        // 高速パス: visualDir 直下に同名ファイルがあり、パスも一致していれば stat すら不要
+        val directMatch = visualDirectFiles[fileName]
+        if (directMatch != null) {
+            if (directMatch.absolutePath == path) {
+                return uri
+            }
+            if (File(path).isFile) {
+                return uri
+            }
+            return Uri.fromFile(directMatch)
+        }
         if (File(path).isFile) {
             return uri
         }
-        val visualDir = PersistentStorageResolver.visualImagesDir(context)
         val direct = PersistentStorageResolver.resolveExistingFile(path, visualDir)
         if (direct != null) {
             return Uri.fromFile(direct)
         }
-        val fileName = File(path).name
-        val nested = visualDir.listFiles()?.firstOrNull { sub ->
-            sub.isDirectory && File(sub, fileName).isFile
+        val nested = visualSubDirs.firstOrNull { sub ->
+            File(sub, fileName).isFile
         }?.let { File(it, fileName) }
         return if (nested != null) Uri.fromFile(nested) else uri
     }

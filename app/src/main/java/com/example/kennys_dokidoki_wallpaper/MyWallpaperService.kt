@@ -179,6 +179,8 @@ class MyWallpaperService : WallpaperService() {
         private val longPress1sTimeout = 1000L
 
         private var showTextProgress = 0f
+        private var cachedSetLabelText: String = ""
+        private var asyncDataLoadJob: Job? = null
         private var textAnimator: ValueAnimator? = null
         private val textHandler = Handler(Looper.getMainLooper())
         private val textHideRunnable = Runnable { startTextFadeOut() }
@@ -661,8 +663,35 @@ class MyWallpaperService : WallpaperService() {
             toolFinder = null
         }
 
+        private fun computeBottomSetLabelText(): String {
+            if (!DataManager.isLoaded) return ""
+            val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+            val isChatActive = settingsPrefs.getBoolean("is_chat_active", false)
+            val activeSetName = if (isChatActive) "" else (getActiveSetName(settingsPrefs) ?: "")
+            if (activeSetName.isEmpty()) return ""
+            val activeSets = getFilteredActiveSets(isChatActive)
+            val totalSets = activeSets.size
+            val setIndex = activeSets.indexOfFirst { it.name == activeSetName } + 1
+            val currentSet = activeSets.find { it.name == activeSetName }
+            val totalItemsInSet = if (currentSet != null) {
+                when (currentSet.sourceKind) {
+                    WallpaperSourceKind.THREE_JS -> ThreeJsWorkStore.workCount(applicationContext)
+                    WallpaperSourceKind.MUSIC -> MusicLibraryStore.snapshot.value.tracks.size
+                    WallpaperSourceKind.IMAGES -> currentSet.filterImages(DataManager.allImages).count { it.isActive }
+                }
+            } else {
+                0
+            }
+            return String.format(
+                Locale.US,
+                "IMAGE SET [ %02d / %02d ] : %s ( %d )",
+                setIndex, totalSets, activeSetName.uppercase(Locale.US), totalItemsInSet
+            )
+        }
+
         private fun showSetNameText() {
             if (!engineVisible) return
+            cachedSetLabelText = computeBottomSetLabelText()
             textHandler.removeCallbacks(textHideRunnable)
             textAnimator?.cancel()
             if (showTextProgress < 1f) {
@@ -1040,10 +1069,37 @@ class MyWallpaperService : WallpaperService() {
             needsReload = true
         }
 
+        private fun ensureDataLoadedAsync(onLoaded: () -> Unit) {
+            if (DataManager.isLoaded) {
+                onLoaded()
+                return
+            }
+            if (asyncDataLoadJob?.isActive == true) {
+                return
+            }
+            asyncDataLoadJob = engineScope.launch(Dispatchers.IO) {
+                DataManager.loadData(applicationContext)
+                withContext(Dispatchers.Main) {
+                    onLoaded()
+                }
+            }
+        }
+
         private fun reloadCurrent() {
             needsReload = false
             if (!engineVisible) {
                 needsReload = true
+                return
+            }
+            if (!DataManager.isLoaded) {
+                draw(DrawForceMode.ALWAYS)
+                ensureDataLoadedAsync {
+                    if (engineVisible) {
+                        reloadCurrent()
+                    } else {
+                        needsReload = true
+                    }
+                }
                 return
             }
             val activeSet = resolveActiveSet()
@@ -1069,6 +1125,18 @@ class MyWallpaperService : WallpaperService() {
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
+            if (!DataManager.isLoaded) {
+                // ライブ壁紙プレビューのぐるぐる待機を防ぐため、先に1フレーム描画してデータ読込はIOへ逃がす
+                draw(DrawForceMode.ALWAYS)
+                ensureDataLoadedAsync {
+                    if (engineVisible) {
+                        reloadCurrent()
+                    } else {
+                        needsReload = true
+                    }
+                }
+                return
+            }
             val activeSet = resolveActiveSet()
             if (activeSet != null && activeSet.sourceKind == WallpaperSourceKind.THREE_JS) {
                 activeSourceKind = WallpaperSourceKind.THREE_JS
@@ -1144,37 +1212,12 @@ class MyWallpaperService : WallpaperService() {
                         calculateDestRect(src, canvas, dest); currPaint.alpha = 255; canvas.drawBitmap(it, src, dest, currPaint)
                     }
                 }
-                if (showTextProgress > 0f) {
-                    val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-                    val isChatActive = settingsPrefs.getBoolean("is_chat_active", false)
-                    val activeSetName = if (isChatActive) "" else (getActiveSetName(settingsPrefs) ?: "")
-                    if (activeSetName.isNotEmpty()) {
-                        val activeSets = getFilteredActiveSets(isChatActive)
-                        val totalSets = activeSets.size
-                        val setIndex = activeSets.indexOfFirst { it.name == activeSetName } + 1
-                        val currentSet = activeSets.find { it.name == activeSetName }
-                        val totalItemsInSet = if (currentSet != null) {
-                            when (currentSet.sourceKind) {
-                                WallpaperSourceKind.THREE_JS -> ThreeJsWorkStore.workCount(applicationContext)
-                                WallpaperSourceKind.MUSIC -> MusicLibraryStore.snapshot.value.tracks.size
-                                WallpaperSourceKind.IMAGES -> currentSet.filterImages(DataManager.allImages).count { it.isActive }
-                            }
-                        } else {
-                            0
-                        }
-                        
-                        val displayText = String.format(
-                            Locale.US,
-                            "IMAGE SET [ %02d / %02d ] : %s ( %d )",
-                            setIndex, totalSets, activeSetName.uppercase(Locale.US), totalItemsInSet
-                        )
-
-                        textPaint.alpha = (showTextProgress * 255).toInt().coerceIn(0, 255)
-                        val x = canvas.width / 2f
-                        val density = applicationContext.resources.displayMetrics.density
-                        val y = canvas.height - (18f * density)
-                        canvas.drawText(displayText, x, y, textPaint)
-                    }
+                if (showTextProgress > 0f && cachedSetLabelText.isNotEmpty()) {
+                    textPaint.alpha = (showTextProgress * 255).toInt().coerceIn(0, 255)
+                    val x = canvas.width / 2f
+                    val density = applicationContext.resources.displayMetrics.density
+                    val y = canvas.height - (18f * density)
+                    canvas.drawText(cachedSetLabelText, x, y, textPaint)
                 }
                 toolFinder?.draw(canvas)
             } finally { surfaceHolder.unlockCanvasAndPost(canvas) }
