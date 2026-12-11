@@ -28,6 +28,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -56,6 +57,7 @@ class VisualThemeActivity : AppCompatActivity() {
     private lateinit var errorBanner: LinearLayout
     private lateinit var errorBannerText: TextView
 
+    private val imageDeletionRequester = ImageDeletionRequester(this)
     private var activeThemeId: String = LunarThemeManager.THEME_ID_DEFAULT
     private var orderedImages: List<ImageEntry> = emptyList()
     @Volatile
@@ -250,6 +252,7 @@ class VisualThemeActivity : AppCompatActivity() {
                 return when {
                     path.startsWith("/theme/") -> serveThemeFile(path.removePrefix("/theme/"))
                     path == "/thumb" -> serveImageThumb(uri)
+                    path == "/full" -> serveOriginalImage(uri)
                     path == "/set-cover" -> serveSetCover(uri)
                     else -> emptyNotFound()
                 }
@@ -313,9 +316,35 @@ class VisualThemeActivity : AppCompatActivity() {
 
     private fun serveImageThumb(uri: Uri): WebResourceResponse {
         val index = uri.getQueryParameter("i")?.toIntOrNull() ?: return emptyNotFound()
-        val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 512).coerceIn(96, 1024)
+        val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 512).coerceIn(96, 2048)
         val entry = orderedImages.getOrNull(index) ?: return emptyNotFound()
         return decodeEntryThumbCached(entry, maxSize)
+    }
+
+    /**
+     * 全画面閲覧用：サムネイル変換や再圧縮を行わず、オリジナルの画像ファイルを無劣化でそのまま配信する。
+     */
+    private fun serveOriginalImage(uri: Uri): WebResourceResponse {
+        val index = uri.getQueryParameter("i")?.toIntOrNull() ?: return emptyNotFound()
+        val entry = orderedImages.getOrNull(index) ?: return emptyNotFound()
+        return try {
+            val imageUri = entry.displayUri
+            val stream = openImageStream(imageUri) ?: return emptyNotFound()
+            val pathLower = imageUri.toString().lowercase(Locale.US)
+            val mime = when {
+                pathLower.endsWith(".png") -> "image/png"
+                pathLower.endsWith(".webp") -> "image/webp"
+                pathLower.endsWith(".gif") -> "image/gif"
+                else -> contentResolver.getType(imageUri)?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+            }
+            val headers = mapOf(
+                "Access-Control-Allow-Origin" to "*",
+                "Cache-Control" to "no-store"
+            )
+            WebResourceResponse(mime, null, 200, "OK", headers, stream)
+        } catch (_: Exception) {
+            emptyNotFound()
+        }
     }
 
     private fun serveSetCover(uri: Uri): WebResourceResponse {
@@ -618,6 +647,7 @@ class VisualThemeActivity : AppCompatActivity() {
                 obj.put("index", i)
                 obj.put("thumbUrl", "https://lunar.local/thumb?i=$i&max=320")
                 obj.put("hiThumbUrl", "https://lunar.local/thumb?i=$i&max=640")
+                obj.put("fullUrl", "https://lunar.local/full?i=$i")
                 obj.put("description", entry.description.orEmpty())
                 obj.put("isActive", entry.isActive)
                 obj.put("isCropped", entry.cropRect != null || entry.croppedUri != null)
@@ -691,6 +721,44 @@ class VisualThemeActivity : AppCompatActivity() {
                 setPackage(packageName)
             })
             return entry.isActive
+        }
+
+        @JavascriptInterface
+        fun deleteImage(imageIndex: Int) {
+            runOnUiThread {
+                val entry = orderedImages.getOrNull(imageIndex) ?: return@runOnUiThread
+                AlertDialog.Builder(this@VisualThemeActivity)
+                    .setTitle("画像の削除")
+                    .setMessage("選択した画像をどうしますか？")
+                    .setPositiveButton("リストから外す") { _, _ ->
+                        GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, entry.uri)
+                        DataManager.allImages.remove(entry)
+                        DataManager.saveData(this@VisualThemeActivity)
+                        refreshOrderedImages()
+                        Toast.makeText(this@VisualThemeActivity, "リストから除外しました。", Toast.LENGTH_SHORT).show()
+                        webView.evaluateJavascript("if (window.onLunarVisualForceReload) window.onLunarVisualForceReload();", null)
+                    }
+                    .setNeutralButton("ファイルごと削除") { _, _ ->
+                        imageDeletionRequester.request(listOf(entry)) { outcome ->
+                            if (outcome.deleted.isNotEmpty()) {
+                                GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, entry.uri)
+                                DataManager.allImages.remove(entry)
+                                DataManager.saveData(this@VisualThemeActivity)
+                                refreshOrderedImages()
+                                Toast.makeText(this@VisualThemeActivity, "ファイルを削除しました。", Toast.LENGTH_SHORT).show()
+                                webView.evaluateJavascript("if (window.onLunarVisualForceReload) window.onLunarVisualForceReload();", null)
+                            } else {
+                                Toast.makeText(
+                                    this@VisualThemeActivity,
+                                    ImageDeleteReportPolicy.singleFailure(outcome.userDeclined),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("キャンセル", null)
+                    .show()
+            }
         }
 
         @JavascriptInterface
