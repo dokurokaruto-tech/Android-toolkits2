@@ -13,7 +13,7 @@ object PromptCardManager {
     private const val KEY_SELECTION_LEVELS = "prompt_selection_levels"
     private const val KEY_COLLAPSED_CATEGORIES = "prompt_collapsed_categories"
     private const val KEY_RANDOMIZER_INCLUDED_IDS = "prompt_randomizer_included_ids"
-    
+
     val promptCards = mutableListOf<PromptCard>()
     val categoryOrder = mutableListOf<String>()
     val randomEnabledCategories = mutableSetOf<String>()
@@ -21,12 +21,14 @@ object PromptCardManager {
     val collapsedCategories = mutableSetOf<String>()
     val randomizerIncludedIds = mutableSetOf<String>()
 
+    @Synchronized
     fun loadCards(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        
-        // Load Cards
+
+        // Parse into local collections first so concurrent readers never observe
+        // a partially-cleared or mid-mutation state.
+        val newCards = mutableListOf<PromptCard>()
         val cardsJson = prefs.getString(KEY_CARDS, null)
-        promptCards.clear()
         if (cardsJson != null) {
             val array = JSONArray(cardsJson)
             for (i in 0 until array.length()) {
@@ -47,73 +49,82 @@ object PromptCardManager {
                         card.appliedTags.add(tagsArray.getString(j))
                     }
                 }
-                promptCards.add(card)
+                newCards.add(card)
             }
         }
 
-        // Load Category Order
+        val newCategoryOrder = mutableListOf<String>()
         val catsJson = prefs.getString(KEY_CATEGORIES, null)
-        categoryOrder.clear()
         if (catsJson != null) {
             val array = JSONArray(catsJson)
             for (i in 0 until array.length()) {
-                categoryOrder.add(array.getString(i))
+                newCategoryOrder.add(array.getString(i))
             }
         }
-        
-        // Load Random Enabled Categories
+
+        val newRandomEnabled = mutableSetOf<String>()
         val randomCatsJson = prefs.getString(KEY_RANDOM_CATEGORIES, null)
-        randomEnabledCategories.clear()
         if (randomCatsJson != null) {
             val array = JSONArray(randomCatsJson)
             for (i in 0 until array.length()) {
-                randomEnabledCategories.add(array.getString(i))
+                newRandomEnabled.add(array.getString(i))
             }
         }
 
-        // Load Selection Levels
+        val newSelectionLevels = mutableMapOf<String, Int>()
         val levelsJson = prefs.getString(KEY_SELECTION_LEVELS, null)
-        selectionLevels.clear()
         if (levelsJson != null) {
             val obj = JSONObject(levelsJson)
             obj.keys().forEach { id ->
-                selectionLevels[id] = obj.getInt(id)
+                newSelectionLevels[id] = obj.getInt(id)
             }
         }
 
-        // Load Collapsed Categories
+        val newCollapsed = mutableSetOf<String>()
         val collapsedJson = prefs.getString(KEY_COLLAPSED_CATEGORIES, null)
-        collapsedCategories.clear()
         if (collapsedJson != null) {
             val array = JSONArray(collapsedJson)
             for (i in 0 until array.length()) {
-                collapsedCategories.add(array.getString(i))
+                newCollapsed.add(array.getString(i))
             }
         }
 
-        // Load Randomizer Included IDs
+        val newRandomizerIncluded = mutableSetOf<String>()
         val randomizerIncludedJson = prefs.getString(KEY_RANDOMIZER_INCLUDED_IDS, null)
-        randomizerIncludedIds.clear()
         if (randomizerIncludedJson != null) {
             val array = JSONArray(randomizerIncludedJson)
             for (i in 0 until array.length()) {
-                randomizerIncludedIds.add(array.getString(i))
+                newRandomizerIncluded.add(array.getString(i))
             }
         }
-        
+
         // Ensure all categories in cards are in the order list
-        promptCards.forEach { card ->
-            if (!categoryOrder.contains(card.category)) {
-                categoryOrder.add(card.category)
+        for (card in newCards) {
+            if (!newCategoryOrder.contains(card.category)) {
+                newCategoryOrder.add(card.category)
             }
         }
-        if (categoryOrder.isEmpty()) categoryOrder.add("未分類")
+        if (newCategoryOrder.isEmpty()) newCategoryOrder.add("未分類")
+
+        promptCards.clear()
+        promptCards.addAll(newCards)
+        categoryOrder.clear()
+        categoryOrder.addAll(newCategoryOrder)
+        randomEnabledCategories.clear()
+        randomEnabledCategories.addAll(newRandomEnabled)
+        selectionLevels.clear()
+        selectionLevels.putAll(newSelectionLevels)
+        collapsedCategories.clear()
+        collapsedCategories.addAll(newCollapsed)
+        randomizerIncludedIds.clear()
+        randomizerIncludedIds.addAll(newRandomizerIncluded)
     }
 
     /**
      * Fast path for taps in the builder. It writes only the small mutable selection state,
      * avoiding serialization of every prompt card before visual feedback can be drawn.
      */
+    @Synchronized
     fun saveInteractiveState(context: Context) {
         val levels = JSONObject()
         selectionLevels.forEach { (id, level) -> levels.put(id, level) }
@@ -128,9 +139,10 @@ object PromptCardManager {
             .apply()
     }
 
+    @Synchronized
     fun saveCards(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        
+
         // Save Cards
         val cardsArray = JSONArray()
         promptCards.forEach { card ->
@@ -149,11 +161,11 @@ object PromptCardManager {
             }
             cardsArray.put(obj)
         }
-        
+
         // Save Categories
         val catsArray = JSONArray()
         categoryOrder.forEach { catsArray.put(it) }
-        
+
         // Save Random Categories
         val randomCatsArray = JSONArray()
         randomEnabledCategories.forEach { randomCatsArray.put(it) }
@@ -171,7 +183,7 @@ object PromptCardManager {
         // Save Randomizer Included IDs
         val randomizerIncludedArray = JSONArray()
         randomizerIncludedIds.forEach { randomizerIncludedArray.put(it) }
-        
+
         prefs.edit()
             .putString(KEY_CARDS, cardsArray.toString())
             .putString(KEY_CATEGORIES, catsArray.toString())
@@ -184,6 +196,7 @@ object PromptCardManager {
         DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 
+    @Synchronized
     fun addCard(context: Context, card: PromptCard) {
         promptCards.add(card)
         if (!categoryOrder.contains(card.category)) {
@@ -192,6 +205,7 @@ object PromptCardManager {
         saveCards(context)
     }
 
+    @Synchronized
     fun deleteCard(context: Context, card: PromptCard) {
         promptCards.remove(card)
         selectionLevels.remove(card.id)
@@ -199,6 +213,7 @@ object PromptCardManager {
         saveCards(context)
     }
 
+    @Synchronized
     fun renameCategory(context: Context, oldName: String, newName: String) {
         val index = categoryOrder.indexOf(oldName)
         if (index != -1) {
@@ -218,6 +233,7 @@ object PromptCardManager {
         saveCards(context)
     }
 
+    @Synchronized
     fun deleteCategory(context: Context, category: String) {
         categoryOrder.remove(category)
         val removedCards = promptCards.filter { it.category == category }
@@ -227,14 +243,16 @@ object PromptCardManager {
         removedCards.forEach { randomizerIncludedIds.remove(it.id) }
         saveCards(context)
     }
-    
+
+    @Synchronized
     fun addCategory(context: Context, category: String) {
         if (!categoryOrder.contains(category)) {
             categoryOrder.add(category)
             saveCards(context)
         }
     }
-    
+
+    @Synchronized
     fun toggleRandom(context: Context, category: String) {
         if (randomEnabledCategories.contains(category)) {
             randomEnabledCategories.remove(category)
@@ -244,6 +262,7 @@ object PromptCardManager {
         saveInteractiveState(context)
     }
 
+    @Synchronized
     fun toggleCollapsed(context: Context, category: String) {
         if (collapsedCategories.contains(category)) {
             collapsedCategories.remove(category)
@@ -253,6 +272,7 @@ object PromptCardManager {
         saveCards(context)
     }
 
+    @Synchronized
     fun toggleRandomizerInclusion(context: Context, cardId: String) {
         if (randomizerIncludedIds.contains(cardId)) {
             randomizerIncludedIds.remove(cardId)

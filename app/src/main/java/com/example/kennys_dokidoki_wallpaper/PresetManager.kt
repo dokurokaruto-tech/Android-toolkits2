@@ -16,11 +16,12 @@ object PresetManager {
     val categoryOrder = mutableListOf<String>()
     val collapsedCategories = mutableSetOf<String>()
 
+    @Synchronized
     fun loadPresets(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        
+
+        val newPresets = mutableListOf<Preset>()
         val json = prefs.getString(KEY_PRESETS, null)
-        presets.clear()
         if (json != null) {
             try {
                 val array = JSONArray(json)
@@ -38,7 +39,7 @@ object PresetManager {
                         randomCats.add(randomCatsArray.getString(j))
                     }
 
-                    presets.add(Preset(
+                    newPresets.add(Preset(
                         id = obj.getString("id"),
                         name = obj.getString("name"),
                         category = obj.getString("category"),
@@ -57,37 +58,45 @@ object PresetManager {
             }
         }
 
+        val newCategoryOrder = mutableListOf<String>()
         val catsJson = prefs.getString(KEY_CATEGORY_ORDER, null)
-        categoryOrder.clear()
         if (catsJson != null) {
             try {
                 val array = JSONArray(catsJson)
                 for (i in 0 until array.length()) {
-                    categoryOrder.add(array.getString(i))
+                    newCategoryOrder.add(array.getString(i))
                 }
             } catch (e: Exception) { }
         }
 
+        val newCollapsed = mutableSetOf<String>()
         val collapsedJson = prefs.getString(KEY_COLLAPSED_CATEGORIES, null)
-        collapsedCategories.clear()
         if (collapsedJson != null) {
             try {
                 val array = JSONArray(collapsedJson)
                 for (i in 0 until array.length()) {
-                    collapsedCategories.add(array.getString(i))
+                    newCollapsed.add(array.getString(i))
                 }
             } catch (e: Exception) { }
         }
-        
-        presets.forEach { 
-            if (!categoryOrder.contains(it.category)) categoryOrder.add(it.category)
+
+        for (preset in newPresets) {
+            if (!newCategoryOrder.contains(preset.category)) newCategoryOrder.add(preset.category)
         }
-        if (!categoryOrder.contains(PresetSavePolicy.QUICK_CATEGORY)) {
-            categoryOrder.add(0, PresetSavePolicy.QUICK_CATEGORY)
+        if (!newCategoryOrder.contains(PresetSavePolicy.QUICK_CATEGORY)) {
+            newCategoryOrder.add(0, PresetSavePolicy.QUICK_CATEGORY)
         }
-        if (categoryOrder.isEmpty()) categoryOrder.add("未分類")
+        if (newCategoryOrder.isEmpty()) newCategoryOrder.add("未分類")
+
+        presets.clear()
+        presets.addAll(newPresets)
+        categoryOrder.clear()
+        categoryOrder.addAll(newCategoryOrder)
+        collapsedCategories.clear()
+        collapsedCategories.addAll(newCollapsed)
     }
 
+    @Synchronized
     fun savePresets(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val array = JSONArray()
@@ -111,7 +120,7 @@ object PresetManager {
             }
             array.put(obj)
         }
-        
+
         val catsArray = JSONArray()
         categoryOrder.forEach { catsArray.put(it) }
 
@@ -127,12 +136,14 @@ object PresetManager {
         DriveBackupSync.scheduleAutoBackupIfEnabled(context)
     }
 
+    @Synchronized
     fun addPreset(context: Context, preset: Preset) {
         presets.add(preset)
         if (!categoryOrder.contains(preset.category)) categoryOrder.add(preset.category)
         savePresets(context)
     }
 
+    @Synchronized
     fun overwriteSelection(
         context: Context,
         preset: Preset,
@@ -145,11 +156,13 @@ object PresetManager {
         savePresets(context)
     }
 
+    @Synchronized
     fun deletePreset(context: Context, preset: Preset) {
         presets.remove(preset)
         savePresets(context)
     }
 
+    @Synchronized
     fun renameCategory(context: Context, oldName: String, newName: String) {
         val index = categoryOrder.indexOf(oldName)
         if (index != -1) {
@@ -165,6 +178,7 @@ object PresetManager {
         savePresets(context)
     }
 
+    @Synchronized
     fun deleteCategory(context: Context, category: String) {
         categoryOrder.remove(category)
         presets.removeAll { it.category == category }
@@ -172,6 +186,7 @@ object PresetManager {
         savePresets(context)
     }
 
+    @Synchronized
     fun addCategory(context: Context, category: String) {
         if (!categoryOrder.contains(category)) {
             categoryOrder.add(category)
@@ -179,6 +194,7 @@ object PresetManager {
         }
     }
 
+    @Synchronized
     fun toggleCollapsed(context: Context, category: String) {
         if (collapsedCategories.contains(category)) {
             collapsedCategories.remove(category)
