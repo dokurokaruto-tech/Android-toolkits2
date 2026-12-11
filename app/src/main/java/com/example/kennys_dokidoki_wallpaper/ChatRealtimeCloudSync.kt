@@ -1145,9 +1145,11 @@ object ChatRealtimeCloudSync {
 
     suspend fun fetchRemoteChatSessionsSummary(context: Context): RemoteChatSessionsSummary? = withContext(Dispatchers.IO) {
         val app = context.applicationContext
+        val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (webAppUrl.isBlank() || token.isBlank()) return@withContext null
         val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext null
         runCatching {
-            DriveSessionCache.withValidSession(app) { session ->
+            DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
                 val (chatFolderId, _) = resolveFolders(
                     app, session.accessToken, rootFolder.first, rootFolder.second
                 ) ?: return@withValidSession null
@@ -1169,10 +1171,12 @@ object ChatRealtimeCloudSync {
 
     suspend fun pullTagsFromCloud(context: Context, merge: Boolean): Boolean = withContext(Dispatchers.IO) {
         val app = context.applicationContext
+        val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (webAppUrl.isBlank() || token.isBlank()) return@withContext false
         val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext false
         syncMutex.withLock {
             runCatching {
-                DriveSessionCache.withValidSession(app) { session ->
+                DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
                     val (_, tagsFolderId) = resolveFolders(
                         app, session.accessToken, rootFolder.first, rootFolder.second
                     ) ?: return@withValidSession false
@@ -1197,10 +1201,12 @@ object ChatRealtimeCloudSync {
 
     suspend fun pushTagsToCloud(context: Context, mergeFirst: Boolean): Boolean = withContext(Dispatchers.IO) {
         val app = context.applicationContext
+        val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (webAppUrl.isBlank() || token.isBlank()) return@withContext false
         val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext false
         syncMutex.withLock {
             runCatching {
-                DriveSessionCache.withValidSession(app) { session ->
+                DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
                     val (_, tagsFolderId) = resolveFolders(
                         app, session.accessToken, rootFolder.first, rootFolder.second
                     ) ?: return@withValidSession false
@@ -1238,10 +1244,12 @@ object ChatRealtimeCloudSync {
 
     suspend fun pullChatSessionsFromCloud(context: Context, merge: Boolean): Boolean = withContext(Dispatchers.IO) {
         val app = context.applicationContext
+        val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (webAppUrl.isBlank() || token.isBlank()) return@withContext false
         val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext false
         syncMutex.withLock {
             runCatching {
-                DriveSessionCache.withValidSession(app) { session ->
+                DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
                     val (chatFolderId, _) = resolveFolders(
                         app, session.accessToken, rootFolder.first, rootFolder.second
                     ) ?: return@withValidSession false
@@ -1265,10 +1273,12 @@ object ChatRealtimeCloudSync {
 
     suspend fun pushChatSessionsToCloud(context: Context, mergeFirst: Boolean): Boolean = withContext(Dispatchers.IO) {
         val app = context.applicationContext
+        val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+        if (webAppUrl.isBlank() || token.isBlank()) return@withContext false
         val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext false
         syncMutex.withLock {
             runCatching {
-                DriveSessionCache.withValidSession(app) { session ->
+                DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
                     val (chatFolderId, _) = resolveFolders(
                         app, session.accessToken, rootFolder.first, rootFolder.second
                     ) ?: return@withValidSession false
