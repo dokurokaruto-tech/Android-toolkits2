@@ -545,7 +545,7 @@ class PromptBuilderAppleUi(
             "（選択中のカードがありません）"
         } else {
             selectedCards.joinToString(", ") { (c, lv) ->
-                val p = c.prompt.trim()
+                val p = c.mainPrompt.trim()
                 when (lv) {
                     2 -> "($p:1.2)"
                     3 -> "($p:1.4)"
