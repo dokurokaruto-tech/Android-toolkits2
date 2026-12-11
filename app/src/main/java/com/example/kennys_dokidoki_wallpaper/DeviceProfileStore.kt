@@ -3,7 +3,9 @@ package com.example.kennys_dokidoki_wallpaper
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.Uri
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.text.InputType
@@ -21,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -53,6 +56,7 @@ internal object DeviceProfileStore {
     private const val FILE_DEVICE_ID = "device_id.txt"
     private const val FILE_REGISTRY = "registry.json"
     private const val FILE_DEVICE_PROFILE = "device_profile.json"
+    private const val FILE_WALLPAPER_CROPS = "wallpaper_crops.json"
 
     private const val REGISTRY_THROTTLE_MS = 60_000L
 
@@ -129,6 +133,9 @@ internal object DeviceProfileStore {
 
     fun getDriveDevicePathLabel(context: Context): String =
         "My digital record/devices/${getDeviceId(context)}"
+
+    fun getDriveWallpaperCropsPathLabel(context: Context): String =
+        "${getDriveDevicePathLabel(context)}/$FILE_WALLPAPER_CROPS"
 
     fun getDriveTerminalPathLabel(context: Context): String =
         "${getDriveDevicePathLabel(context)}/terminal"
@@ -287,6 +294,7 @@ internal object DeviceProfileStore {
             .put("visualStorageMode", PersistentStorageResolver.getMode(app, StorageDataCategory.VISUAL).wireName)
             .put("terminalPath", getDriveTerminalPathLabel(app))
             .put("profilePath", "${getDriveDevicePathLabel(app)}/$FILE_DEVICE_PROFILE")
+            .put("wallpaperCropsPath", "${getDriveDevicePathLabel(app)}/$FILE_WALLPAPER_CROPS")
             .put("updatedAtMs", nowMs)
 
         devicesObj.put(deviceId, entry)
@@ -441,6 +449,161 @@ internal object DeviceProfileStore {
         return appliedSections
     }
 
+    internal fun canonicalCropKey(uri: Uri): String {
+        val rawSeg = runCatching { uri.lastPathSegment }.getOrNull().orEmpty()
+        val fromSeg = rawSeg.substringAfterLast('/').substringAfterLast(':').trim()
+        if (fromSeg.isNotBlank()) return fromSeg
+        val rawStr = uri.toString().substringBefore('?').substringBefore('#')
+        return Uri.decode(rawStr).substringAfterLast('/').substringAfterLast(':').trim()
+    }
+
+    /**
+     * この端末の壁紙クロップ座標だけを抽出した JSON を生成する。
+     * My digital record/devices/<deviceId>/wallpaper_crops.json に保存され、他端末と干渉しない。
+     */
+    fun exportLocalWallpaperCropsJson(context: Context): JSONObject {
+        val app = context.applicationContext
+        if (!DataManager.isLoaded) {
+            DataManager.loadData(app)
+        }
+        val dm = app.resources.displayMetrics
+        val cropsObj = JSONObject()
+        var count = 0
+        for (entry in DataManager.allImages.toList()) {
+            val crop = entry.cropRect ?: continue
+            val key = canonicalCropKey(entry.uri)
+            if (key.isBlank()) continue
+            cropsObj.put(
+                key,
+                JSONArray().apply {
+                    put(crop.left.toDouble())
+                    put(crop.top.toDouble())
+                    put(crop.right.toDouble())
+                    put(crop.bottom.toDouble())
+                }
+            )
+            count++
+        }
+        return JSONObject()
+            .put("schemaVersion", 1)
+            .put("updatedAtMs", System.currentTimeMillis())
+            .put("deviceId", getDeviceId(app))
+            .put("nickname", getDeviceNickname(app))
+            .put("role", getDeviceRole(app))
+            .put("screenWidthPx", dm.widthPixels)
+            .put("screenHeightPx", dm.heightPixels)
+            .put("count", count)
+            .put("crops", cropsObj)
+    }
+
+    /**
+     * 端末専用の壁紙クロップ JSON をこの端末の DataManager.allImages へ適用する。
+     */
+    fun applyWallpaperCropsJson(
+        context: Context,
+        root: JSONObject,
+        overwriteExisting: Boolean = true
+    ): Int {
+        val app = context.applicationContext
+        val cropsObj = root.optJSONObject("crops") ?: return 0
+        if (!DataManager.isLoaded) {
+            DataManager.loadData(app)
+        }
+        val exactMap = HashMap<String, RectF>()
+        val lowerMap = HashMap<String, RectF>()
+        val keys = cropsObj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val arr = cropsObj.optJSONArray(key) ?: continue
+            if (arr.length() != 4) continue
+            val rect = RectF(
+                arr.optDouble(0, 0.0).toFloat(),
+                arr.optDouble(1, 0.0).toFloat(),
+                arr.optDouble(2, 1.0).toFloat(),
+                arr.optDouble(3, 1.0).toFloat()
+            )
+            exactMap[key] = rect
+            lowerMap[key.lowercase(Locale.US)] = rect
+        }
+        if (exactMap.isEmpty()) return 0
+
+        var applied = 0
+        for (entry in DataManager.allImages) {
+            if (!overwriteExisting && entry.cropRect != null) continue
+            val key = canonicalCropKey(entry.uri)
+            if (key.isBlank()) continue
+            val matched = exactMap[key] ?: lowerMap[key.lowercase(Locale.US)] ?: continue
+            val cur = entry.cropRect
+            val same = cur != null &&
+                kotlin.math.abs(cur.left - matched.left) < 0.0005f &&
+                kotlin.math.abs(cur.top - matched.top) < 0.0005f &&
+                kotlin.math.abs(cur.right - matched.right) < 0.0005f &&
+                kotlin.math.abs(cur.bottom - matched.bottom) < 0.0005f
+            if (!same) {
+                entry.cropRect = RectF(matched)
+                applied++
+            }
+        }
+        if (applied > 0) {
+            DataManager.saveData(app, createBackup = false)
+        }
+        return applied
+    }
+
+    internal suspend fun uploadWallpaperCropsDirect(
+        context: Context,
+        accessToken: String,
+        rootFolderId: String
+    ): Int {
+        val app = context.applicationContext
+        val deviceId = getDeviceId(app)
+        val cropsJson = exportLocalWallpaperCropsJson(app)
+        val count = cropsJson.optInt("count", 0)
+        val bytes = cropsJson.toString(2).toByteArray(Charsets.UTF_8)
+        val deviceFolderId = ensureDeviceFolder(accessToken, rootFolderId, deviceId)
+        TerminalBridgeEngine.uploadOrOverwrite(
+            accessToken = accessToken,
+            folderId = deviceFolderId,
+            fileName = FILE_WALLPAPER_CROPS,
+            mimeType = "application/json",
+            bytes = bytes
+        )
+        return count
+    }
+
+    internal suspend fun restoreWallpaperCropsDirect(
+        context: Context,
+        accessToken: String,
+        rootFolderId: String,
+        overwriteExisting: Boolean = true
+    ): Int {
+        val app = context.applicationContext
+        val deviceId = getDeviceId(app)
+        val deviceFolderId = ensureDeviceFolder(accessToken, rootFolderId, deviceId)
+        val files = GoogleDriveClient.listFolderFilesDirect(accessToken, deviceFolderId)
+        val fileId = files[FILE_WALLPAPER_CROPS] ?: return 0
+        val text = GoogleDriveClient.downloadFileTextDirect(accessToken, fileId)
+        if (text.isBlank()) return 0
+        return applyWallpaperCropsJson(app, JSONObject(text), overwriteExisting = overwriteExisting)
+    }
+
+    /**
+     * クロップ編集直後にバックグラウンドでこの端末専用の wallpaper_crops.json を Drive へ同期する。
+     */
+    fun syncWallpaperCropsAsync(context: Context) {
+        val app = context.applicationContext
+        bgScope.launch {
+            runCatching {
+                val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(app)
+                if (webAppUrl.isBlank() || token.isBlank()) return@runCatching
+                val rootFolderId = DriveRootResolver.getRootFolderId(app) ?: return@runCatching
+                DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
+                    uploadWallpaperCropsDirect(app, session.accessToken, rootFolderId)
+                }
+            }
+        }
+    }
+
     suspend fun uploadDeviceProfile(context: Context): DeviceProfileSyncResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         val (webAppUrl, token) = MusicLibraryStore.loadDriveSyncConfig(app)
@@ -454,6 +617,7 @@ internal object DeviceProfileStore {
         val bytes = profileJson.toString(2).toByteArray(Charsets.UTF_8)
         val pathLabel = "${getDriveDevicePathLabel(app)}/$FILE_DEVICE_PROFILE"
 
+        var savedCropsCount = 0
         DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
             val deviceFolderId = ensureDeviceFolder(session.accessToken, rootFolderId, deviceId)
             TerminalBridgeEngine.uploadOrOverwrite(
@@ -463,6 +627,9 @@ internal object DeviceProfileStore {
                 mimeType = "application/json",
                 bytes = bytes
             )
+            savedCropsCount = runCatching {
+                uploadWallpaperCropsDirect(app, session.accessToken, rootFolderId)
+            }.getOrDefault(0)
             syncRegistryIfNeeded(
                 context = app,
                 accessToken = session.accessToken,
@@ -481,7 +648,7 @@ internal object DeviceProfileStore {
         DeviceProfileSyncResult(
             ok = true,
             drivePath = pathLabel,
-            message = "この端末の設定を $pathLabel へ保存しました"
+            message = "この端末の設定と壁紙クロップ（${savedCropsCount}件）を ${getDriveDevicePathLabel(app)} へ保存しました"
         )
     }
 
@@ -496,15 +663,19 @@ internal object DeviceProfileStore {
         val deviceId = getDeviceId(app)
         val pathLabel = "${getDriveDevicePathLabel(app)}/$FILE_DEVICE_PROFILE"
 
-        val jsonText = DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
+        val (jsonText, cropsText) = DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
             val deviceFolderId = ensureDeviceFolder(session.accessToken, rootFolderId, deviceId)
             val files = GoogleDriveClient.listFolderFilesDirect(session.accessToken, deviceFolderId)
-            val fileId = files[FILE_DEVICE_PROFILE]
-                ?: return@withValidSession null
-            GoogleDriveClient.downloadFileTextDirect(session.accessToken, fileId)
+            val profileText = files[FILE_DEVICE_PROFILE]?.let { fileId ->
+                GoogleDriveClient.downloadFileTextDirect(session.accessToken, fileId)
+            }
+            val cropText = files[FILE_WALLPAPER_CROPS]?.let { fileId ->
+                runCatching { GoogleDriveClient.downloadFileTextDirect(session.accessToken, fileId) }.getOrNull()
+            }
+            profileText to cropText
         }
 
-        if (jsonText.isNullOrBlank()) {
+        if (jsonText.isNullOrBlank() && cropsText.isNullOrBlank()) {
             return@withContext DeviceProfileSyncResult(
                 ok = false,
                 drivePath = pathLabel,
@@ -512,11 +683,20 @@ internal object DeviceProfileStore {
             )
         }
 
-        val sections = applyDeviceProfileJson(app, JSONObject(jsonText))
+        val sections = if (!jsonText.isNullOrBlank()) {
+            applyDeviceProfileJson(app, JSONObject(jsonText))
+        } else {
+            0
+        }
+        val restoredCrops = if (!cropsText.isNullOrBlank()) {
+            runCatching { applyWallpaperCropsJson(app, JSONObject(cropsText), overwriteExisting = true) }.getOrDefault(0)
+        } else {
+            0
+        }
         DeviceProfileSyncResult(
             ok = true,
             drivePath = pathLabel,
-            message = "この端末の設定（${sections}カテゴリ）を Drive から復元しました"
+            message = "この端末の設定（${sections}カテゴリ）と壁紙クロップ（${restoredCrops}件）を Drive から復元しました"
         )
     }
 
@@ -625,7 +805,8 @@ internal object DeviceProfileStore {
                 "• サムネイル: $thumbLocLabel / 画質: $thumbQual\n" +
                 "• Live Bridge: $bridgeMode\n" +
                 "• 3D壁紙省電力: ${ThreeJsPowerStore.buildSummaryText(context)}\n" +
-                "※ これらは共通バックアップとは分離され、他端末の設定を上書きしません。"
+                "• 壁紙クロップ: ${DataManager.allImages.count { it.cropRect != null }}枚（端末別ファイルへ分離保存）\n" +
+                "※ これらは共通バックアップとは分離され、他端末の設定やクロップ位置を上書きしません。"
         }
         refreshSummary()
         settingsCard.addView(summaryView)

@@ -4143,7 +4143,13 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
             val isActive = (entry.key == activeKey && manualKey == null)
 
             val btn = Button(this).apply {
-                var btnText = "${index + 1}. ${entry.label}$chargedMark ($count/$max)"
+                val breakdown = OpenRouterUsageCloudSync.getDeviceBreakdown(this@ChatOverlayActivity, entry.key)
+                val breakdownText = if (breakdown.size >= 2) {
+                    " · " + breakdown.joinToString(" / ") { (dev, cnt) -> "$dev:$cnt" }
+                } else {
+                    ""
+                }
+                var btnText = "${index + 1}. ${entry.label}$chargedMark ($count/$max$breakdownText)"
                 if (isManual) btnText = "● $btnText (手動選択中)"
                 else if (isActive) btnText = "○ $btnText (自動選択中)"
                 text = btnText

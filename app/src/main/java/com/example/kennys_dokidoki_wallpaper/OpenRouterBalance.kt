@@ -18,6 +18,7 @@ internal object OpenRouterBalance {
 
     suspend fun load(context: Context, modelId: String): String {
         if (OpenRouterManager.isModelFree(context, modelId)) {
+            OpenRouterUsageCloudSync.pullAndMerge(context)
             return initialLine(context, modelId)
         }
         var key = OpenRouterManager.getActiveApiKey(context)

@@ -32,6 +32,8 @@ class CropHandlerActivity : AppCompatActivity() {
                     entry.cropRect = android.graphics.RectF(left, top, right, bottom)
                     entry.croppedUri = null // 古い形式のデータはクリアするわ
                     DataManager.saveData(this)
+                    // この端末専用の Drive フォルダ（devices/<deviceId>/wallpaper_crops.json）へ非同期同期
+                    DeviceProfileStore.syncWallpaperCropsAsync(applicationContext)
                     
                     // 壁紙サービスに変更を通知（即座に反映させるため）
                     // DataManager.saveData 内で settings の変更が走るから、Service側のリスナーでも検知されるはずだけど、

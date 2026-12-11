@@ -758,24 +758,13 @@ internal object VisualCloudDiffSync {
         description: String?,
         linkedChatId: String?,
         isActive: Boolean,
-        cropRect: RectF?
+        @Suppress("UNUSED_PARAMETER") cropRect: RectF? = null
     ): String {
         val normTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted().joinToString("")
         val normDesc = description.orEmpty().trim()
         val normChat = linkedChatId.orEmpty().trim()
-        val normCrop = if (cropRect == null) {
-            "null"
-        } else {
-            String.format(
-                java.util.Locale.US,
-                "%.3f,%.3f,%.3f,%.3f",
-                cropRect.left,
-                cropRect.top,
-                cropRect.right,
-                cropRect.bottom
-            )
-        }
-        val payload = "$normTags$normDesc$normChat$isActive$normCrop"
+        // 壁紙クロップは端末別（devices/<deviceId>/wallpaper_crops.json）で分離管理するため共通メタハッシュから除外
+        val payload = "$normTags$normDesc$normChat$isActive"
         val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
         val sb = StringBuilder(16)
         for (i in 0 until 8) {
@@ -793,16 +782,11 @@ internal object VisualCloudDiffSync {
     )
 
     internal fun computeMetaHash(meta: CloudImageMeta): String {
-        val pre = meta.metaHash?.trim()?.lowercase()
-        if (!pre.isNullOrBlank() && pre.length >= 12) {
-            return pre
-        }
         return computeMetaHash(
             tags = meta.tags,
             description = meta.description,
             linkedChatId = meta.linkedChatId,
-            isActive = meta.isActive,
-            cropRect = meta.cropRect
+            isActive = meta.isActive
         )
     }
 
@@ -932,9 +916,8 @@ internal object VisualCloudDiffSync {
         val descDiffer = local.description.orEmpty().trim() != cloud.description.orEmpty().trim()
         val chatDiffer = local.linkedChatId.orEmpty() != cloud.linkedChatId.orEmpty()
         val activeDiffer = local.isActive != cloud.isActive
-        val cropDiffer = !cropRectEquals(local.cropRect, cloud.cropRect)
 
-        if (!tagsDiffer && !descDiffer && !chatDiffer && !activeDiffer && !cropDiffer) {
+        if (!tagsDiffer && !descDiffer && !chatDiffer && !activeDiffer) {
             return null
         }
 
@@ -967,8 +950,8 @@ internal object VisualCloudDiffSync {
         if (chatDiffer) {
             reasons.add("AIキャラチャット紐付けが異なります")
         }
-        if (cropDiffer || activeDiffer) {
-            reasons.add("表示・クロップ設定が異なります")
+        if (activeDiffer) {
+            reasons.add("表示設定（有効/無効）が異なります")
         }
         val newerHint = if (defaultAction == VisualSyncAction.DRIVE_TO_PHONE) {
             "クラウドが新しい"
@@ -2228,7 +2211,10 @@ internal object VisualCloudDiffSync {
                         target.description = meta.description
                         target.linkedChatId = meta.linkedChatId
                         target.isActive = meta.isActive
-                        target.cropRect = meta.cropRect?.let { RectF(it) }
+                        // 壁紙クロップは端末別に分離管理するため、共通メタ反映ではこの端末のクロップを上書きしない
+                        if (target.cropRect == null && meta.cropRect != null) {
+                            target.cropRect = RectF(meta.cropRect)
+                        }
                         if (meta.createdAtMs > 0L && target.createdAtMs == 0L) {
                             target.createdAtMs = meta.createdAtMs
                         }
@@ -2919,12 +2905,49 @@ internal object VisualCloudDiffSync {
         }
 
         onDetail("全メタデータ（タグ・チャット・設定）を反映中...")
+        // 共通スナップショット復元前にこの端末の既存クロップ座標を退避（他端末のクロップで上書きされないようにする）
+        val localCropsBeforeImport = HashMap<String, RectF>()
+        for (entry in DataManager.allImages.toList()) {
+            val c = entry.cropRect ?: continue
+            val key = DeviceProfileStore.canonicalCropKey(entry.uri)
+            if (key.isNotBlank()) {
+                localCropsBeforeImport[key] = RectF(c)
+            }
+        }
         val ok = BackupManager.importBackup(app, ByteArrayInputStream(rawJson.toByteArray(Charsets.UTF_8)))
         if (!ok) {
             return false
         }
         TagManager.loadTags(app, forceReload = true)
         DataManager.loadData(app, forceReload = true)
+        // 1) この端末専用の Drive フォルダ（devices/<deviceId>/wallpaper_crops.json）があれば優先適用
+        val deviceRestoredCount = runCatching {
+            val direct = DriveSessionCache.acquire(app, gasUrl, gasToken)
+            val rootId = DriveRootResolver.getRootFolderId(app)
+            if (!rootId.isNullOrBlank()) {
+                DeviceProfileStore.restoreWallpaperCropsDirect(
+                    context = app,
+                    accessToken = direct.accessToken,
+                    rootFolderId = rootId,
+                    overwriteExisting = true
+                )
+            } else {
+                0
+            }
+        }.getOrDefault(0)
+        // 2) Drive にまだ端末専用クロップが無い場合は復元前のローカルクロップを保護して維持
+        if (deviceRestoredCount == 0 && localCropsBeforeImport.isNotEmpty()) {
+            var preserved = 0
+            for (entry in DataManager.allImages) {
+                val key = DeviceProfileStore.canonicalCropKey(entry.uri)
+                val saved = localCropsBeforeImport[key] ?: continue
+                entry.cropRect = RectF(saved)
+                preserved++
+            }
+            if (preserved > 0) {
+                DataManager.saveData(app, createBackup = false)
+            }
+        }
         PromptCardManager.loadCards(app)
         PresetManager.loadPresets(app)
         BackupManager.initializeLastKnownCounts(app)
@@ -3720,8 +3743,20 @@ internal object VisualCloudDiffSync {
                 true
             }
 
+            val cropsUpDef = async(Dispatchers.IO) {
+                runCatching {
+                    DeviceProfileStore.uploadWallpaperCropsDirect(
+                        context = app,
+                        accessToken = direct.accessToken,
+                        rootFolderId = configuredRoot.first
+                    )
+                }
+                true
+            }
+
             val snapOk = runCatching { snapUpDef.await() }.getOrDefault(false)
             runCatching { tagsUpDef.await() }
+            runCatching { cropsUpDef.await() }
             snapOk
         }
     }

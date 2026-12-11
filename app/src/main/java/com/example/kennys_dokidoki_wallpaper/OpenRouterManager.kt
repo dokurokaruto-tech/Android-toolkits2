@@ -118,18 +118,41 @@ object OpenRouterManager {
         return data.optInt(apiKey, 0)
     }
 
+    internal fun getRawUsageCountWithoutSync(context: Context, apiKey: String): Int {
+        checkAndReset(context)
+        return getUsageData(context).optInt(apiKey, 0)
+    }
+
+    internal fun applySyncedTotals(context: Context, totalsByKey: Map<String, Int>) {
+        checkAndReset(context)
+        val data = getUsageData(context)
+        var changed = false
+        for ((apiKey, total) in totalsByKey) {
+            val safe = total.coerceAtLeast(0)
+            if (data.optInt(apiKey, 0) != safe) {
+                data.put(apiKey, safe)
+                changed = true
+            }
+        }
+        if (changed) {
+            saveUsageData(context, data)
+        }
+    }
+
     fun incrementUsage(context: Context, apiKey: String) {
         checkAndReset(context)
         val data = getUsageData(context)
         val current = data.optInt(apiKey, 0)
-        data.put(apiKey, current + 1)
+        val combined = OpenRouterUsageCloudSync.onLocalIncrement(context, apiKey, current)
+        data.put(apiKey, combined)
         saveUsageData(context, data)
     }
 
     fun setUsageCount(context: Context, apiKey: String, count: Int) {
         checkAndReset(context)
         val data = getUsageData(context)
-        data.put(apiKey, count)
+        val combined = OpenRouterUsageCloudSync.onLocalSetTotal(context, apiKey, count)
+        data.put(apiKey, combined)
         saveUsageData(context, data)
     }
 
@@ -272,6 +295,7 @@ object OpenRouterManager {
                 .putLong(KEY_LAST_RESET_TIME, now)
                 .putString(KEY_MANUAL_SELECTED_KEY, null) // リセット時に手動選択もクリアするわ！
                 .apply()
+            OpenRouterUsageCloudSync.onLocalReset(context)
         }
     }
 }

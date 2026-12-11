@@ -55,10 +55,12 @@ object GoogleDriveClient {
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
-    // diaryMediaFolderId -> user data/music フォルダ ID をキャッシュし、毎回の親辿り 3 GET を省く
+    // diaryMediaFolderId -> user data / user data/music フォルダ ID をキャッシュし、毎回の親辿り GET を省く
+    private val userDataRootFolderCache = ConcurrentHashMap<String, String>()
     private val userDataMusicFolderCache = ConcurrentHashMap<String, String>()
 
     internal fun invalidateFolderCache() {
+        userDataRootFolderCache.clear()
         userDataMusicFolderCache.clear()
     }
 
@@ -1014,6 +1016,95 @@ object GoogleDriveClient {
         val modifiedIso = obj.optString("modifiedTime").trim()
         val modifiedMs = runCatching { java.time.Instant.parse(modifiedIso).toEpochMilli() }.getOrDefault(0L)
         return RemoteDriveFileInfo(fileId = fileId, modifiedTimeMs = modifiedMs)
+    }
+
+    internal suspend fun resolveUserDataFolderCached(
+        accessToken: String,
+        diaryMediaFolderId: String,
+        getJson: (String, String) -> JSONObject = ::getDriveApiJson
+    ): String? = withContext(Dispatchers.IO) {
+        val cacheKey = diaryMediaFolderId.trim()
+        if (cacheKey.isEmpty()) {
+            return@withContext null
+        }
+        userDataRootFolderCache[cacheKey]?.let { return@withContext it }
+
+        val diaryParentUrl = "https://www.googleapis.com/drive/v3/files/" +
+            "${java.net.URLEncoder.encode(cacheKey, "UTF-8")}?fields=parents"
+        val diaryFolderId = getJson(accessToken, diaryParentUrl)
+            .optJSONArray("parents")?.optString(0)?.trim().orEmpty()
+        if (diaryFolderId.isEmpty()) {
+            return@withContext null
+        }
+
+        val userDataParentUrl = "https://www.googleapis.com/drive/v3/files/" +
+            "${java.net.URLEncoder.encode(diaryFolderId, "UTF-8")}?fields=parents"
+        val userDataFolderId = getJson(accessToken, userDataParentUrl)
+            .optJSONArray("parents")?.optString(0)?.trim().orEmpty()
+        if (userDataFolderId.isEmpty()) {
+            return@withContext null
+        }
+        userDataRootFolderCache[cacheKey] = userDataFolderId
+        userDataFolderId
+    }
+
+    /**
+     * My digital record/user data/ 直下の指定JSONファイルの fileId と modifiedTime を取得する。
+     */
+    suspend fun findUserDataJsonDirect(
+        accessToken: String,
+        diaryMediaFolderId: String,
+        fileName: String
+    ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
+        val userDataFolderId = resolveUserDataFolderCached(
+            accessToken = accessToken,
+            diaryMediaFolderId = diaryMediaFolderId
+        ) ?: return@withContext null
+        findFileInFolderDirect(accessToken, userDataFolderId, fileName)
+    }
+
+    /**
+     * My digital record/user data/ 直下の指定JSONファイルを上書き更新（存在しなければ新規作成）する。
+     */
+    suspend fun upsertUserDataJsonDirect(
+        accessToken: String,
+        diaryMediaFolderId: String,
+        fileName: String,
+        jsonText: String
+    ): RemoteDriveFileInfo? = withContext(Dispatchers.IO) {
+        val userDataFolderId = resolveUserDataFolderCached(
+            accessToken = accessToken,
+            diaryMediaFolderId = diaryMediaFolderId
+        ) ?: return@withContext null
+        val existing = findFileInFolderDirect(accessToken, userDataFolderId, fileName)
+        val bytes = jsonText.toByteArray(Charsets.UTF_8)
+        val mime = "application/json; charset=UTF-8"
+        val writeResp = try {
+            if (existing != null) {
+                overwriteMultipartDirectJson(accessToken, existing.fileId, fileName, mime, bytes.size.toLong()) { out ->
+                    writeBytesWithProgress(out, bytes, null)
+                }
+            } else {
+                uploadMultipartDirectJson(accessToken, userDataFolderId, fileName, mime, bytes.size.toLong()) { out ->
+                    writeBytesWithProgress(out, bytes, null)
+                }
+            }
+        } catch (exc: IOException) {
+            if (exc.message.orEmpty().contains("HTTP 404")) {
+                userDataRootFolderCache.remove(diaryMediaFolderId.trim())
+            }
+            throw exc
+        }
+        val parsed = parseRemoteFileInfo(writeResp)
+        if (parsed != null) {
+            val effectiveMod = if (parsed.modifiedTimeMs > 0L) parsed.modifiedTimeMs else System.currentTimeMillis()
+            return@withContext parsed.copy(modifiedTimeMs = effectiveMod)
+        }
+        val fallbackId = existing?.fileId.orEmpty()
+        if (fallbackId.isBlank()) {
+            return@withContext null
+        }
+        RemoteDriveFileInfo(fileId = fallbackId, modifiedTimeMs = System.currentTimeMillis())
     }
 
     /**
