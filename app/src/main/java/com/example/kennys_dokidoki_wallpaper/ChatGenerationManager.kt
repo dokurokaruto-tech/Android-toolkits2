@@ -1,8 +1,17 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
+import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,6 +24,165 @@ import java.net.URL
  * 途切れずに受信してセッションを保存し続けるためのマネージャーよ☆
  */
 object ChatGenerationManager {
+    const val PREF_MAX_AUTO_RETRIES = "chat_max_auto_retries"
+    const val DEFAULT_MAX_AUTO_RETRIES = 3
+    const val MIN_MAX_AUTO_RETRIES = 0
+    const val MAX_MAX_AUTO_RETRIES = 20
+
+    fun getMaxAutoRetries(context: Context): Int {
+        val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        return prefs.getInt(PREF_MAX_AUTO_RETRIES, DEFAULT_MAX_AUTO_RETRIES)
+            .coerceIn(MIN_MAX_AUTO_RETRIES, MAX_MAX_AUTO_RETRIES)
+    }
+
+    fun setMaxAutoRetries(context: Context, retries: Int) {
+        val clamped = retries.coerceIn(MIN_MAX_AUTO_RETRIES, MAX_MAX_AUTO_RETRIES)
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit()
+            .putInt(PREF_MAX_AUTO_RETRIES, clamped)
+            .apply()
+    }
+
+    fun formatAutoRetriesSummary(context: Context): String {
+        val retries = getMaxAutoRetries(context)
+        return if (retries == 0) {
+            "OFF（エラー時に自動再試行しない）"
+        } else {
+            "最大 ${retries} 回（空レスポンス・429・通信エラー時）"
+        }
+    }
+
+    fun formatAutoRetriesShort(context: Context): String {
+        val retries = getMaxAutoRetries(context)
+        return if (retries == 0) "OFF" else "${retries}回"
+    }
+
+    fun showAutoRetryCountDialog(context: Context, onSaved: ((Int) -> Unit)? = null) {
+        val dp = context.resources.displayMetrics.density
+        var selectedRetries = getMaxAutoRetries(context)
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((22 * dp).toInt(), (12 * dp).toInt(), (22 * dp).toInt(), (4 * dp).toInt())
+        }
+
+        val descView = TextView(context).apply {
+            text = "空レスポンス・レート制限 (HTTP 429)・サーバー混雑・一時的な通信エラー時に自動で再試行する最大回数を設定します。0回にすると自動再試行をオフにします。"
+            textSize = 13f
+            alpha = 0.8f
+            setPadding(0, 0, 0, (14 * dp).toInt())
+        }
+        root.addView(descView)
+
+        val countLabel = TextView(context).apply {
+            textSize = 22f
+            setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val seekBar = SeekBar(context).apply {
+            max = MAX_MAX_AUTO_RETRIES
+            progress = selectedRetries
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * dp).toInt()
+                bottomMargin = (10 * dp).toInt()
+            }
+        }
+
+        val minusBtn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "－"
+            minWidth = 0
+            minimumWidth = 0
+            setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), 0)
+        }
+        val plusBtn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "＋"
+            minWidth = 0
+            minimumWidth = 0
+            setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), 0)
+        }
+
+        fun syncUi(value: Int) {
+            selectedRetries = value.coerceIn(MIN_MAX_AUTO_RETRIES, MAX_MAX_AUTO_RETRIES)
+            countLabel.text = if (selectedRetries == 0) "OFF（0回）" else "${selectedRetries} 回"
+            if (seekBar.progress != selectedRetries) {
+                seekBar.progress = selectedRetries
+            }
+            minusBtn.isEnabled = selectedRetries > MIN_MAX_AUTO_RETRIES
+            plusBtn.isEnabled = selectedRetries < MAX_MAX_AUTO_RETRIES
+        }
+
+        minusBtn.setOnClickListener { syncUi(selectedRetries - 1) }
+        plusBtn.setOnClickListener { syncUi(selectedRetries + 1) }
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) syncUi(progress)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        val stepperRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            addView(minusBtn)
+            addView(countLabel)
+            addView(plusBtn)
+        }
+        root.addView(stepperRow)
+        root.addView(seekBar)
+
+        val presets = intArrayOf(0, 3, 5, 10, 15)
+        val presetRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        for (preset in presets) {
+            val btn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = if (preset == 0) "OFF" else "${preset}回"
+                textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                insetTop = 0
+                insetBottom = 0
+                setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = (3 * dp).toInt()
+                    marginEnd = (3 * dp).toInt()
+                }
+                setOnClickListener { syncUi(preset) }
+            }
+            presetRow.addView(btn)
+        }
+        root.addView(presetRow)
+
+        syncUi(selectedRetries)
+
+        MaterialAlertDialogBuilder(context)
+            .setTitle("エラー時の自動再試行回数")
+            .setView(root)
+            .setPositiveButton("保存") { _, _ ->
+                setMaxAutoRetries(context, selectedRetries)
+                val label = if (selectedRetries == 0) "OFF" else "${selectedRetries}回"
+                Toast.makeText(context, "エラー時の自動再試行を $label に設定しました", Toast.LENGTH_SHORT).show()
+                onSaved?.invoke(selectedRetries)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var activeJob: Job? = null
     private var activeConnection: HttpURLConnection? = null
@@ -371,7 +539,7 @@ object ChatGenerationManager {
                 }
             }
 
-            val maxAutoRetries = 3
+            val maxAutoRetries = getMaxAutoRetries(context)
             val retryBackoffsMs = longArrayOf(2_000L, 4_000L, 7_000L)
             var finalStream = ChatReplyStreamState()
             var cloudOutcome: Triple<ChatReasoningPolicy.ExtractedReasoning, Long?, Boolean>? = null
@@ -633,7 +801,8 @@ object ChatGenerationManager {
                 val error = if (finalStream.completed(fullReply)) {
                     null
                 } else {
-                    "返信が空か、正常終了を確認できませんでした（自動再試行${maxAutoRetries}回後）。"
+                    val retryNote = if (maxAutoRetries > 0) "（自動再試行${maxAutoRetries}回後）" else ""
+                    "返信が空か、正常終了を確認できませんでした$retryNote。"
                 }
                 if (error != null) {
                     aiNode.text = fullReply + "\n【エラー】$error"

@@ -1785,6 +1785,9 @@ internal object VisualCloudDiffSync {
                 val remoteEntries = LinkedHashMap<String, GoogleDriveClient.DriveRemoteFileEntry>()
                 val remoteMd5Set = HashSet<String>()
                 val remoteNameSet = HashSet<String>()
+                val remoteByMd5 = HashMap<String, GoogleDriveClient.DriveRemoteFileEntry>()
+                val remoteByName = HashMap<String, GoogleDriveClient.DriveRemoteFileEntry>()
+                val matchedManifestBackfill = JSONObject()
                 var syncedCnt = 0
                 var lastEmittedCount = 0
 
@@ -1813,8 +1816,14 @@ internal object VisualCloudDiffSync {
                         val driveId = remote.id
                         val remoteMd5 = remote.md5Checksum?.trim()?.lowercase()?.ifBlank { null }
                         remoteEntries[driveId] = remote
-                        if (remoteMd5 != null) remoteMd5Set.add(remoteMd5)
-                        if (cloudName.isNotBlank()) remoteNameSet.add(cloudName)
+                        if (remoteMd5 != null) {
+                            remoteMd5Set.add(remoteMd5)
+                            remoteByMd5.putIfAbsent(remoteMd5, remote)
+                        }
+                        if (cloudName.isNotBlank()) {
+                            remoteNameSet.add(cloudName)
+                            remoteByName.putIfAbsent(cloudName, remote)
+                        }
 
                         val cloudKey = canonicalImageMatchKey(cloudName)
                         val cleanCloud = ImageTimestampPolicy.toCleanTimestampName(
@@ -1842,6 +1851,16 @@ internal object VisualCloudDiffSync {
                         if (matchedLocal != null) {
                             if (matchedLocalUris.add(matchedLocal.uriStr)) {
                                 syncedCnt++
+                                if (!manifestObj.has(matchedLocal.uriStr) && cloudName.isNotBlank() && driveId.isNotBlank()) {
+                                    matchedManifestBackfill.put(
+                                        matchedLocal.uriStr,
+                                        JSONObject().apply {
+                                            put("category", VaultMediaCategory.IMAGES.wireName)
+                                            put("fileName", cloudName)
+                                            put("fileId", driveId)
+                                        }
+                                    )
+                                }
                                 val m1 = findCloudMeta(cloudImageIndex, cloudName, remoteMd5)
                                 val m2 = findCloudMeta(cloudImageIndex, matchedLocal.displayName, matchedLocal.imageMd5)
                                 val cloudMeta = when {
@@ -2055,6 +2074,21 @@ internal object VisualCloudDiffSync {
                     if (alreadyBackedUpInCloud) {
                         if (matchedLocalUris.add(prep.uriStr)) {
                             syncedCnt++
+                            if (!manifestObj.has(prep.uriStr)) {
+                                val matchedRemote = prep.imageMd5?.let { remoteByMd5[it] }
+                                    ?: remoteByName[prep.displayName]
+                                    ?: remoteByName[prep.mappedCloudName]
+                                if (matchedRemote != null && matchedRemote.name.isNotBlank() && matchedRemote.id.isNotBlank()) {
+                                    matchedManifestBackfill.put(
+                                        prep.uriStr,
+                                        JSONObject().apply {
+                                            put("category", VaultMediaCategory.IMAGES.wireName)
+                                            put("fileName", matchedRemote.name)
+                                            put("fileId", matchedRemote.id)
+                                        }
+                                    )
+                                }
+                            }
                         }
                         continue
                     }
@@ -2074,6 +2108,10 @@ internal object VisualCloudDiffSync {
                         )
                         emitImageBatch()
                     }
+                }
+
+                if (matchedManifestBackfill.length() > 0) {
+                    runCatching { DriveBackupSync.importManifestJson(app, matchedManifestBackfill) }
                 }
 
                 synchronized(emitLock) {
@@ -2223,11 +2261,17 @@ internal object VisualCloudDiffSync {
             val doneCount = AtomicInteger(0)
             val dlSuccess = AtomicInteger(0)
             val dlFail = AtomicInteger(0)
-            val pendingFiles = ArrayList<Pair<File, CloudImageMeta?>>(INCREMENTAL_IMAGE_COMMIT)
+            class DownloadedImageRecord(
+                val file: File,
+                val cloudMeta: CloudImageMeta?,
+                val cloudFileName: String,
+                val driveFileId: String
+            )
+            val pendingFiles = ArrayList<DownloadedImageRecord>(INCREMENTAL_IMAGE_COMMIT)
             val listLock = Any()
 
             fun flushDownloadedImages() {
-                val batch: List<Pair<File, CloudImageMeta?>>
+                val batch: List<DownloadedImageRecord>
                 synchronized(listLock) {
                     if (pendingFiles.isEmpty()) {
                         return
@@ -2235,6 +2279,7 @@ internal object VisualCloudDiffSync {
                     batch = ArrayList(pendingFiles)
                     pendingFiles.clear()
                 }
+                val downloadedManifestBatch = JSONObject()
                 CloudDirtyTracker.runSuppressed(SyncDomain.VISUAL) {
                     if (PromptCardManager.promptCards.isEmpty()) {
                         PromptCardManager.loadCards(app)
@@ -2249,7 +2294,9 @@ internal object VisualCloudDiffSync {
                     }
                     val restoredTags = LinkedHashSet<String>()
                     var changedAny = false
-                    for ((file, cloudMeta) in batch) {
+                    for (rec in batch) {
+                        val file = rec.file
+                        val cloudMeta = rec.cloudMeta
                         val fileUri = Uri.fromFile(file)
                         val key = fileUri.toString()
                         val canonKey = canonicalImageMatchKey(file.name)
@@ -2297,6 +2344,16 @@ internal object VisualCloudDiffSync {
                                 changedAny = true
                             }
                         }
+                        if (rec.cloudFileName.isNotBlank() && rec.driveFileId.isNotBlank()) {
+                            downloadedManifestBatch.put(
+                                targetEntry.uri.toString(),
+                                JSONObject().apply {
+                                    put("category", VaultMediaCategory.IMAGES.wireName)
+                                    put("fileName", rec.cloudFileName)
+                                    put("fileId", rec.driveFileId)
+                                }
+                            )
+                        }
                     }
                     if (restoredTags.isNotEmpty()) {
                         ensureTagsRegistered(app, restoredTags)
@@ -2304,6 +2361,9 @@ internal object VisualCloudDiffSync {
                     if (changedAny) {
                         DataManager.saveData(app, createBackup = false)
                     }
+                }
+                if (downloadedManifestBatch.length() > 0) {
+                    runCatching { DriveBackupSync.importManifestJson(app, downloadedManifestBatch) }
                 }
             }
 
@@ -2359,7 +2419,14 @@ internal object VisualCloudDiffSync {
                                         )
                                     } ?: item.cloudMeta
                                     val shouldFlush = synchronized(listLock) {
-                                        pendingFiles.add(destFile to effectiveCloudMeta)
+                                        pendingFiles.add(
+                                            DownloadedImageRecord(
+                                                file = destFile,
+                                                cloudMeta = effectiveCloudMeta,
+                                                cloudFileName = fileName,
+                                                driveFileId = fileId
+                                            )
+                                        )
                                         pendingFiles.size >= INCREMENTAL_IMAGE_COMMIT
                                     }
                                     if (shouldFlush) {

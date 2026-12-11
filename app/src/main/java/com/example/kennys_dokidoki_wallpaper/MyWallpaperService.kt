@@ -1131,16 +1131,16 @@ class MyWallpaperService : WallpaperService() {
                 } else if (isAnimating && previousBitmap != null && currentBitmap != null) {
                     val progress = animationProgress.coerceIn(0f, 1f)
                     val prevBitmap = previousBitmap!!; val currBitmap = currentBitmap!!
-                    val prevSrc = calculateSrcRect(prevBitmap, previousEntry); val prevDest = Rect(0, 0, canvas.width, canvas.height)
+                    val prevSrc = calculateSrcRect(prevBitmap, previousEntry, canvas.width, canvas.height); val prevDest = Rect(0, 0, canvas.width, canvas.height)
                     calculateDestRect(prevSrc, canvas, prevDest)
-                    val currSrc = calculateSrcRect(currBitmap, currentEntry); val currDest = Rect(0, 0, canvas.width, canvas.height)
+                    val currSrc = calculateSrcRect(currBitmap, currentEntry, canvas.width, canvas.height); val currDest = Rect(0, 0, canvas.width, canvas.height)
                     calculateDestRect(currSrc, canvas, currDest)
                     prevPaint.alpha = 255; canvas.drawBitmap(prevBitmap, prevSrc, prevDest, prevPaint)
                     val currAlpha = (progress * 255).toInt().coerceIn(0, 255)
                     currPaint.alpha = currAlpha; canvas.drawBitmap(currBitmap, currSrc, currDest, currPaint)
                 } else {
                     currentBitmap?.let {
-                        val src = calculateSrcRect(it, currentEntry); val dest = Rect(0, 0, canvas.width, canvas.height)
+                        val src = calculateSrcRect(it, currentEntry, canvas.width, canvas.height); val dest = Rect(0, 0, canvas.width, canvas.height)
                         calculateDestRect(src, canvas, dest); currPaint.alpha = 255; canvas.drawBitmap(it, src, dest, currPaint)
                     }
                 }
@@ -1180,9 +1180,56 @@ class MyWallpaperService : WallpaperService() {
             } finally { surfaceHolder.unlockCanvasAndPost(canvas) }
         }
 
-        private fun calculateSrcRect(bitmap: Bitmap, entry: ImageEntry?): Rect {
-            val crop = entry?.cropRect
-            return if (crop != null) Rect((crop.left * bitmap.width).toInt(), (crop.top * bitmap.height).toInt(), (crop.right * bitmap.width).toInt(), (crop.bottom * bitmap.height).toInt()) else Rect(0, 0, bitmap.width, bitmap.height)
+        private fun calculateSrcRect(bitmap: Bitmap, entry: ImageEntry?, canvasWidth: Int = 0, canvasHeight: Int = 0): Rect {
+            val bmpW = bitmap.width
+            val bmpH = bitmap.height
+            val crop = entry?.cropRect ?: return Rect(0, 0, bmpW, bmpH)
+            if (bmpW <= 0 || bmpH <= 0) return Rect(0, 0, bmpW, bmpH)
+
+            var left = (crop.left * bmpW).roundToInt().coerceIn(0, bmpW)
+            var top = (crop.top * bmpH).roundToInt().coerceIn(0, bmpH)
+            var right = (crop.right * bmpW).roundToInt().coerceIn(left, bmpW)
+            var bottom = (crop.bottom * bmpH).roundToInt().coerceIn(top, bmpH)
+            val cropW = right - left
+            val cropH = bottom - top
+            if (cropW <= 0 || cropH <= 0) return Rect(0, 0, bmpW, bmpH)
+
+            // 別アスペクト比端末（例: 縦長スマホで作った cropRect をタブレットで表示）での過剰ズームを防ぐため、
+            // 中心を維持したまま現在キャンバス比まで元画像の範囲内で切り出し領域を広げる
+            if (canvasWidth > 0 && canvasHeight > 0) {
+                val srcRatio = cropW.toFloat() / cropH.toFloat()
+                val canvasRatio = canvasWidth.toFloat() / canvasHeight.toFloat()
+                if (srcRatio < canvasRatio * 0.98f) {
+                    val targetW = (cropH * canvasRatio).roundToInt().coerceAtMost(bmpW)
+                    val centerX = (left + right) / 2f
+                    var newLeft = (centerX - targetW / 2f).roundToInt()
+                    var newRight = newLeft + targetW
+                    if (newLeft < 0) {
+                        newLeft = 0
+                        newRight = targetW.coerceAtMost(bmpW)
+                    } else if (newRight > bmpW) {
+                        newRight = bmpW
+                        newLeft = (bmpW - targetW).coerceAtLeast(0)
+                    }
+                    left = newLeft
+                    right = newRight
+                } else if (srcRatio > canvasRatio * 1.02f) {
+                    val targetH = (cropW / canvasRatio).roundToInt().coerceAtMost(bmpH)
+                    val centerY = (top + bottom) / 2f
+                    var newTop = (centerY - targetH / 2f).roundToInt()
+                    var newBottom = newTop + targetH
+                    if (newTop < 0) {
+                        newTop = 0
+                        newBottom = targetH.coerceAtMost(bmpH)
+                    } else if (newBottom > bmpH) {
+                        newBottom = bmpH
+                        newTop = (bmpH - targetH).coerceAtLeast(0)
+                    }
+                    top = newTop
+                    bottom = newBottom
+                }
+            }
+            return Rect(left, top, right, bottom)
         }
 
         private fun calculateDestRect(srcRect: Rect, canvas: Canvas, outRect: Rect) {

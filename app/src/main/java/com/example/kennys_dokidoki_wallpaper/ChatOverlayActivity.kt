@@ -2646,6 +2646,13 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
                 showModelMenu()
             }
         }
+
+        val retryShort = ChatGenerationManager.formatAutoRetriesShort(this)
+        addMenuIcon(grid, "再試行 $retryShort", R.drawable.ic_md3_refresh) {
+            ChatGenerationManager.showAutoRetryCountDialog(md3Context) {
+                showModelMenu()
+            }
+        }
     }
 
     private fun addMenuIcon(grid: GridLayout, label: String, iconRes: Int, onClick: () -> Unit) {
@@ -3471,41 +3478,38 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
             DEFAULT_OPENROUTER_MODEL,
             localName
         )
-        val items = buildList {
-            add("ビジュアル設定")
-            add("チャットの結びつけ")
-            add("性格を選択")
-            add("新しいチャットを開始")
-            add("返信通知のON / OFF")
-            if (supportsReasoning) {
-                add("推論（思考）のON / OFF")
-            }
-        }.toTypedArray()
-        MaterialAlertDialogBuilder(md3Context)
-            .setTitle("チャットオプション")
-            .setItems(items) { _, which ->
-                when (which) {
-                    5 -> showReasoningOptions()
-                    4 -> showReplyNoticeOptions()
-                    0 -> showVisualConfigDialog()
-                    1 -> showSessionSelectionDialog()
-                    2 -> {
-                        if (!maybeShowTagVariantPicker(force = true)) {
-                            Toast.makeText(this, "この画像には性格を選べるタグ（複数の文章を持つタグ）がないわよ！", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    3 -> {
-                        if (currentChatId != null) {
-                            showStartNewChatDialog()
-                        } else {
-                            if (chatTree.nodes.isNotEmpty()) {
-                                handleResetChat()
-                            } else {
-                                Toast.makeText(this, "現在、新しいチャットセッションが開始されています。", Toast.LENGTH_SHORT).show()
-                            }
-                        }
+        val retryShort = ChatGenerationManager.formatAutoRetriesShort(this)
+        val entries = buildList<Pair<String, () -> Unit>> {
+            add("ビジュアル設定" to { showVisualConfigDialog() })
+            add("チャットの結びつけ" to { showSessionSelectionDialog() })
+            add("性格を選択" to {
+                if (!maybeShowTagVariantPicker(force = true)) {
+                    Toast.makeText(this@ChatOverlayActivity, "この画像には性格を選べるタグ（複数の文章を持つタグ）がないわよ！", Toast.LENGTH_SHORT).show()
+                }
+            })
+            add("新しいチャットを開始" to {
+                if (currentChatId != null) {
+                    showStartNewChatDialog()
+                } else {
+                    if (chatTree.nodes.isNotEmpty()) {
+                        handleResetChat()
+                    } else {
+                        Toast.makeText(this@ChatOverlayActivity, "現在、新しいチャットセッションが開始されています。", Toast.LENGTH_SHORT).show()
                     }
                 }
+            })
+            add("返信通知のON / OFF" to { showReplyNoticeOptions() })
+            add("エラー時の自動再試行回数（現在: $retryShort）" to {
+                ChatGenerationManager.showAutoRetryCountDialog(md3Context)
+            })
+            if (supportsReasoning) {
+                add("推論（思考）のON / OFF" to { showReasoningOptions() })
+            }
+        }
+        MaterialAlertDialogBuilder(md3Context)
+            .setTitle("チャットオプション")
+            .setItems(entries.map { it.first }.toTypedArray()) { _, which ->
+                entries.getOrNull(which)?.second?.invoke()
             }
             .show()
     }

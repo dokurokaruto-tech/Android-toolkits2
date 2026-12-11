@@ -3657,6 +3657,14 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                         },
                         SettingsRowSpec("ローカル LLM モデルの管理", "端末内モデルのダウンロード・切替") {
                             startActivity(Intent(this, LocalModelActivity::class.java))
+                        },
+                        SettingsRowSpec(
+                            "エラー時の自動再試行回数",
+                            ChatGenerationManager.formatAutoRetriesSummary(this)
+                        ) {
+                            ChatGenerationManager.showAutoRetryCountDialog(this) {
+                                SettingsHubBuilder.refreshRootView(settingsLayout)
+                            }
                         }
                     )
                 }
