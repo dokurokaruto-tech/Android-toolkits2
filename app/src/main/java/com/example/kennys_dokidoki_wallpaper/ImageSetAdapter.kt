@@ -126,10 +126,8 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
         }
 
         // アクティブな適用バッジの表示切り替え
-        val activeAlbumHomescreen = prefs.getString("active_album_name_homescreen", null)
-            ?: prefs.getString("active_album_name", null)
-        val activeAlbumChat = prefs.getString("active_album_name_chat", null)
-            ?: prefs.getString("active_album_name", null)
+        val activeAlbumHomescreen = DataManager.resolveActiveSetName(context, forChat = false)
+        val activeAlbumChat = DataManager.resolveActiveSetName(context, forChat = true)
         
         val canShowHomescreenBadge = set.usage == ImageSetUsage.HOMESCREEN || set.usage == ImageSetUsage.BOTH
         val canShowChatBadge = set.usage == ImageSetUsage.CHAT || set.usage == ImageSetUsage.BOTH
@@ -167,10 +165,20 @@ class ImageSetAdapter(private val sets: MutableList<ImageSet>) :
             set.isActive = !set.isActive
             if (set.isActive) {
                 holder.activeIcon.setImageResource(R.drawable.ic_cyber_check)
+                if ((set.usage == ImageSetUsage.CHAT || set.usage == ImageSetUsage.BOTH) &&
+                    prefs.getString("active_album_name_chat", null).isNullOrBlank()
+                ) {
+                    prefs.edit().putString("active_album_name_chat", set.name).apply()
+                }
             } else {
                 holder.activeIcon.setImageResource(R.drawable.ic_cyber_uncheck)
             }
             DataManager.saveData(it.context)
+            val changedIntent = Intent("com.example.kennys_dokidoki_wallpaper.ACTION_WALLPAPER_CHANGED").apply {
+                setPackage(it.context.packageName)
+            }
+            it.context.sendBroadcast(changedIntent)
+            notifyDataSetChanged()
         }
         
         holder.card.setOnClickListener {

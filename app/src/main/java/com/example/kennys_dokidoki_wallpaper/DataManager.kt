@@ -266,19 +266,47 @@ object DataManager {
         return allImages.find { it.uri.toString() == uriString }
     }
 
+    fun resolveActiveSet(context: Context, forChat: Boolean): ImageSet? {
+        if (imageSetList.isEmpty() && allImages.isEmpty()) {
+            loadData(context)
+        }
+        val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val storedLegacy = settings.getString("active_album_name", null)
+        val storedHome = settings.getString("active_album_name_homescreen", null)
+        val storedChat = settings.getString("active_album_name_chat", null)
+        val resolved = if (forChat) {
+            ChatActiveSetPolicy.resolveChatSet(
+                sets = imageSetList,
+                allImages = allImages,
+                storedChatSetName = storedChat,
+                storedLegacySetName = storedLegacy,
+                storedHomescreenSetName = storedHome
+            )
+        } else {
+            ChatActiveSetPolicy.resolveHomescreenSet(
+                sets = imageSetList,
+                allImages = allImages,
+                storedHomescreenSetName = storedHome,
+                storedLegacySetName = storedLegacy
+            )
+        }
+        if (forChat && resolved != null && storedChat.isNullOrBlank() &&
+            (resolved.usage == ImageSetUsage.CHAT || resolved.usage == ImageSetUsage.BOTH)
+        ) {
+            settings.edit().putString("active_album_name_chat", resolved.name).apply()
+        }
+        return resolved
+    }
+
+    fun resolveActiveSetName(context: Context, forChat: Boolean): String? =
+        resolveActiveSet(context, forChat)?.name
+
     fun getActiveWallpaperImage(context: Context, forChat: Boolean): ImageEntry? {
         val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val setName = if (forChat) {
-            settings.getString("active_album_name_chat", null)
-                ?: settings.getString("active_album_name", null)
-        } else {
-            settings.getString("active_album_name_homescreen", null)
-                ?: settings.getString("active_album_name", null)
-        } ?: return null
-        val set = imageSetList.find { it.name == setName } ?: return null
+        val set = resolveActiveSet(context, forChat) ?: return null
         val filtered = set.filterImages(allImages).filter { it.isActive }
         if (filtered.isEmpty()) return null
-        val savedIndex = settings.getInt("last_index_for_album_$setName", settings.getInt("active_image_index", 0))
+        val savedIndex = settings.getInt("last_index_for_album_${set.name}", settings.getInt("active_image_index", 0))
         val index = savedIndex.coerceIn(0, filtered.lastIndex)
         return filtered[index]
     }

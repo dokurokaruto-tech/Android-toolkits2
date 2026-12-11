@@ -1188,7 +1188,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
                 val bottomPadding = if (imeInsets.bottom > systemBars.bottom) {
                     imeInsets.bottom + (8 * resources.displayMetrics.density).toInt()
                 } else {
-                    systemBars.bottom + (16 * resources.displayMetrics.density).toInt()
+                    systemBars.bottom + (6 * resources.displayMetrics.density).toInt()
                 }
                 lp.bottomMargin = bottomPadding
                 it.layoutParams = lp
@@ -2900,6 +2900,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         updateSendButtonForGeneration()
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         settingsPrefs.edit().putBoolean("is_chat_active", true).apply()
+        updateChatActiveSetLabel()
         currentChatId?.let { chatId ->
             val isGeneratingThisSession = ChatGenerationManager.isGenerating && ChatGenerationManager.activeSessionId == chatId
             if (isGeneratingThisSession) {
@@ -3134,19 +3135,25 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         }
 
         val intentUri = intent.getStringExtra("IMAGE_URI")
-        
+        if (intentUri == null) {
+            findViewById<ImageView>(R.id.chat_background_image)?.apply {
+                visibility = View.GONE
+                setImageDrawable(null)
+            }
+        }
+        updateChatActiveSetLabel()
+
         val entry = if (intentUri != null) {
             DataManager.allImages.find { it.uri.toString() == intentUri }
                 ?: GeneratedImageDraftStore.entryFor(this, android.net.Uri.parse(intentUri))
         } else {
             val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-            val activeSetName = settingsPrefs.getString("active_album_name_chat", null)
-                ?: settingsPrefs.getString("active_album_name", null)
-                ?: return
+            val activeSetName = currentChatSetName() ?: return
             val activeIndex = settingsPrefs.getInt("last_index_for_album_$activeSetName", 0)
             val set = DataManager.imageSetList.find { it.name == activeSetName } ?: return
             val filtered = set.filterImages(DataManager.allImages).filter { it.isActive }
-            if (activeIndex in filtered.indices) filtered[activeIndex] else null
+            if (filtered.isEmpty()) return
+            filtered[activeIndex.coerceIn(0, filtered.size - 1)]
         }
 
         if (entry != null) {
@@ -5050,10 +5057,26 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         startActivity(intent)
     }
 
-    private fun currentChatSetName(): String? {
-        val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-        return settingsPrefs.getString("active_album_name_chat", null)
-            ?: settingsPrefs.getString("active_album_name", null)
+    private fun currentChatSetName(): String? =
+        DataManager.resolveActiveSetName(this, forChat = true)
+
+    private fun updateChatActiveSetLabel() {
+        val labelView = findViewById<TextView>(R.id.tv_chat_active_set) ?: return
+        val activeSet = DataManager.resolveActiveSet(this, forChat = true)
+        val text = ChatActiveSetPolicy.formatBottomSetLabel(
+            sets = DataManager.imageSetList,
+            allImages = DataManager.allImages,
+            activeSet = activeSet,
+            isChat = true,
+            threeJsCount = ThreeJsWorkStore.workCount(this),
+            musicCount = MusicLibraryStore.snapshot.value.tracks.size
+        )
+        if (text.isNullOrBlank()) {
+            labelView.visibility = View.GONE
+        } else {
+            labelView.text = text
+            labelView.visibility = View.VISIBLE
+        }
     }
 
     private fun showChatSetImagePicker() {

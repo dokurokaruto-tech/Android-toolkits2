@@ -768,13 +768,7 @@ class MyWallpaperService : WallpaperService() {
 
         private fun getActiveSetName(settingsPrefs: SharedPreferences): String? {
             val isChatActive = settingsPrefs.getBoolean("is_chat_active", false)
-            return if (isChatActive) {
-                settingsPrefs.getString("active_album_name_chat", null)
-                    ?: settingsPrefs.getString("active_album_name", null)
-            } else {
-                settingsPrefs.getString("active_album_name_homescreen", null)
-                    ?: settingsPrefs.getString("active_album_name", null)
-            }
+            return DataManager.resolveActiveSetName(this@MyWallpaperService, isChatActive)
         }
 
         private fun getFilteredActiveSets(isChatActive: Boolean): List<ImageSet> {
@@ -801,8 +795,8 @@ class MyWallpaperService : WallpaperService() {
 
         private fun loadActiveAlbumAndIndex(): Boolean {
             val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-            val activeSetName = getActiveSetName(settingsPrefs) ?: return false
             DataManager.loadData(this@MyWallpaperService)
+            val activeSetName = getActiveSetName(settingsPrefs) ?: return false
             val set = DataManager.imageSetList.find { it.name == activeSetName } ?: return false
             val filteredEntries = set.filterImages(DataManager.allImages)
             val activeEntries = filteredEntries.filter { it.isActive }
@@ -1152,9 +1146,9 @@ class MyWallpaperService : WallpaperService() {
                 }
                 if (showTextProgress > 0f) {
                     val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-                    val activeSetName = getActiveSetName(settingsPrefs) ?: ""
+                    val isChatActive = settingsPrefs.getBoolean("is_chat_active", false)
+                    val activeSetName = if (isChatActive) "" else (getActiveSetName(settingsPrefs) ?: "")
                     if (activeSetName.isNotEmpty()) {
-                        val isChatActive = settingsPrefs.getBoolean("is_chat_active", false)
                         val activeSets = getFilteredActiveSets(isChatActive)
                         val totalSets = activeSets.size
                         val setIndex = activeSets.indexOfFirst { it.name == activeSetName } + 1

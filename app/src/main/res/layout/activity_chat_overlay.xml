@@ -267,6 +267,19 @@
                 app:tint="#E6E1E5" />
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/tv_chat_active_set"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:letterSpacing="0.08"
+            android:maxLines="1"
+            android:paddingTop="4dp"
+            android:textColor="#99CAC4D0"
+            android:textSize="10sp"
+            android:visibility="gone" />
+
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>
