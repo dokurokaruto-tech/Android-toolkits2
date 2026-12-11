@@ -218,6 +218,7 @@ class VisualThemeActivity : AppCompatActivity() {
         })
 
         loadActiveTheme()
+        pruneOrphanThumbCacheAsync()
     }
 
     private fun loadActiveTheme() {
@@ -231,7 +232,7 @@ class VisualThemeActivity : AppCompatActivity() {
     }
 
     private fun buildImageUid(entry: ImageEntry): String {
-        val raw = "${entry.uri}|${entry.displayUri}|${entry.cropRect ?: ""}|${entry.updatedAtMs}"
+        val raw = "${entry.uri}|${entry.displayUri}"
         val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray(Charsets.UTF_8))
         val sb = StringBuilder(12)
         for (i in 0 until 6) sb.append(String.format(Locale.US, "%02x", digest[i]))
@@ -339,6 +340,59 @@ class VisualThemeActivity : AppCompatActivity() {
         val sb = StringBuilder(digest.size * 2)
         for (b in digest) sb.append(String.format(Locale.US, "%02x", b))
         return sb.toString()
+    }
+
+    private fun deleteThumbFilesForEntries(entries: List<ImageEntry>) {
+        if (entries.isEmpty()) return
+        val keys = entries.flatMap { e ->
+            listOf(buildThumbCacheKey(e, 320), buildThumbCacheKey(e, 640))
+        }
+        keys.forEach { thumbMemCache.remove(it) }
+        Thread {
+            runCatching {
+                val dir = resolveLocalThumbCacheDir()
+                keys.forEach { k ->
+                    val f = File(dir, "$k.jpg")
+                    if (f.exists()) f.delete()
+                }
+            }
+        }.start()
+    }
+
+    private fun pruneOrphanThumbCacheAsync() {
+        val snapshot = orderedImages
+        Thread {
+            runCatching {
+                val dir = resolveLocalThumbCacheDir()
+                val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".jpg") } ?: return@runCatching
+                if (files.isEmpty()) return@runCatching
+                val validNames = HashSet<String>(snapshot.size * 3)
+                for (entry in snapshot) {
+                    validNames.add("${buildThumbCacheKey(entry, 320)}.jpg")
+                    validNames.add("${buildThumbCacheKey(entry, 640)}.jpg")
+                }
+                val survivors = mutableListOf<File>()
+                var totalBytes = 0L
+                for (f in files) {
+                    if (f.name !in validNames) {
+                        f.delete()
+                    } else {
+                        survivors.add(f)
+                        totalBytes += f.length()
+                    }
+                }
+                // Safety cap: 150MB LRU eviction by lastModified
+                val maxBytes = 150L * 1024L * 1024L
+                if (totalBytes > maxBytes) {
+                    survivors.sortBy { it.lastModified() }
+                    for (f in survivors) {
+                        if (totalBytes <= maxBytes) break
+                        val len = f.length()
+                        if (f.delete()) totalBytes -= len
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun serveImageThumb(uri: Uri): WebResourceResponse {
@@ -757,6 +811,7 @@ class VisualThemeActivity : AppCompatActivity() {
                     GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, entry.uri)
                     DataManager.allImages.remove(entry)
                     DataManager.saveData(this@VisualThemeActivity)
+                    deleteThumbFilesForEntries(listOf(entry))
                     refreshOrderedImages()
                     Toast.makeText(this@VisualThemeActivity, "リストから除外しました。", Toast.LENGTH_SHORT).show()
                     notifyWebViewImageDeleted(deletedUid)
@@ -767,6 +822,7 @@ class VisualThemeActivity : AppCompatActivity() {
                             GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, entry.uri)
                             DataManager.allImages.remove(entry)
                             DataManager.saveData(this@VisualThemeActivity)
+                            deleteThumbFilesForEntries(listOf(entry))
                             refreshOrderedImages()
                             Toast.makeText(this@VisualThemeActivity, "ファイルを削除しました。", Toast.LENGTH_SHORT).show()
                             notifyWebViewImageDeleted(deletedUid)
@@ -840,6 +896,137 @@ class VisualThemeActivity : AppCompatActivity() {
             runOnUiThread {
                 val entry = imagesByUid[uid] ?: return@runOnUiThread
                 confirmAndDeleteEntry(entry)
+            }
+        }
+
+        @JavascriptInterface
+        fun getLibraryRevision(): String {
+            refreshOrderedImages()
+            val list = orderedImages
+            val activeWpUri = DataManager.getActiveWallpaperImage(this@VisualThemeActivity, false)?.uri?.toString().orEmpty()
+            var hash = 17L
+            for (e in list) {
+                hash = hash * 31L + e.uri.toString().hashCode()
+                hash = hash * 31L + (if (e.isActive) 1L else 0L)
+                hash = hash * 31L + e.tags.size
+                hash = hash * 31L + e.updatedAtMs
+            }
+            return "${list.size}|${activeWpUri.hashCode()}|$hash"
+        }
+
+        @JavascriptInterface
+        fun toggleImageTagByUid(uid: String, tag: String): Boolean {
+            val cleanTag = tag.trim()
+            if (cleanTag.isEmpty()) return false
+            val entry = imagesByUid[uid] ?: return false
+            val added = if (entry.tags.contains(cleanTag)) {
+                entry.tags.remove(cleanTag)
+                false
+            } else {
+                entry.tags.add(cleanTag)
+                true
+            }
+            entry.updatedAtMs = System.currentTimeMillis()
+            DataManager.saveData(this@VisualThemeActivity)
+            refreshOrderedImages()
+            return added
+        }
+
+        private fun parseUidList(uidsJson: String): List<ImageEntry> {
+            val arr = runCatching { JSONArray(uidsJson) }.getOrNull() ?: return emptyList()
+            val map = imagesByUid
+            val result = mutableListOf<ImageEntry>()
+            val seen = HashSet<String>()
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i)
+                if (u.isNotBlank() && seen.add(u)) {
+                    map[u]?.let { result.add(it) }
+                }
+            }
+            return result
+        }
+
+        @JavascriptInterface
+        fun batchSetActiveByUids(uidsJson: String, isActive: Boolean): Int {
+            val entries = parseUidList(uidsJson)
+            if (entries.isEmpty()) return 0
+            val now = System.currentTimeMillis()
+            entries.forEach {
+                it.isActive = isActive
+                it.updatedAtMs = now
+            }
+            DataManager.saveData(this@VisualThemeActivity)
+            refreshOrderedImages()
+            sendBroadcast(Intent("com.example.kennys_dokidoki_wallpaper.ACTION_WALLPAPER_CHANGED").apply {
+                setPackage(packageName)
+            })
+            return entries.size
+        }
+
+        @JavascriptInterface
+        fun batchAddTagByUids(uidsJson: String, tag: String): Int {
+            val cleanTag = tag.trim()
+            if (cleanTag.isEmpty()) return 0
+            val entries = parseUidList(uidsJson)
+            if (entries.isEmpty()) return 0
+            val now = System.currentTimeMillis()
+            var changed = 0
+            entries.forEach {
+                if (it.tags.add(cleanTag)) {
+                    it.updatedAtMs = now
+                    changed++
+                }
+            }
+            if (changed > 0) {
+                DataManager.saveData(this@VisualThemeActivity)
+                refreshOrderedImages()
+            }
+            return changed
+        }
+
+        @JavascriptInterface
+        fun batchDeleteByUids(uidsJson: String) {
+            runOnUiThread {
+                val entries = parseUidList(uidsJson)
+                if (entries.isEmpty()) return@runOnUiThread
+                val count = entries.size
+                AlertDialog.Builder(this@VisualThemeActivity)
+                    .setTitle("${count}枚の画像を削除")
+                    .setMessage("選択した${count}枚の画像をどうしますか？")
+                    .setPositiveButton("リストから外す") { _, _ ->
+                        entries.forEach { e ->
+                            GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, e.uri)
+                            DataManager.allImages.remove(e)
+                        }
+                        DataManager.saveData(this@VisualThemeActivity)
+                        deleteThumbFilesForEntries(entries)
+                        refreshOrderedImages()
+                        Toast.makeText(this@VisualThemeActivity, "${count}枚をリストから除外しました。", Toast.LENGTH_SHORT).show()
+                        notifyWebViewImageDeleted("")
+                    }
+                    .setNeutralButton("ファイルごと削除") { _, _ ->
+                        imageDeletionRequester.request(entries) { outcome ->
+                            if (outcome.deleted.isNotEmpty()) {
+                                outcome.deleted.forEach { e ->
+                                    GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, e.uri)
+                                    DataManager.allImages.remove(e)
+                                }
+                                DataManager.saveData(this@VisualThemeActivity)
+                                deleteThumbFilesForEntries(outcome.deleted)
+                                refreshOrderedImages()
+                                Toast.makeText(this@VisualThemeActivity, "${outcome.deleted.size}枚のファイルを削除しました。", Toast.LENGTH_SHORT).show()
+                                notifyWebViewImageDeleted("")
+                            } else {
+                                Toast.makeText(
+                                    this@VisualThemeActivity,
+                                    ImageDeleteReportPolicy.singleFailure(outcome.userDeclined),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("キャンセル", null)
+                    .show()
             }
         }
 
