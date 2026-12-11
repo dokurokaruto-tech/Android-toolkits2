@@ -40,8 +40,14 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.io.FileOutputStream
+import android.util.Log
 import android.util.LruCache
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.UUID
+import kotlin.random.Random
 
 /**
  * Drive 同期済みのカスタムビジュアルテーマ（Three.js 3D デスク等）を
@@ -77,6 +83,9 @@ class VisualThemeActivity : AppCompatActivity() {
 
         DataManager.loadData(this)
         TagManager.loadTags(this)
+        PromptCardManager.loadCards(this)
+        PresetManager.loadPresets(this)
+        BaseModelManager.loadThumbs(this)
         refreshOrderedImages()
 
         activeThemeId = LunarThemeManager.getActiveVisualThemeId(this)
@@ -282,6 +291,7 @@ class VisualThemeActivity : AppCompatActivity() {
                     path == "/thumb" -> serveImageThumb(uri)
                     path == "/full" -> serveOriginalImage(uri)
                     path == "/set-cover" -> serveSetCover(uri)
+                    path == "/builder-thumb" -> serveBuilderThumb(uri)
                     else -> emptyNotFound()
                 }
             }
@@ -434,6 +444,70 @@ class VisualThemeActivity : AppCompatActivity() {
         return decodeEntryThumbCached(firstMatch, maxSize)
     }
 
+    private fun serveBuilderThumb(uri: Uri): WebResourceResponse {
+        val kind = uri.getQueryParameter("kind").orEmpty()
+        val id = uri.getQueryParameter("id").orEmpty()
+        val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 256).coerceIn(96, 512)
+        if (id.isBlank()) return emptyNotFound()
+        val thumbUri: Uri = when (kind) {
+            "card" -> PromptCardManager.promptCards.firstOrNull { it.id == id }?.thumbnailUri
+            "preset" -> PresetManager.presets.firstOrNull { it.id == id }?.thumbnailUri
+            "model" -> BaseModelManager.thumbnailFor(id)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            else -> null
+        } ?: return emptyNotFound()
+        return decodeUriThumbCached(thumbUri, maxSize)
+    }
+
+    private fun decodeUriThumbCached(imageUri: Uri, maxDim: Int): WebResourceResponse {
+        return try {
+            val rawKey = "builder|$imageUri|$maxDim"
+            val digest = MessageDigest.getInstance("MD5").digest(rawKey.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(digest.size * 2)
+            for (b in digest) sb.append(String.format(Locale.US, "%02x", b))
+            val cacheKey = sb.toString()
+
+            thumbMemCache.get(cacheKey)?.let { return jpegResponse(it) }
+
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            openImageStream(imageUri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return emptyNotFound()
+
+            var sample = 1
+            while (srcW / sample > maxDim * 2 || srcH / sample > maxDim * 2) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val decoded = openImageStream(imageUri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return emptyNotFound()
+
+            val finalBitmap = if (decoded.width > maxDim || decoded.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, w, h, true)
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            } else {
+                decoded
+            }
+
+            val baos = ByteArrayOutputStream()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+            finalBitmap.recycle()
+            val bytes = baos.toByteArray()
+            thumbMemCache.put(cacheKey, bytes)
+            jpegResponse(bytes)
+        } catch (_: Exception) {
+            emptyNotFound()
+        }
+    }
+
     private fun jpegResponse(bytes: ByteArray): WebResourceResponse {
         val headers = mapOf(
             "Access-Control-Allow-Origin" to "*",
@@ -575,11 +649,17 @@ class VisualThemeActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        PromptCardManager.loadCards(this)
+        PresetManager.loadPresets(this)
+        BaseModelManager.loadThumbs(this)
         refreshOrderedImages()
         if (::webView.isInitialized) {
             webView.onResume()
             webView.resumeTimers()
-            webView.evaluateJavascript("if (window.onLunarVisualResume) window.onLunarVisualResume();", null)
+            webView.evaluateJavascript(
+                "if (window.onLunarVisualResume) window.onLunarVisualResume(); if (window.onLunarBuilderUpdated) window.onLunarBuilderUpdated('resume');",
+                null
+            )
         }
     }
 
@@ -1043,6 +1123,456 @@ class VisualThemeActivity : AppCompatActivity() {
                 .edit()
                 .putString("smart_prism_views_json", clean)
                 .apply()
+        }
+
+        // ===== Prompt Builder Bridge =====
+
+        private fun loadBuilderGenSettings(): BuilderGenSettingPolicy.Settings {
+            val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+            return BuilderGenSettingPolicy.sanitize(
+                BuilderGenSettingPolicy.Settings(
+                    width = prefs.getInt("gen_width", BuilderGenSettingPolicy.DEFAULT_WIDTH),
+                    height = prefs.getInt("gen_height", BuilderGenSettingPolicy.DEFAULT_HEIGHT),
+                    steps = prefs.getInt("gen_steps", BuilderGenSettingPolicy.DEFAULT_STEPS),
+                    batch = prefs.getInt("gen_batch_count", BuilderGenSettingPolicy.DEFAULT_BATCH),
+                    sampler = prefs.getString("gen_sampler", BuilderGenSettingPolicy.DEFAULT_SAMPLER)
+                        ?: BuilderGenSettingPolicy.DEFAULT_SAMPLER
+                )
+            )
+        }
+
+        private fun saveBuilderGenSettings(settings: BuilderGenSettingPolicy.Settings) {
+            val clean = BuilderGenSettingPolicy.sanitize(settings)
+            getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
+                .putInt("gen_width", clean.width)
+                .putInt("gen_height", clean.height)
+                .putInt("gen_steps", clean.steps)
+                .putInt("gen_batch_count", clean.batch)
+                .putString("gen_sampler", clean.sampler)
+                .apply()
+        }
+
+        private fun notifyBuilderUpdated(reason: String) {
+            runOnUiThread {
+                if (::webView.isInitialized) {
+                    val safe = reason.replace("'", "")
+                    webView.evaluateJavascript(
+                        "if (window.onLunarBuilderUpdated) window.onLunarBuilderUpdated('$safe');",
+                        null
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getBuilderDataJson(): String {
+            val root = JSONObject()
+
+            val modelsArr = JSONArray()
+            BaseModelManager.models.forEach { m ->
+                modelsArr.put(JSONObject().apply {
+                    put("name", m.name)
+                    put("displayName", BaseModelManager.displayName(m.name))
+                    put("hasThumb", !BaseModelManager.thumbnailFor(m.name).isNullOrBlank())
+                })
+            }
+            root.put("baseModels", JSONObject().apply {
+                put("activeName", BaseModelManager.activeName ?: "")
+                put("activeDisplayName", BaseModelManager.activeName?.let { BaseModelManager.displayName(it) } ?: "")
+                put("models", modelsArr)
+            })
+
+            val presetsArr = JSONArray()
+            PresetManager.presets.forEach { p ->
+                val statesObj = JSONObject()
+                p.activePromptStates.forEach { (k, v) -> statesObj.put(k, v) }
+                val randArr = JSONArray()
+                p.randomEnabledCategories.forEach { randArr.put(it) }
+                presetsArr.put(JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("category", p.category)
+                    put("activePromptStates", statesObj)
+                    put("width", p.width)
+                    put("height", p.height)
+                    put("steps", p.steps)
+                    put("batchCount", p.batchCount)
+                    put("sampler", p.sampler)
+                    put("randomEnabledCategories", randArr)
+                    put("hasThumb", p.thumbnailUri != null)
+                })
+            }
+            root.put("presets", presetsArr)
+            root.put("presetCategories", JSONArray(PresetManager.categoryOrder.toList()))
+            root.put("presetCollapsed", JSONArray(PresetManager.collapsedCategories.toList()))
+
+            val cardsArr = JSONArray()
+            PromptCardManager.promptCards.forEach { c ->
+                cardsArr.put(JSONObject().apply {
+                    put("id", c.id)
+                    put("label", c.label)
+                    put("mainPrompt", c.mainPrompt)
+                    put("negativePrompt", c.negativePrompt)
+                    put("category", c.category)
+                    put("appliedTags", JSONArray(c.appliedTags.toList()))
+                    put("useIndividualRandomizer", c.useIndividualRandomizer)
+                    put("randomizerProbability", c.randomizerProbability)
+                    put("hasThumb", c.thumbnailUri != null)
+                })
+            }
+            root.put("cards", cardsArr)
+            root.put("cardCategories", JSONArray(PromptCardManager.categoryOrder.toList()))
+            root.put("cardCollapsed", JSONArray(PromptCardManager.collapsedCategories.toList()))
+
+            val levelsObj = JSONObject()
+            PromptCardManager.selectionLevels.forEach { (id, lv) ->
+                if (lv > 0) levelsObj.put(id, lv)
+            }
+            root.put("selectionLevels", levelsObj)
+            root.put("randomEnabledCategories", JSONArray(PromptCardManager.randomEnabledCategories.toList()))
+            root.put("randomizerIncludedIds", JSONArray(PromptCardManager.randomizerIncludedIds.toList()))
+
+            val gen = loadBuilderGenSettings()
+            root.put("settings", JSONObject().apply {
+                put("width", gen.width)
+                put("height", gen.height)
+                put("steps", gen.steps)
+                put("batchCount", gen.batch)
+                put("sampler", gen.sampler)
+            })
+            root.put("samplers", JSONArray(BuilderGenSettingPolicy.SAMPLERS))
+            val sizePresetsArr = JSONArray()
+            BuilderGenSettingPolicy.SIZE_PRESETS.forEach { sp ->
+                sizePresetsArr.put(JSONObject().apply {
+                    put("label", sp.label)
+                    put("width", sp.width)
+                    put("height", sp.height)
+                })
+            }
+            root.put("sizePresets", sizePresetsArr)
+
+            val isGenerating = GenerationProgressManager.state.value.isGenerating ||
+                GenerationAgentClient.hasPendingJob(this@VisualThemeActivity) ||
+                GenerationAgentClient.hasPendingInsertion(this@VisualThemeActivity)
+            root.put("isGenerating", isGenerating)
+            return root.toString()
+        }
+
+        @JavascriptInterface
+        fun refreshBaseModels() {
+            lifecycleScope.launch {
+                runCatching {
+                    BaseModelManager.load(this@VisualThemeActivity)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@VisualThemeActivity,
+                            "PCからベースモデルを取得できませんでした",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                notifyBuilderUpdated("models")
+            }
+        }
+
+        @JavascriptInterface
+        fun selectBaseModel(name: String) {
+            if (name.isBlank()) return
+            lifecycleScope.launch {
+                val switched = runCatching {
+                    BaseModelManager.select(this@VisualThemeActivity, name)
+                }.getOrNull()
+                runOnUiThread {
+                    val msg = if (switched != null) {
+                        "モデル切替: ${BaseModelManager.displayName(switched)}"
+                    } else {
+                        "モデル切替に失敗しました"
+                    }
+                    Toast.makeText(this@VisualThemeActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+                notifyBuilderUpdated("models")
+            }
+        }
+
+        @JavascriptInterface
+        fun setCardLevel(cardId: String, level: Int): Boolean {
+            if (cardId.isBlank()) return false
+            if (level <= 0) {
+                PromptCardManager.selectionLevels.remove(cardId)
+            } else {
+                PromptCardManager.selectionLevels[cardId] = level.coerceIn(1, 3)
+            }
+            PromptCardManager.saveInteractiveState(this@VisualThemeActivity)
+            return true
+        }
+
+        @JavascriptInterface
+        fun toggleCategoryRandom(category: String): Boolean {
+            if (category.isBlank()) return false
+            PromptCardManager.toggleRandom(this@VisualThemeActivity, category)
+            return PromptCardManager.randomEnabledCategories.contains(category)
+        }
+
+        @JavascriptInterface
+        fun toggleCardCategoryCollapsed(category: String): Boolean {
+            if (category.isBlank()) return false
+            PromptCardManager.toggleCollapsed(this@VisualThemeActivity, category)
+            return PromptCardManager.collapsedCategories.contains(category)
+        }
+
+        @JavascriptInterface
+        fun togglePresetCategoryCollapsed(category: String): Boolean {
+            if (category.isBlank()) return false
+            PresetManager.toggleCollapsed(this@VisualThemeActivity, category)
+            return PresetManager.collapsedCategories.contains(category)
+        }
+
+        @JavascriptInterface
+        fun resetBuilderSelection() {
+            PromptCardManager.selectionLevels.clear()
+            PromptCardManager.randomEnabledCategories.clear()
+            PromptCardManager.saveInteractiveState(this@VisualThemeActivity)
+        }
+
+        @JavascriptInterface
+        fun applyBuilderPreset(presetId: String): Boolean {
+            val preset = PresetManager.presets.firstOrNull { it.id == presetId } ?: return false
+            val validCardIds = PromptCardManager.promptCards.mapTo(mutableSetOf()) { it.id }
+            PromptCardManager.selectionLevels.clear()
+            preset.activePromptStates.forEach { (id, lv) ->
+                if (id in validCardIds && lv > 0) {
+                    PromptCardManager.selectionLevels[id] = lv.coerceIn(1, 3)
+                }
+            }
+            PromptCardManager.randomEnabledCategories.clear()
+            PromptCardManager.randomEnabledCategories.addAll(preset.randomEnabledCategories)
+            PromptCardManager.saveInteractiveState(this@VisualThemeActivity)
+            saveBuilderGenSettings(
+                BuilderGenSettingPolicy.Settings(
+                    width = preset.width,
+                    height = preset.height,
+                    steps = preset.steps,
+                    batch = preset.batchCount,
+                    sampler = preset.sampler
+                )
+            )
+            return true
+        }
+
+        @JavascriptInterface
+        fun saveBuilderPreset(name: String, category: String): String {
+            val cleanName = name.trim()
+            if (cleanName.isEmpty()) return ""
+            val cleanCat = category.trim().ifEmpty { PresetManager.categoryOrder.firstOrNull() ?: "未分類" }
+            val gen = loadBuilderGenSettings()
+            val preset = Preset(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                category = cleanCat,
+                activePromptStates = PromptCardManager.selectionLevels.filterValues { it > 0 }.toMap(),
+                width = gen.width,
+                height = gen.height,
+                steps = gen.steps,
+                batchCount = gen.batch,
+                sampler = gen.sampler,
+                randomEnabledCategories = PromptCardManager.randomEnabledCategories.toSet(),
+                thumbnailUri = null
+            )
+            PresetManager.addPreset(this@VisualThemeActivity, preset)
+            return preset.id
+        }
+
+        @JavascriptInterface
+        fun deleteBuilderPreset(presetId: String): Boolean {
+            val preset = PresetManager.presets.firstOrNull { it.id == presetId } ?: return false
+            PresetManager.deletePreset(this@VisualThemeActivity, preset)
+            return true
+        }
+
+        @JavascriptInterface
+        fun updateGenSettings(width: Int, height: Int, steps: Int, batchCount: Int, sampler: String) {
+            saveBuilderGenSettings(
+                BuilderGenSettingPolicy.Settings(
+                    width = width,
+                    height = height,
+                    steps = steps,
+                    batch = batchCount,
+                    sampler = sampler
+                )
+            )
+        }
+
+        @JavascriptInterface
+        fun openGeneratedViewer() {
+            runOnUiThread {
+                startActivity(Intent(this@VisualThemeActivity, GeneratedFolderPickerActivity::class.java))
+            }
+        }
+
+        @JavascriptInterface
+        fun openGenerationProgress() {
+            runOnUiThread {
+                startActivity(
+                    Intent(this@VisualThemeActivity, GenerationProgressActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    }
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun startPcGeneration() {
+            runOnUiThread {
+                if (GenerationProgressManager.state.value.isGenerating ||
+                    GenerationAgentClient.hasPendingJob(this@VisualThemeActivity) ||
+                    GenerationAgentClient.hasPendingInsertion(this@VisualThemeActivity)
+                ) {
+                    AlertDialog.Builder(this@VisualThemeActivity)
+                        .setTitle("生成中の操作")
+                        .setItems(arrayOf("進捗画面を開く", "この1枚で終了", "今すぐ中断")) { _, action ->
+                            when (action) {
+                                0 -> openGenerationProgress()
+                                1 -> GenerationProgressManager.shouldStopGracefully = true
+                                2 -> GenerationProgressManager.shouldInterrupt = true
+                            }
+                        }
+                        .show()
+                    return@runOnUiThread
+                }
+
+                val selectedCards = PromptCardManager.promptCards.mapNotNull { card ->
+                    val lv = PromptCardManager.selectionLevels[card.id] ?: 0
+                    if (lv > 0) card to lv else null
+                }
+                if (selectedCards.isEmpty() && PromptCardManager.randomEnabledCategories.isEmpty()) {
+                    Toast.makeText(
+                        this@VisualThemeActivity,
+                        "プロンプトカードを選ぶか、カテゴリランダムをONにしてください。",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@runOnUiThread
+                }
+
+                val gen = loadBuilderGenSettings()
+                val startSnapshot = GeneratedImageTagBinding.snapshotAtStart(
+                    selected = selectedCards,
+                    roster = PromptCardManager.promptCards.toList(),
+                    randomEnabledCategories = PromptCardManager.randomEnabledCategories.toSet(),
+                    randomizerIncludedIds = PromptCardManager.randomizerIncludedIds.toSet(),
+                    width = gen.width,
+                    height = gen.height,
+                    steps = gen.steps,
+                    sampler = gen.sampler,
+                    batchCount = gen.batch
+                )
+                val preparedImages = GeneratedImageTagBinding.buildPreparedImages(
+                    startSnapshot,
+                    chance = { Random.nextInt(100) },
+                    pickIndex = { size -> Random.nextInt(size) }
+                )
+                val totalImages = preparedImages.size
+
+                GenerationProgressManager.startGeneration(batchMode = true, total = totalImages.coerceAtLeast(1))
+                notifyBuilderUpdated("gen_start")
+                startActivity(Intent(this@VisualThemeActivity, GenerationProgressActivity::class.java))
+
+                lifecycleScope.launch {
+                    val requests = preparedImages.map { prepared ->
+                        AgentGenerationRequest(
+                            prompt = prepared.prompt,
+                            negativePrompt = prepared.negativePrompt,
+                            width = startSnapshot.width,
+                            height = startSnapshot.height,
+                            steps = startSnapshot.steps,
+                            samplerName = startSnapshot.sampler,
+                            tags = TagManager.minimizeTags(prepared.tags.toSet()).toList(),
+                            cardStates = prepared.cardStates,
+                            randomPickedIds = prepared.randomPickedIds,
+                            randomEnabledCategories = prepared.randomEnabledCategories
+                        )
+                    }
+
+                    if (requests.isEmpty()) {
+                        GenerationProgressManager.endGeneration(force = true)
+                        notifyBuilderUpdated("gen_end")
+                        Toast.makeText(
+                            this@VisualThemeActivity,
+                            "生成できるプロンプトがありません。",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@launch
+                    }
+
+                    val probe = GenerationAgentClient.probe(this@VisualThemeActivity)
+                    if (probe.code == AgentConnectionClassifier.OK ||
+                        probe.code == AgentConnectionClassifier.SD_DOWN
+                    ) {
+                        if (probe.code == AgentConnectionClassifier.SD_DOWN) {
+                            Toast.makeText(
+                                this@VisualThemeActivity,
+                                "エージェントには届いたがSDが応答していない。キューには載せる。",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        try {
+                            val accepted = GenerationAgentClient.submit(this@VisualThemeActivity, requests)
+                            LiveBatchCoordinator.recordInitial(
+                                accepted.id,
+                                preparedImages,
+                                LiveBatchPromptPolicy.fingerprint(startSnapshot)
+                            )
+                            val completed = GenerationAgentClient.monitor(this@VisualThemeActivity, accepted)
+                            val preparedForUrls = LiveBatchCoordinator.currentPrepared().ifEmpty { preparedImages }
+                            val tagsByUrl = GeneratedImageTagBinding.tagsForCompletedUrls(completed.legacyImageUrls, preparedForUrls).toMap()
+                            val cardsByUrl = GeneratedImageTagBinding.cardStatesForCompletedUrls(completed.legacyImageUrls, preparedForUrls).toMap()
+                            completed.legacyImageUrls.forEachIndexed { order, url ->
+                                val prepared = GeneratedImageTagBinding.taskIndexFromUrl(url)
+                                    ?.let { preparedForUrls.getOrNull(it - 1) }
+                                    ?: preparedForUrls.getOrNull(order)
+                                GeneratedImageDraftStore.seedGeneratedSource(
+                                    this@VisualThemeActivity,
+                                    Uri.parse(url),
+                                    tagsByUrl[url] ?: prepared?.tags.orEmpty(),
+                                    cardsByUrl[url] ?: prepared?.cardStates.orEmpty(),
+                                    prepared?.width?.takeIf { it > 0 } ?: startSnapshot.width,
+                                    prepared?.height?.takeIf { it > 0 } ?: startSnapshot.height,
+                                    prepared?.steps?.takeIf { it > 0 } ?: startSnapshot.steps,
+                                    prepared?.sampler?.takeIf { it.isNotBlank() } ?: startSnapshot.sampler,
+                                    prepared?.prompt,
+                                    prepared?.randomPickedIds.orEmpty(),
+                                    prepared?.randomEnabledCategories.orEmpty()
+                                )
+                            }
+                            notifyBuilderUpdated("gen_done")
+                            Toast.makeText(
+                                this@VisualThemeActivity,
+                                "PC生成完了: ${completed.completed}/${completed.total}枚（閲覧から確認できます）",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            GenerationProgressManager.endGeneration(force = true)
+                            notifyBuilderUpdated("gen_end")
+                            Log.e("VisualThemeBuilder", "PC agent job failed", error)
+                            AgentConnectionUi.showDiagnosis(
+                                this@VisualThemeActivity,
+                                AgentConnectionLog.last ?: AgentConnectionClassifier.fromException(error),
+                                "PC生成エージェントとの通信に失敗"
+                            )
+                        }
+                    } else {
+                        GenerationProgressManager.endGeneration(force = true)
+                        notifyBuilderUpdated("gen_end")
+                        AgentConnectionUi.showDiagnosis(
+                            this@VisualThemeActivity,
+                            probe,
+                            "PC生成エージェントに接続できない"
+                        )
+                    }
+                }
+            }
         }
 
         @JavascriptInterface
