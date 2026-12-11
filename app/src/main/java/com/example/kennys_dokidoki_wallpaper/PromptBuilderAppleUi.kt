@@ -885,9 +885,27 @@ class PromptBuilderAppleUi(
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { bottomMargin = dp(14) }
                     setOnClickListener {
+                        val authUrl = ColabComputeClient.startLoopbackAuthSession { code, redirectUri ->
+                            activity.runOnUiThread {
+                                renderContent(null, "認証コードを自動受信しました。CU 残高を取得中…", isLoading = true)
+                                activity.lifecycleScope.launch {
+                                    try {
+                                        val fresh = ColabComputeClient.exchangeAuthorizationCode(activity, code, redirectUri)
+                                        lastCuSnapshot = fresh
+                                        lastCuAutoFetchMs = System.currentTimeMillis()
+                                        refreshEngineBar()
+                                        renderContent(fresh, null, isLoading = false)
+                                        Toast.makeText(activity, "Google Colab アカウントを自動連携しました", Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        renderContent(null, "⚠ 自動連携に失敗しました: ${e.message}", isLoading = false)
+                                    }
+                                }
+                            }
+                        }
                         runCatching {
-                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ColabComputeClient.buildAuthorizationUrl())))
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
                         }.onFailure {
+                            ColabComputeClient.stopLoopbackAuthSession()
                             Toast.makeText(activity, "ブラウザを開けませんでした: ${it.message}", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -896,7 +914,7 @@ class PromptBuilderAppleUi(
 
                 // Step 2: 認可コード入力 + 貼付
                 card.addView(TextView(activity).apply {
-                    text = "② ブラウザに表示された認証コードを貼り付け"
+                    text = "② 自動連携されない場合のみ、URL または認証コードを貼り付け"
                     textSize = 12f
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(colorTextSecondary)

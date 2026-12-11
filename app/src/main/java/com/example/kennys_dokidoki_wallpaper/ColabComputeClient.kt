@@ -7,8 +7,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URL
 import java.net.URLEncoder
 
@@ -56,7 +60,12 @@ object ColabComputeClient {
     private const val AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
     private const val TOKEN_URI = "https://oauth2.googleapis.com/token"
     private const val TOKEN_INFO_URI = "https://oauth2.googleapis.com/tokeninfo"
-    private const val REMOTE_REDIRECT_URI = "https://sdk.cloud.google.com/applicationdefaultauthcode.html"
+    private const val DEFAULT_LOOPBACK_PORT = 8085
+    private const val DEFAULT_REDIRECT_URI = "http://localhost:$DEFAULT_LOOPBACK_PORT/"
+    private const val LOOPBACK_TIMEOUT_MS = 180_000
+
+    @Volatile private var lastAuthRedirectUri: String = DEFAULT_REDIRECT_URI
+    @Volatile private var activeLoopbackSocket: ServerSocket? = null
     private const val COLAB_DOMAIN = "https://colab.research.google.com"
     private const val TUN_PREFIX = "/tun/m"
     private const val CLIENT_AGENT = "colab-cli"
@@ -106,37 +115,136 @@ object ColabComputeClient {
         return runCatching { parseCcuJson(JSONObject(raw), ts) }.getOrNull()
     }
 
-    fun buildAuthorizationUrl(): String {
+    /**
+     * ループバック（http://localhost:<port>/）の一時受信サーバーを起動し、
+     * ブラウザで開く Google 認証 URL を返す。
+     * 許可後のリダイレクトを自動キャッチして onCodeReceived(code, redirectUri) を呼ぶ。
+     */
+    fun startLoopbackAuthSession(
+        onCodeReceived: (code: String, redirectUri: String) -> Unit
+    ): String {
+        stopLoopbackAuthSession()
+        val server = runCatching {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).apply {
+                soTimeout = LOOPBACK_TIMEOUT_MS
+            }
+        }.getOrNull()
+
+        val redirectUri = if (server != null) {
+            "http://localhost:${server.localPort}/"
+        } else {
+            DEFAULT_REDIRECT_URI
+        }
+        lastAuthRedirectUri = redirectUri
+
+        if (server != null) {
+            activeLoopbackSocket = server
+            Thread({
+                try {
+                    val socket = server.accept()
+                    socket.use { s ->
+                        s.soTimeout = 5_000
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                        val requestLine = reader.readLine().orEmpty()
+                        val path = requestLine.split(" ").getOrNull(1).orEmpty()
+                        val parsed = runCatching { Uri.parse("http://localhost$path") }.getOrNull()
+                        val code = parsed?.getQueryParameter("code")?.trim().orEmpty()
+                        val err = parsed?.getQueryParameter("error")?.trim().orEmpty()
+
+                        val html = if (code.isNotBlank()) {
+                            "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
+                                "<title>LunarTerminal 認証完了</title></head>" +
+                                "<body style='background:#0B0B0D;color:#F5F5F7;font-family:-apple-system,sans-serif;text-align:center;padding:48px 20px'>" +
+                                "<h2 style='color:#30D158'>✅ 認証コードを受け取りました</h2>" +
+                                "<p style='color:#A1A1AA'>LunarTerminal アプリへ戻ると自動で連携が完了します。</p></body></html>"
+                        } else {
+                            "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
+                                "<title>LunarTerminal 認証エラー</title></head>" +
+                                "<body style='background:#0B0B0D;color:#F5F5F7;font-family:-apple-system,sans-serif;text-align:center;padding:48px 20px'>" +
+                                "<h2 style='color:#FF453A'>認証がキャンセルまたは失敗しました</h2>" +
+                                "<p style='color:#A1A1AA'>${err.ifBlank { "アプリへ戻ってやり直してください。" }}</p></body></html>"
+                        }
+                        val bodyBytes = html.toByteArray(Charsets.UTF_8)
+                        val resp = "HTTP/1.1 200 OK
+" +
+                            "Content-Type: text/html; charset=UTF-8
+" +
+                            "Content-Length: ${bodyBytes.size}
+" +
+                            "Connection: close
+
+"
+                        s.getOutputStream().apply {
+                            write(resp.toByteArray(Charsets.UTF_8))
+                            write(bodyBytes)
+                            flush()
+                        }
+                        if (code.isNotBlank()) {
+                            onCodeReceived(code, redirectUri)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // タイムアウトまたは手動停止
+                } finally {
+                    runCatching { server.close() }
+                    if (activeLoopbackSocket === server) {
+                        activeLoopbackSocket = null
+                    }
+                }
+            }, "ColabOAuthLoopback").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        return buildAuthorizationUrl(redirectUri)
+    }
+
+    fun stopLoopbackAuthSession() {
+        val prev = activeLoopbackSocket
+        activeLoopbackSocket = null
+        runCatching { prev?.close() }
+    }
+
+    fun buildAuthorizationUrl(redirectUri: String = lastAuthRedirectUri): String {
+        val targetRedirect = redirectUri.ifBlank { DEFAULT_REDIRECT_URI }
+        lastAuthRedirectUri = targetRedirect
         val scopeJoined = SCOPES.joinToString(" ")
         return Uri.parse(AUTH_URI).buildUpon()
             .appendQueryParameter("client_id", publicClientId)
-            .appendQueryParameter("redirect_uri", REMOTE_REDIRECT_URI)
+            .appendQueryParameter("redirect_uri", targetRedirect)
             .appendQueryParameter("response_type", "code")
             .appendQueryParameter("scope", scopeJoined)
             .appendQueryParameter("access_type", "offline")
             .appendQueryParameter("prompt", "consent")
-            .appendQueryParameter("token_usage", "remote")
             .build()
             .toString()
     }
 
     /**
      * ブラウザで取得した認可コードをトークンに交換して端末内へ保存する。
-     * 誤ってリダイレクトURL全体が貼り付けられた場合も code= を自動抽出する。
+     * 誤ってリダイレクトURL全体（http://localhost:<port>/?code=...）が貼り付けられた場合も
+     * code と redirect_uri を自動抽出して交換する。
      */
-    suspend fun exchangeAuthorizationCode(context: Context, rawInput: String): ColabDashboardSnapshot =
+    suspend fun exchangeAuthorizationCode(
+        context: Context,
+        rawInput: String,
+        redirectUriOverride: String? = null
+    ): ColabDashboardSnapshot =
         withContext(Dispatchers.IO) {
             val code = extractCode(rawInput)
             if (code.isBlank()) {
-                throw IOException("認証コードが空です。Google 画面に表示されたコードを貼り付けてください。")
+                throw IOException("認証コードが空です。ブラウザのURLまたは認証コードを貼り付けてください。")
             }
+            val effectiveRedirectUri = redirectUriOverride?.takeIf { it.isNotBlank() }
+                ?: extractRedirectUriFromInput(rawInput)
+                ?: lastAuthRedirectUri.ifBlank { DEFAULT_REDIRECT_URI }
 
             val form = buildFormBody(
                 mapOf(
                     "code" to code,
                     "client_id" to publicClientId,
                     "client_secret" to publicClientSecret,
-                    "redirect_uri" to REMOTE_REDIRECT_URI,
+                    "redirect_uri" to effectiveRedirectUri,
                     "grant_type" to "authorization_code"
                 )
             )
@@ -443,6 +551,19 @@ object ColabComputeClient {
             if (!qCode.isNullOrBlank()) return qCode.trim()
         }
         return trimmed
+    }
+
+    private fun extractRedirectUriFromInput(raw: String): String? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("http://localhost", ignoreCase = true) &&
+            !trimmed.startsWith("http://127.0.0.1", ignoreCase = true)
+        ) {
+            return null
+        }
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+        val host = uri.host ?: return null
+        val port = uri.port
+        return if (port > 0) "http://$host:$port/" else "http://$host/"
     }
 
     private fun buildFormBody(params: Map<String, String>): String =
