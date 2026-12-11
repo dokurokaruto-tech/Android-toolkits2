@@ -1706,6 +1706,7 @@ internal object VisualCloudDiffSync {
                 )
                 val preparedLocals = ArrayList<PreparedLocalImg>(localImages.size)
                 val localByMd5 = HashMap<String, PreparedLocalImg>(localImages.size)
+                val localListByMd5 = HashMap<String, MutableList<PreparedLocalImg>>(localImages.size)
                 val localByMapped = HashMap<String, PreparedLocalImg>()
                 val localByDisplay = HashMap<String, PreparedLocalImg>()
                 val localByClean = HashMap<String, PreparedLocalImg>()
@@ -1748,6 +1749,7 @@ internal object VisualCloudDiffSync {
                     preparedLocals.add(prep)
                     if (isManaged) {
                         if (!imageMd5.isNullOrBlank()) {
+                            localListByMd5.getOrPut(imageMd5) { ArrayList(2) }.add(prep)
                             val existingMd5 = localByMd5[imageMd5]
                             if (existingMd5 == null || entry.tags.size > existingMd5.entry.tags.size || entry.updatedAtMs > existingMd5.entry.updatedAtMs) {
                                 localByMd5[imageMd5] = prep
@@ -1781,6 +1783,8 @@ internal object VisualCloudDiffSync {
                 val emittedIds = HashSet<String>()
                 val matchedLocalUris = HashSet<String>()
                 val remoteEntries = LinkedHashMap<String, GoogleDriveClient.DriveRemoteFileEntry>()
+                val remoteMd5Set = HashSet<String>()
+                val remoteNameSet = HashSet<String>()
                 var syncedCnt = 0
                 var lastEmittedCount = 0
 
@@ -1809,6 +1813,8 @@ internal object VisualCloudDiffSync {
                         val driveId = remote.id
                         val remoteMd5 = remote.md5Checksum?.trim()?.lowercase()?.ifBlank { null }
                         remoteEntries[driveId] = remote
+                        if (remoteMd5 != null) remoteMd5Set.add(remoteMd5)
+                        if (cloudName.isNotBlank()) remoteNameSet.add(cloudName)
 
                         val cloudKey = canonicalImageMatchKey(cloudName)
                         val cleanCloud = ImageTimestampPolicy.toCleanTimestampName(
@@ -1817,9 +1823,16 @@ internal object VisualCloudDiffSync {
                         ).orEmpty()
                         val cloudBase = baseOriginalFileName(cloudName)
 
-                        // ハッシュ1（imageMd5）を最優先で突き合わせ、欠落時のみ名前系にフォールバック
-                        val md5Matched = remoteMd5?.let { localByMd5[it] }
-                        val matchedLocal = md5Matched
+                        // 同一MD5の重複画像が端末に複数ある場合でも2枚目を取り残さないよう、
+                        // 未照合の完全ファイル名一致・未照合の同一MD5候補を優先して突き合わせる
+                        val md5Candidates = remoteMd5?.let { localListByMd5[it] }.orEmpty()
+                        val exactUnmatched = localByMapped[cloudName]?.takeIf { it.uriStr !in matchedLocalUris }
+                            ?: localByDisplay[cloudName]?.takeIf { it.uriStr !in matchedLocalUris }
+                        val md5Matched = md5Candidates.firstOrNull { it.displayName == cloudName && it.uriStr !in matchedLocalUris }
+                            ?: md5Candidates.firstOrNull { it.uriStr !in matchedLocalUris }
+                            ?: remoteMd5?.let { localByMd5[it] }
+                        val matchedLocal = exactUnmatched
+                            ?: md5Matched
                             ?: localByMapped[cloudName]
                             ?: localByDisplay[cloudName]
                             ?: (if (cleanCloud.isNotBlank()) localByClean[cleanCloud] else null)
@@ -2033,6 +2046,16 @@ internal object VisualCloudDiffSync {
                 // 3) 端末のみイラスト（管理フォルダにあり、クラウドのどのページにも見つからなかったもの）
                 for (prep in preparedLocals) {
                     if (!prep.isManaged || prep.uriStr in matchedLocalUris) {
+                        continue
+                    }
+                    val alreadyBackedUpInCloud =
+                        (!prep.imageMd5.isNullOrBlank() && prep.imageMd5 in remoteMd5Set) ||
+                            (prep.displayName.isNotBlank() && prep.displayName in remoteNameSet) ||
+                            (prep.mappedCloudName.isNotBlank() && prep.mappedCloudName in remoteNameSet)
+                    if (alreadyBackedUpInCloud) {
+                        if (matchedLocalUris.add(prep.uriStr)) {
+                            syncedCnt++
+                        }
                         continue
                     }
                     val itemId = "phone_img_${prep.uriStr}"
