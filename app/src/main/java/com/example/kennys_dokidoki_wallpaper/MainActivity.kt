@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     private lateinit var settingsLayout: LinearLayout
     private lateinit var layoutBuilder: View
     private lateinit var builderScroll: NestedScrollView
+    private lateinit var promptBuilderAppleUi: PromptBuilderAppleUi
     private lateinit var recyclerViewAllImages: RecyclerView
     private lateinit var recyclerViewSets: RecyclerView
     private lateinit var recyclerViewTagPrompts: RecyclerView
@@ -1500,6 +1501,33 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             settingsPrefs.edit().putBoolean(BuilderStripStatePolicy.KEY_COLLAPSED, collapsed).apply()
         }
         selectedStrip.applyCollapsed(isStripCollapsed, animate = false)
+        promptBuilderAppleUi = PromptBuilderAppleUi(
+            activity = this,
+            builderRoot = layoutBuilder,
+            builderScroll = builderScroll,
+            recyclerPromptCards = recyclerViewPromptCards,
+            selectedStrip = selectedStrip,
+            stripHeader = findViewById(R.id.builder_strip_header),
+            onRefreshModels = { refreshBaseModels(silent = false) },
+            onGenSettingsChanged = {
+                val sp = getSharedPreferences("settings", Context.MODE_PRIVATE)
+                genWidth = sp.getInt("gen_width", BuilderGenSettingPolicy.DEFAULT_WIDTH)
+                genHeight = sp.getInt("gen_height", BuilderGenSettingPolicy.DEFAULT_HEIGHT)
+                genSteps = sp.getInt("gen_steps", BuilderGenSettingPolicy.DEFAULT_STEPS)
+                genBatchCount = sp.getInt("gen_batch_count", BuilderGenSettingPolicy.DEFAULT_BATCH)
+                genSampler = sp.getString("gen_sampler", BuilderGenSettingPolicy.DEFAULT_SAMPLER)
+                    ?: BuilderGenSettingPolicy.DEFAULT_SAMPLER
+                updateGenSettingsUI()
+                commitBuilderState()
+            },
+            onRequestGenerate = { btnGenerateConcatenatedTop.performClick() },
+            onRequestReset = { showResetBuilderDialog() },
+            onCardListChanged = {
+                promptCardAdapter.updateList(PromptCardManager.promptCards)
+                updateSelectedCardStrip()
+            }
+        )
+        promptBuilderAppleUi.attach()
         updateSelectedCardStrip()
 
         // undo/redo ボタン
@@ -1980,6 +2008,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     private fun updateSelectedCardStrip() {
+        if (::promptBuilderAppleUi.isInitialized) promptBuilderAppleUi.refreshState()
         val selected = promptCardAdapter.getSelectedCardsWithLevels()
         // カテゴリーの並び順(categoryOrder)に準じてソート。
         // カテゴリーを移動させたら、その中のカードも一緒に移動する。
@@ -3010,6 +3039,10 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             R.id.nav_builder -> {
                 layoutBuilder.visibility = View.VISIBLE
                 syncBuilderRestorePipButton()
+                if (::promptBuilderAppleUi.isInitialized) {
+                    promptBuilderAppleUi.refreshState()
+                    promptBuilderAppleUi.probeActiveEngine(showToast = false)
+                }
                 refreshBaseModels(silent = true)
             }
             R.id.nav_settings -> {

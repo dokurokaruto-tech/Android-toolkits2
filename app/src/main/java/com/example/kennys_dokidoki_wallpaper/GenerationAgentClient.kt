@@ -121,9 +121,38 @@ object GenerationAgentClient {
     private const val ACTIVE_JOB_THUMB_TARGETS_KEY = "generation_agent_active_job_thumb_targets"
     private const val LAST_GOOD_URL_KEY = "remote_server_url_last_good"
     private const val ALT_URL_KEY = "remote_server_url_alts"
+    private const val ENGINE_MODE_KEY = "generation_engine_mode"
+    private const val COLAB_URL_KEY = "colab_server_url"
+    private const val COLAB_NOTEBOOK_URL_KEY = "colab_notebook_url"
+    const val DEFAULT_COLAB_NOTEBOOK_URL = "https://colab.research.google.com/drive/1AeAo12GvNBnFc5EQcSAG9MH4x_-BE006"
     private const val TAG = "GenerationAgent"
 
     private fun settings(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    fun isColabEngine(context: Context): Boolean =
+        settings(context).getString(ENGINE_MODE_KEY, "pc") == "colab"
+
+    fun setEngineMode(context: Context, useColab: Boolean) {
+        settings(context).edit().putString(ENGINE_MODE_KEY, if (useColab) "colab" else "pc").apply()
+    }
+
+    fun getColabUrl(context: Context): String =
+        normalizeColabBase(settings(context).getString(COLAB_URL_KEY, "") ?: "")
+
+    fun setColabUrl(context: Context, rawUrl: String) {
+        settings(context).edit().putString(COLAB_URL_KEY, normalizeColabBase(rawUrl)).apply()
+    }
+
+    fun getColabNotebookUrl(context: Context): String =
+        settings(context).getString(COLAB_NOTEBOOK_URL_KEY, DEFAULT_COLAB_NOTEBOOK_URL)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_COLAB_NOTEBOOK_URL
+
+    fun setColabNotebookUrl(context: Context, rawUrl: String) {
+        val clean = rawUrl.trim()
+        if (clean.isNotBlank()) {
+            settings(context).edit().putString(COLAB_NOTEBOOK_URL_KEY, clean).apply()
+        }
+    }
 
     private fun normalizeBase(raw: String): String {
         var url = raw.trim().removeSuffix("/")
@@ -131,10 +160,24 @@ object GenerationAgentClient {
         return url
     }
 
+    private fun normalizeColabBase(raw: String): String {
+        var url = raw.trim().removeSuffix("/")
+        if (url.isNotEmpty() && !url.startsWith("http")) url = "https://$url"
+        return url
+    }
+
     private fun primaryUrl(context: Context): String =
-        normalizeBase(settings(context).getString("remote_server_url", "") ?: "")
+        if (isColabEngine(context)) {
+            getColabUrl(context)
+        } else {
+            normalizeBase(settings(context).getString("remote_server_url", "") ?: "")
+        }
 
     fun candidateBases(context: Context): List<String> {
+        if (isColabEngine(context)) {
+            val colab = getColabUrl(context)
+            return if (colab.isNotBlank()) listOf(colab) else emptyList()
+        }
         val prefs = settings(context)
         val ordered = mutableListOf<String>()
         ordered.add(normalizeBase(prefs.getString(LAST_GOOD_URL_KEY, "") ?: ""))
@@ -147,7 +190,7 @@ object GenerationAgentClient {
     }
 
     private fun rememberGoodBase(context: Context, base: String) {
-        if (base.isBlank()) return
+        if (base.isBlank() || isColabEngine(context)) return
         settings(context).edit().putString(LAST_GOOD_URL_KEY, base).apply()
     }
 
@@ -225,7 +268,7 @@ object GenerationAgentClient {
         val bases = candidateBases(context)
         if (bases.isEmpty()) {
             val diagnosis = AgentConnectionClassifier.fromException(
-                IOException("PC生成エージェントのURLが未設定です"),
+                IOException(if (isColabEngine(context)) "Google Colab の接続URLが未設定です。Colab接続からURLを貼り付けてください" else "PC生成エージェントのURLが未設定です"),
                 "(未設定)",
                 "/api/v1/health"
             )
@@ -838,7 +881,7 @@ object GenerationAgentClient {
     ): JSONObject {
         val bases = candidateBases(context)
         if (bases.isEmpty()) {
-            val error = IOException("PC生成エージェントのURLが未設定です")
+            val error = IOException(if (isColabEngine(context)) "Google Colab の接続URLが未設定です。Colab接続からURLを貼り付けてください" else "PC生成エージェントのURLが未設定です")
             if (recordFailure) {
                 AgentConnectionLog.record(
                     context,

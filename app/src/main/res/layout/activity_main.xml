@@ -262,6 +262,7 @@
             android:id="@+id/layout_builder"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:background="#000000"
             android:clipChildren="false"
             android:clipToPadding="false"
             android:visibility="gone">
@@ -279,9 +280,9 @@
                 android:clipChildren="false"
                 android:clipToPadding="false"
                 app:cardCornerRadius="0dp"
-                app:cardElevation="3dp"
+                app:cardElevation="0dp"
                 app:strokeWidth="0dp"
-                app:cardBackgroundColor="?attr/colorSurface">
+                app:cardBackgroundColor="#121216">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -366,6 +367,13 @@
                                 tools:ignore="HardcodedText" />
                         </com.example.kennys_dokidoki_wallpaper.GenerationButtonHost>
                     </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/ll_builder_engine_host"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical" />
 
                     <LinearLayout
                         android:id="@+id/layout_gen_settings"
@@ -494,8 +502,9 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:text="ベースモデル"
-                            android:textAppearance="?attr/textAppearanceLabelLarge"
-                            android:textColor="?attr/colorPrimary" />
+                            android:textSize="17sp"
+                            android:textStyle="bold"
+                            android:textColor="#FFFFFF" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btn_refresh_models"
@@ -522,8 +531,9 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="プリセット"
-                        android:textAppearance="?attr/textAppearanceLabelLarge"
-                        android:textColor="?attr/colorPrimary"
+                        android:textSize="17sp"
+                        android:textStyle="bold"
+                        android:textColor="#FFFFFF"
                         android:paddingStart="20dp"
                         android:layout_marginTop="12dp"
                         app:layout_constraintTop_toBottomOf="@id/recycler_view_models"
@@ -556,12 +566,20 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="プロンプトカード"
-                        android:textAppearance="?attr/textAppearanceLabelLarge"
-                        android:textColor="?attr/colorPrimary"
+                        android:textSize="17sp"
+                        android:textStyle="bold"
+                        android:textColor="#FFFFFF"
                         android:paddingStart="20dp"
                         android:layout_marginTop="12dp"
                         app:layout_constraintTop_toBottomOf="@id/btn_add_preset_inline"
                         app:layout_constraintStart_toStartOf="parent" />
+
+                    <HorizontalScrollView
+                        android:id="@+id/hsv_builder_category_pills"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:scrollbars="none"
+                        app:layout_constraintTop_toBottomOf="@id/tv_cards_header" />
 
                     <androidx.recyclerview.widget.RecyclerView
                         android:id="@+id/recycler_view_prompt_cards"
@@ -569,8 +587,8 @@
                         android:layout_height="wrap_content"
                         android:clipToPadding="false"
                         android:padding="8dp"
-                        android:paddingBottom="100dp"
-                        app:layout_constraintTop_toBottomOf="@id/tv_cards_header" />
+                        android:paddingBottom="170dp"
+                        app:layout_constraintTop_toBottomOf="@id/hsv_builder_category_pills" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btn_add_category_inline"
