@@ -59,7 +59,10 @@ class VisualThemeActivity : AppCompatActivity() {
 
     private val imageDeletionRequester = ImageDeletionRequester(this)
     private var activeThemeId: String = LunarThemeManager.THEME_ID_DEFAULT
+    @Volatile
     private var orderedImages: List<ImageEntry> = emptyList()
+    @Volatile
+    private var imagesByUid: Map<String, ImageEntry> = emptyMap()
     @Volatile
     private var cachedThumbDir: File? = null
 
@@ -227,6 +230,14 @@ class VisualThemeActivity : AppCompatActivity() {
         webView.loadUrl("https://lunar.local/theme/index.html")
     }
 
+    private fun buildImageUid(entry: ImageEntry): String {
+        val raw = "${entry.uri}|${entry.displayUri}|${entry.cropRect ?: ""}|${entry.updatedAtMs}"
+        val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(12)
+        for (i in 0 until 6) sb.append(String.format(Locale.US, "%02x", digest[i]))
+        return sb.toString()
+    }
+
     private fun refreshOrderedImages() {
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         val isSortAscending = prefs.getBoolean("sort_ascending", true)
@@ -235,7 +246,23 @@ class VisualThemeActivity : AppCompatActivity() {
             list.reverse()
         }
         DataManager.pinCurrentWallpaperFirst(this, list)
-        orderedImages = list
+        val snapshot = list.toList()
+        val uidMap = HashMap<String, ImageEntry>(snapshot.size * 2)
+        for (entry in snapshot) {
+            uidMap[buildImageUid(entry)] = entry
+        }
+        imagesByUid = uidMap
+        orderedImages = snapshot
+    }
+
+    private fun resolveEntryFromRequest(uri: Uri): ImageEntry? {
+        val uid = uri.getQueryParameter("k")
+        if (!uid.isNullOrBlank()) {
+            // 安定ID (k) がある場合はインデックスずれによる別画像誤配信を防ぐため必ずIDで解決する
+            return imagesByUid[uid]
+        }
+        val index = uri.getQueryParameter("i")?.toIntOrNull() ?: return null
+        return orderedImages.getOrNull(index)
     }
 
     private fun createThemeWebViewClient(): WebViewClient {
@@ -315,9 +342,8 @@ class VisualThemeActivity : AppCompatActivity() {
     }
 
     private fun serveImageThumb(uri: Uri): WebResourceResponse {
-        val index = uri.getQueryParameter("i")?.toIntOrNull() ?: return emptyNotFound()
         val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 512).coerceIn(96, 2048)
-        val entry = orderedImages.getOrNull(index) ?: return emptyNotFound()
+        val entry = resolveEntryFromRequest(uri) ?: return emptyNotFound()
         return decodeEntryThumbCached(entry, maxSize)
     }
 
@@ -325,8 +351,7 @@ class VisualThemeActivity : AppCompatActivity() {
      * 全画面閲覧用：サムネイル変換や再圧縮を行わず、オリジナルの画像ファイルを無劣化でそのまま配信する。
      */
     private fun serveOriginalImage(uri: Uri): WebResourceResponse {
-        val index = uri.getQueryParameter("i")?.toIntOrNull() ?: return emptyNotFound()
-        val entry = orderedImages.getOrNull(index) ?: return emptyNotFound()
+        val entry = resolveEntryFromRequest(uri) ?: return emptyNotFound()
         return try {
             val imageUri = entry.displayUri
             val stream = openImageStream(imageUri) ?: return emptyNotFound()
@@ -643,13 +668,13 @@ class VisualThemeActivity : AppCompatActivity() {
             val imagesArr = JSONArray()
             for (i in orderedImages.indices) {
                 val entry = orderedImages[i]
-                val uid = buildThumbCacheKey(entry, 0).take(12)
+                val uid = buildImageUid(entry)
                 val obj = JSONObject()
                 obj.put("index", i)
                 obj.put("uid", uid)
-                obj.put("thumbUrl", "https://lunar.local/thumb?i=$i&max=320&k=$uid")
-                obj.put("hiThumbUrl", "https://lunar.local/thumb?i=$i&max=640&k=$uid")
-                obj.put("fullUrl", "https://lunar.local/full?i=$i&k=$uid")
+                obj.put("thumbUrl", "https://lunar.local/thumb?k=$uid&max=320")
+                obj.put("hiThumbUrl", "https://lunar.local/thumb?k=$uid&max=640")
+                obj.put("fullUrl", "https://lunar.local/full?k=$uid")
                 obj.put("description", entry.description.orEmpty())
                 obj.put("isActive", entry.isActive)
                 obj.put("isCropped", entry.cropRect != null || entry.croppedUri != null)
@@ -692,31 +717,21 @@ class VisualThemeActivity : AppCompatActivity() {
             return root.toString()
         }
 
-        @JavascriptInterface
-        fun openImageChat(imageIndex: Int) {
-            runOnUiThread {
-                val entry = orderedImages.getOrNull(imageIndex) ?: return@runOnUiThread
-                val intent = Intent(this@VisualThemeActivity, ChatOverlayActivity::class.java).apply {
-                    putExtra("IMAGE_URI", entry.uri.toString())
-                }
-                startActivity(intent)
+        private fun openChatForEntry(entry: ImageEntry) {
+            val intent = Intent(this@VisualThemeActivity, ChatOverlayActivity::class.java).apply {
+                putExtra("IMAGE_URI", entry.uri.toString())
             }
+            startActivity(intent)
         }
 
-        @JavascriptInterface
-        fun openTagEditor(imageIndex: Int) {
-            runOnUiThread {
-                val entry = orderedImages.getOrNull(imageIndex) ?: return@runOnUiThread
-                val intent = Intent(this@VisualThemeActivity, ImageTagEditorActivity::class.java).apply {
-                    putExtra("IMAGE_URI", entry.uri.toString())
-                }
-                startActivity(intent)
+        private fun openTagEditorForEntry(entry: ImageEntry) {
+            val intent = Intent(this@VisualThemeActivity, ImageTagEditorActivity::class.java).apply {
+                putExtra("IMAGE_URI", entry.uri.toString())
             }
+            startActivity(intent)
         }
 
-        @JavascriptInterface
-        fun toggleImageActive(imageIndex: Int): Boolean {
-            val entry = orderedImages.getOrNull(imageIndex) ?: return false
+        private fun toggleActiveForEntry(entry: ImageEntry): Boolean {
             entry.isActive = !entry.isActive
             DataManager.saveData(this@VisualThemeActivity)
             sendBroadcast(Intent("com.example.kennys_dokidoki_wallpaper.ACTION_WALLPAPER_CHANGED").apply {
@@ -725,41 +740,106 @@ class VisualThemeActivity : AppCompatActivity() {
             return entry.isActive
         }
 
+        private fun notifyWebViewImageDeleted(deletedUid: String) {
+            val quoted = JSONObject.quote(deletedUid)
+            webView.evaluateJavascript(
+                "(function(){ if (typeof window.onLunarVisualImageDeleted === 'function') { window.onLunarVisualImageDeleted($quoted); } else if (typeof window.onLunarVisualForceReload === 'function') { window.onLunarVisualForceReload(); } else if (typeof window.onLunarVisualResume === 'function') { window.onLunarVisualResume(); } })();",
+                null
+            )
+        }
+
+        private fun confirmAndDeleteEntry(entry: ImageEntry) {
+            val deletedUid = buildImageUid(entry)
+            AlertDialog.Builder(this@VisualThemeActivity)
+                .setTitle("画像の削除")
+                .setMessage("選択した画像をどうしますか？")
+                .setPositiveButton("リストから外す") { _, _ ->
+                    GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, entry.uri)
+                    DataManager.allImages.remove(entry)
+                    DataManager.saveData(this@VisualThemeActivity)
+                    refreshOrderedImages()
+                    Toast.makeText(this@VisualThemeActivity, "リストから除外しました。", Toast.LENGTH_SHORT).show()
+                    notifyWebViewImageDeleted(deletedUid)
+                }
+                .setNeutralButton("ファイルごと削除") { _, _ ->
+                    imageDeletionRequester.request(listOf(entry)) { outcome ->
+                        if (outcome.deleted.isNotEmpty()) {
+                            GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, entry.uri)
+                            DataManager.allImages.remove(entry)
+                            DataManager.saveData(this@VisualThemeActivity)
+                            refreshOrderedImages()
+                            Toast.makeText(this@VisualThemeActivity, "ファイルを削除しました。", Toast.LENGTH_SHORT).show()
+                            notifyWebViewImageDeleted(deletedUid)
+                        } else {
+                            Toast.makeText(
+                                this@VisualThemeActivity,
+                                ImageDeleteReportPolicy.singleFailure(outcome.userDeclined),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
+
+        @JavascriptInterface
+        fun openImageChat(imageIndex: Int) {
+            runOnUiThread {
+                val entry = orderedImages.getOrNull(imageIndex) ?: return@runOnUiThread
+                openChatForEntry(entry)
+            }
+        }
+
+        @JavascriptInterface
+        fun openImageChatByUid(uid: String) {
+            runOnUiThread {
+                val entry = imagesByUid[uid] ?: return@runOnUiThread
+                openChatForEntry(entry)
+            }
+        }
+
+        @JavascriptInterface
+        fun openTagEditor(imageIndex: Int) {
+            runOnUiThread {
+                val entry = orderedImages.getOrNull(imageIndex) ?: return@runOnUiThread
+                openTagEditorForEntry(entry)
+            }
+        }
+
+        @JavascriptInterface
+        fun openTagEditorByUid(uid: String) {
+            runOnUiThread {
+                val entry = imagesByUid[uid] ?: return@runOnUiThread
+                openTagEditorForEntry(entry)
+            }
+        }
+
+        @JavascriptInterface
+        fun toggleImageActive(imageIndex: Int): Boolean {
+            val entry = orderedImages.getOrNull(imageIndex) ?: return false
+            return toggleActiveForEntry(entry)
+        }
+
+        @JavascriptInterface
+        fun toggleImageActiveByUid(uid: String): Boolean {
+            val entry = imagesByUid[uid] ?: return false
+            return toggleActiveForEntry(entry)
+        }
+
         @JavascriptInterface
         fun deleteImage(imageIndex: Int) {
             runOnUiThread {
                 val entry = orderedImages.getOrNull(imageIndex) ?: return@runOnUiThread
-                AlertDialog.Builder(this@VisualThemeActivity)
-                    .setTitle("画像の削除")
-                    .setMessage("選択した画像をどうしますか？")
-                    .setPositiveButton("リストから外す") { _, _ ->
-                        GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, entry.uri)
-                        DataManager.allImages.remove(entry)
-                        DataManager.saveData(this@VisualThemeActivity)
-                        refreshOrderedImages()
-                        Toast.makeText(this@VisualThemeActivity, "リストから除外しました。", Toast.LENGTH_SHORT).show()
-                        webView.evaluateJavascript("if (window.onLunarVisualForceReload) window.onLunarVisualForceReload();", null)
-                    }
-                    .setNeutralButton("ファイルごと削除") { _, _ ->
-                        imageDeletionRequester.request(listOf(entry)) { outcome ->
-                            if (outcome.deleted.isNotEmpty()) {
-                                GeneratedImageDraftStore.deleteImageAndMaybeChat(this@VisualThemeActivity, entry.uri)
-                                DataManager.allImages.remove(entry)
-                                DataManager.saveData(this@VisualThemeActivity)
-                                refreshOrderedImages()
-                                Toast.makeText(this@VisualThemeActivity, "ファイルを削除しました。", Toast.LENGTH_SHORT).show()
-                                webView.evaluateJavascript("if (window.onLunarVisualForceReload) window.onLunarVisualForceReload();", null)
-                            } else {
-                                Toast.makeText(
-                                    this@VisualThemeActivity,
-                                    ImageDeleteReportPolicy.singleFailure(outcome.userDeclined),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        }
-                    }
-                    .setNegativeButton("キャンセル", null)
-                    .show()
+                confirmAndDeleteEntry(entry)
+            }
+        }
+
+        @JavascriptInterface
+        fun deleteImageByUid(uid: String) {
+            runOnUiThread {
+                val entry = imagesByUid[uid] ?: return@runOnUiThread
+                confirmAndDeleteEntry(entry)
             }
         }
 
