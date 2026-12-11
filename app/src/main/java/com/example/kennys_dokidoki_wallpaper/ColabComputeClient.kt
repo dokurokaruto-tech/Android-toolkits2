@@ -165,15 +165,10 @@ object ColabComputeClient {
                                 "<p style='color:#A1A1AA'>${err.ifBlank { "アプリへ戻ってやり直してください。" }}</p></body></html>"
                         }
                         val bodyBytes = html.toByteArray(Charsets.UTF_8)
-                        val resp = "HTTP/1.1 200 OK
-" +
-                            "Content-Type: text/html; charset=UTF-8
-" +
-                            "Content-Length: ${bodyBytes.size}
-" +
-                            "Connection: close
-
-"
+                        val resp = "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: text/html; charset=UTF-8\r\n" +
+                            "Content-Length: ${bodyBytes.size}\r\n" +
+                            "Connection: close\r\n\r\n"
                         s.getOutputStream().apply {
                             write(resp.toByteArray(Charsets.UTF_8))
                             write(bodyBytes)
