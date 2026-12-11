@@ -862,6 +862,7 @@ internal object DriveBackupSync {
 
             if (mode == BackupTriggerMode.AUTO_IF_CHANGED && hash == lastHash) {
                 CloudDirtyTracker.clearAutoBackupDirty(app)
+                CloudDirtyTracker.clearAll(app, SyncDomain.VISUAL)
                 return@withContext "unchanged"
             }
 
@@ -1022,5 +1023,6 @@ internal object DriveBackupSync {
             .putString(KEY_LAST_HASH, hash)
             .apply()
         CloudDirtyTracker.clearAutoBackupDirty(context)
+        CloudDirtyTracker.clearAll(context, SyncDomain.VISUAL)
     }
 }

@@ -493,6 +493,7 @@ internal object VisualCloudSyncDialog {
                     isScanning = snap.isPartial
                     btnRescan.isEnabled = !snap.isPartial
                     if (displayedItems.isEmpty() && !snap.isPartial) {
+                        CloudDirtyTracker.clearAll(context, SyncDomain.VISUAL)
                         recycler.visibility = View.GONE
                         presetScroll.visibility = View.GONE
                         tvEmpty.visibility = View.VISIBLE
@@ -612,6 +613,9 @@ internal object VisualCloudSyncDialog {
             syncItems.addAll(mergedItems)
 
             if (mergedItems.isEmpty()) {
+                if (!scan.isPartial) {
+                    CloudDirtyTracker.clearAll(context, SyncDomain.VISUAL)
+                }
                 revealJob?.cancel()
                 displayedItems.clear()
                 adapter.notifyDataSetChanged()
