@@ -113,6 +113,13 @@ object ChatRealtimeCloudSync {
         val anyUpdated: Boolean get() = sessionsUpdated || configUpdated || tagsUpdated
     }
 
+    data class RemoteChatSessionsSummary(
+        val sessionCount: Int,
+        val sessionIds: Set<String>,
+        val modifiedTimeMs: Long,
+        val rawJson: String
+    )
+
     /** リモート反映中はローカル変更検知による逆流Pushを抑止する */
     @Volatile
     var isApplyingRemote: Boolean = false
@@ -513,6 +520,21 @@ object ChatRealtimeCloudSync {
         var pushed = 0
 
         if (dirtySessions) {
+            // 安全ガード: クラウド側に自分の最終同期より新しい更新があれば、上書き前に非破壊マージする
+            val localKnownMod = prefs.getLong(KEY_MOD_SESSIONS, 0L)
+            val remoteMeta = runCatching {
+                GoogleDriveClient.listFolderFileMetaDirect(accessToken, chatFolderId)
+                    .filter { it.name.equals(FILE_CHAT_SESSIONS, ignoreCase = true) }
+                    .maxByOrNull { it.modifiedTimeMs }
+            }.getOrNull()
+            if (remoteMeta != null && remoteMeta.modifiedTimeMs > localKnownMod + 2_000L) {
+                val remoteText = runCatching {
+                    GoogleDriveClient.downloadFileTextDirect(accessToken, remoteMeta.id)
+                }.getOrNull()
+                if (!remoteText.isNullOrBlank()) {
+                    applyChatSessionsJson(app, remoteText, replaceAll = false)
+                }
+            }
             val sessionsBytes = exportChatSessionsJson(app).toByteArray(Charsets.UTF_8)
             TerminalBridgeEngine.uploadOrOverwrite(
                 accessToken = accessToken,
@@ -547,6 +569,21 @@ object ChatRealtimeCloudSync {
         }
 
         if (dirtyTags) {
+            // 安全ガード: クラウド側に新しいタグ・指示書があれば、上書き前に非破壊マージして消失を防ぐ
+            val localKnownMod = prefs.getLong(KEY_MOD_TAGS, 0L)
+            val remoteMeta = runCatching {
+                GoogleDriveClient.listFolderFileMetaDirect(accessToken, tagsFolderId)
+                    .filter { it.name.equals(FILE_TAGS_LATEST, ignoreCase = true) }
+                    .maxByOrNull { it.modifiedTimeMs }
+            }.getOrNull()
+            if (remoteMeta != null && remoteMeta.modifiedTimeMs > localKnownMod + 2_000L) {
+                val remoteText = runCatching {
+                    GoogleDriveClient.downloadFileTextDirect(accessToken, remoteMeta.id)
+                }.getOrNull()
+                if (!remoteText.isNullOrBlank()) {
+                    applyTagsLatestJson(app, remoteText, replaceAll = false)
+                }
+            }
             val tagsBytes = exportTagsLatestJson(app).toByteArray(Charsets.UTF_8)
             TerminalBridgeEngine.uploadOrOverwrite(
                 accessToken = accessToken,
@@ -635,13 +672,81 @@ object ChatRealtimeCloudSync {
         return rootObj.toString()
     }
 
-    private fun applyChatSessionsJson(app: Context, rawJson: String): Boolean {
+    private fun mergeChatIndexJson(localRaw: String?, remoteRaw: String): String {
+        val mergedById = LinkedHashMap<String, JSONObject>()
+        fun ingest(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                if (id.isNotEmpty()) {
+                    mergedById[id] = obj
+                }
+            }
+        }
+        ingest(localRaw)
+        ingest(remoteRaw)
+        val out = JSONArray()
+        mergedById.values.forEach { out.put(it) }
+        return out.toString()
+    }
+
+    private fun mergeChatLinksJson(localRaw: String?, remoteRaw: String): String {
+        val out = runCatching { if (!localRaw.isNullOrBlank()) JSONObject(localRaw) else JSONObject() }
+            .getOrDefault(JSONObject())
+        val remoteObj = runCatching { JSONObject(remoteRaw) }.getOrNull() ?: return out.toString()
+        val keys = remoteObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = remoteObj.optString(k, "")
+            if (v.isNotBlank() || !out.has(k)) {
+                out.put(k, v)
+            }
+        }
+        return out.toString()
+    }
+
+    private fun mergeChatTreeJson(localRaw: String?, remoteRaw: String): String {
+        if (localRaw.isNullOrBlank()) return remoteRaw
+        val localObj = runCatching { JSONObject(localRaw) }.getOrNull() ?: return remoteRaw
+        val remoteObj = runCatching { JSONObject(remoteRaw) }.getOrNull() ?: return localRaw
+        val localNodes = localObj.optJSONObject("nodes") ?: JSONObject()
+        val remoteNodes = remoteObj.optJSONObject("nodes") ?: JSONObject()
+        val localCount = localNodes.length()
+        val remoteCount = remoteNodes.length()
+        val mergedNodes = JSONObject()
+        val lk = localNodes.keys()
+        while (lk.hasNext()) {
+            val id = lk.next()
+            mergedNodes.put(id, localNodes.get(id))
+        }
+        val rk = remoteNodes.keys()
+        while (rk.hasNext()) {
+            val id = rk.next()
+            if (!mergedNodes.has(id) || remoteCount >= localCount) {
+                mergedNodes.put(id, remoteNodes.get(id))
+            }
+        }
+        val currentNodeId = if (localCount > remoteCount) {
+            localObj.optString("currentNodeId", remoteObj.optString("currentNodeId", ""))
+        } else {
+            remoteObj.optString("currentNodeId", localObj.optString("currentNodeId", ""))
+        }
+        return JSONObject().apply {
+            put("nodes", mergedNodes)
+            put("currentNodeId", currentNodeId)
+        }.toString()
+    }
+
+    private fun applyChatSessionsJson(app: Context, rawJson: String, replaceAll: Boolean = false): Boolean {
         val rootObj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
         val dir = File(app.filesDir, "chat_sessions")
         if (!dir.exists()) dir.mkdirs()
 
         isApplyingRemote = true
         return try {
+            val remoteFileNames = HashSet<String>()
             var written = 0
             val keys = rootObj.keys()
             while (keys.hasNext()) {
@@ -649,13 +754,34 @@ object ChatRealtimeCloudSync {
                 if (!fileName.endsWith(".json", ignoreCase = true) || fileName.contains('/') || fileName.contains("..")) {
                     continue
                 }
+                remoteFileNames.add(fileName)
                 val content = rootObj.optString(fileName, "")
-                if (content.isNotBlank()) {
-                    AtomicFiles.writeUtf8(File(dir, fileName), content)
-                    written++
+                if (content.isBlank()) continue
+                val targetFile = File(dir, fileName)
+                val finalContent = if (replaceAll || !targetFile.exists()) {
+                    content
+                } else {
+                    val localRaw = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+                    when {
+                        fileName.equals("chat_index.json", ignoreCase = true) ->
+                            mergeChatIndexJson(localRaw, content)
+                        fileName.equals("chat_links.json", ignoreCase = true) ->
+                            mergeChatLinksJson(localRaw, content)
+                        else ->
+                            mergeChatTreeJson(localRaw, content)
+                    }
+                }
+                AtomicFiles.writeUtf8(targetFile, finalContent)
+                written++
+            }
+            if (replaceAll) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".json", ignoreCase = true) && f.name !in remoteFileNames) {
+                        runCatching { f.delete() }
+                    }
                 }
             }
-            if (written > 0) {
+            if (written > 0 || replaceAll) {
                 ChatSessionManager.invalidateLinksCache()
             }
             written > 0
@@ -798,7 +924,7 @@ object ChatRealtimeCloudSync {
         }.toString()
     }
 
-    private fun applyTagsLatestJson(app: Context, rawJson: String): Boolean {
+    private fun applyTagsLatestJson(app: Context, rawJson: String, replaceAll: Boolean = false): Boolean {
         val tagObj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
         TagManager.loadTags(app)
 
@@ -830,34 +956,76 @@ object ChatRealtimeCloudSync {
                         newCats.add(cat)
                     }
                     if (newCats.isNotEmpty()) {
-                        TagManager.categories.clear()
-                        TagManager.categories.addAll(newCats)
+                        if (replaceAll) {
+                            TagManager.categories.clear()
+                            TagManager.categories.addAll(newCats)
+                        } else {
+                            // 非破壊マージ: 端末ローカルのみのカテゴリ・タグも消さずに残す
+                            val byName = LinkedHashMap<String, TagCategory>()
+                            for (c in newCats) {
+                                byName[c.name] = c
+                            }
+                            for (localCat in TagManager.categories) {
+                                val existing = byName[localCat.name]
+                                if (existing != null) {
+                                    for (t in localCat.tags) {
+                                        if (t !in existing.tags) {
+                                            existing.tags.add(t)
+                                        }
+                                    }
+                                } else {
+                                    byName[localCat.name] = TagCategory(
+                                        localCat.name,
+                                        localCat.tags.toMutableList()
+                                    ).apply { parentCategoryName = localCat.parentCategoryName }
+                                }
+                            }
+                            TagManager.categories.clear()
+                            TagManager.categories.addAll(byName.values)
+                        }
                     }
                 }
 
                 val promptsObj = tagObj.optJSONObject("prompts")
                 if (promptsObj != null) {
-                    TagManager.tagPromptVariants.clear()
+                    if (replaceAll) {
+                        TagManager.tagPromptVariants.clear()
+                    }
                     val keys = promptsObj.keys()
                     while (keys.hasNext()) {
                         val tag = keys.next()
                         val rawVal = promptsObj.opt(tag) ?: continue
-                        val list = mutableListOf<TagPromptVariant>()
+                        val incomingList = mutableListOf<TagPromptVariant>()
                         when (rawVal) {
                             is JSONArray -> {
                                 for (i in 0 until rawVal.length()) {
                                     val vObj = rawVal.optJSONObject(i) ?: continue
                                     val vName = vObj.optString("name", "").trim().ifEmpty { "オリジナル" }
                                     val vText = vObj.optString("text", "")
-                                    list.add(TagPromptVariant(vName, vText))
+                                    incomingList.add(TagPromptVariant(vName, vText))
                                 }
                             }
                             is String -> {
-                                list.add(TagPromptVariant("オリジナル", rawVal))
+                                incomingList.add(TagPromptVariant("オリジナル", rawVal))
                             }
                         }
-                        if (list.isNotEmpty()) {
-                            TagManager.tagPromptVariants[tag] = list
+                        if (incomingList.isEmpty()) continue
+                        if (replaceAll) {
+                            TagManager.tagPromptVariants[tag] = incomingList
+                        } else {
+                            // 非破壊マージ: 指示書名（ネオン作成・オリジナル等）単位で和集合マージ
+                            val existingList = TagManager.tagPromptVariants[tag]?.toMutableList() ?: mutableListOf()
+                            for (inc in incomingList) {
+                                val idx = existingList.indexOfFirst { it.name == inc.name }
+                                if (idx >= 0) {
+                                    if (inc.text.isNotBlank()) {
+                                        existingList[idx] = inc
+                                    }
+                                } else {
+                                    existingList.add(inc)
+                                }
+                            }
+                            TagManager.tagPromptVariants[tag] = existingList
                         }
                     }
                 }
@@ -920,4 +1088,219 @@ object ChatRealtimeCloudSync {
     }
 
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    fun listLocalChatSessionIds(context: Context): Set<String> {
+        val app = context.applicationContext
+        val dir = File(app.filesDir, "chat_sessions")
+        if (!dir.exists() || !dir.isDirectory) return emptySet()
+        val ids = LinkedHashSet<String>()
+        val indexFile = File(dir, "chat_index.json")
+        if (indexFile.exists()) {
+            val arr = runCatching { JSONArray(indexFile.readText(Charsets.UTF_8)) }.getOrNull()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
+                    if (id.isNotEmpty()) ids.add(id)
+                }
+            }
+        }
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.endsWith(".json", ignoreCase = true) &&
+                !f.name.equals("chat_index.json", ignoreCase = true) &&
+                !f.name.equals("chat_links.json", ignoreCase = true)
+            ) {
+                val id = f.name.removeSuffix(".json").removePrefix("chat_")
+                if (id.isNotBlank()) ids.add(id)
+            }
+        }
+        return ids
+    }
+
+    private fun extractSessionIdsFromBundleJson(rawJson: String): Set<String> {
+        val rootObj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptySet()
+        val ids = LinkedHashSet<String>()
+        val idxStr = rootObj.optString("chat_index.json", "")
+        if (idxStr.isNotBlank()) {
+            val arr = runCatching { JSONArray(idxStr) }.getOrNull()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
+                    if (id.isNotEmpty()) ids.add(id)
+                }
+            }
+        }
+        val keys = rootObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k.endsWith(".json", ignoreCase = true) &&
+                !k.equals("chat_index.json", ignoreCase = true) &&
+                !k.equals("chat_links.json", ignoreCase = true)
+            ) {
+                val id = k.removeSuffix(".json").removePrefix("chat_")
+                if (id.isNotBlank()) ids.add(id)
+            }
+        }
+        return ids
+    }
+
+    suspend fun fetchRemoteChatSessionsSummary(context: Context): RemoteChatSessionsSummary? = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext null
+        runCatching {
+            DriveSessionCache.withValidSession(app) { session ->
+                val (chatFolderId, _) = resolveFolders(
+                    app, session.accessToken, rootFolder.first, rootFolder.second
+                ) ?: return@withValidSession null
+                val meta = GoogleDriveClient.listFolderFileMetaDirect(session.accessToken, chatFolderId)
+                    .filter { it.name.equals(FILE_CHAT_SESSIONS, ignoreCase = true) }
+                    .maxByOrNull { it.modifiedTimeMs } ?: return@withValidSession null
+                val text = GoogleDriveClient.downloadFileTextDirect(session.accessToken, meta.id)
+                if (text.isBlank()) return@withValidSession null
+                val ids = extractSessionIdsFromBundleJson(text)
+                RemoteChatSessionsSummary(
+                    sessionCount = ids.size,
+                    sessionIds = ids,
+                    modifiedTimeMs = meta.modifiedTimeMs,
+                    rawJson = text
+                )
+            }
+        }.getOrNull()
+    }
+
+    suspend fun pullTagsFromCloud(context: Context, merge: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext false
+        syncMutex.withLock {
+            runCatching {
+                DriveSessionCache.withValidSession(app) { session ->
+                    val (_, tagsFolderId) = resolveFolders(
+                        app, session.accessToken, rootFolder.first, rootFolder.second
+                    ) ?: return@withValidSession false
+                    val meta = GoogleDriveClient.listFolderFileMetaDirect(session.accessToken, tagsFolderId)
+                        .filter { it.name.equals(FILE_TAGS_LATEST, ignoreCase = true) }
+                        .maxByOrNull { it.modifiedTimeMs } ?: return@withValidSession false
+                    val text = GoogleDriveClient.downloadFileTextDirect(session.accessToken, meta.id)
+                    if (text.isBlank()) return@withValidSession false
+                    val ok = applyTagsLatestJson(app, text, replaceAll = !merge)
+                    if (ok) {
+                        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        prefs.edit()
+                            .putBoolean(KEY_DIRTY_TAGS, false)
+                            .putLong(KEY_MOD_TAGS, meta.modifiedTimeMs)
+                            .apply()
+                    }
+                    ok
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    suspend fun pushTagsToCloud(context: Context, mergeFirst: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext false
+        syncMutex.withLock {
+            runCatching {
+                DriveSessionCache.withValidSession(app) { session ->
+                    val (_, tagsFolderId) = resolveFolders(
+                        app, session.accessToken, rootFolder.first, rootFolder.second
+                    ) ?: return@withValidSession false
+                    if (mergeFirst) {
+                        val meta = GoogleDriveClient.listFolderFileMetaDirect(session.accessToken, tagsFolderId)
+                            .filter { it.name.equals(FILE_TAGS_LATEST, ignoreCase = true) }
+                            .maxByOrNull { it.modifiedTimeMs }
+                        if (meta != null) {
+                            val remoteText = runCatching {
+                                GoogleDriveClient.downloadFileTextDirect(session.accessToken, meta.id)
+                            }.getOrNull()
+                            if (!remoteText.isNullOrBlank()) {
+                                applyTagsLatestJson(app, remoteText, replaceAll = false)
+                            }
+                        }
+                    }
+                    val tagsBytes = exportTagsLatestJson(app).toByteArray(Charsets.UTF_8)
+                    TerminalBridgeEngine.uploadOrOverwrite(
+                        accessToken = session.accessToken,
+                        folderId = tagsFolderId,
+                        fileName = FILE_TAGS_LATEST,
+                        mimeType = "application/json",
+                        bytes = tagsBytes
+                    )
+                    val modMs = fetchFileModTimeMs(session.accessToken, tagsFolderId, FILE_TAGS_LATEST)
+                    app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putBoolean(KEY_DIRTY_TAGS, false)
+                        .putLong(KEY_MOD_TAGS, modMs)
+                        .apply()
+                    true
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    suspend fun pullChatSessionsFromCloud(context: Context, merge: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext false
+        syncMutex.withLock {
+            runCatching {
+                DriveSessionCache.withValidSession(app) { session ->
+                    val (chatFolderId, _) = resolveFolders(
+                        app, session.accessToken, rootFolder.first, rootFolder.second
+                    ) ?: return@withValidSession false
+                    val meta = GoogleDriveClient.listFolderFileMetaDirect(session.accessToken, chatFolderId)
+                        .filter { it.name.equals(FILE_CHAT_SESSIONS, ignoreCase = true) }
+                        .maxByOrNull { it.modifiedTimeMs } ?: return@withValidSession false
+                    val text = GoogleDriveClient.downloadFileTextDirect(session.accessToken, meta.id)
+                    if (text.isBlank()) return@withValidSession false
+                    val ok = applyChatSessionsJson(app, text, replaceAll = !merge)
+                    if (ok) {
+                        app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                            .putBoolean(KEY_DIRTY_SESSIONS, false)
+                            .putLong(KEY_MOD_SESSIONS, meta.modifiedTimeMs)
+                            .apply()
+                    }
+                    ok
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    suspend fun pushChatSessionsToCloud(context: Context, mergeFirst: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val rootFolder = DriveRootResolver.getRootFolder(app) ?: return@withContext false
+        syncMutex.withLock {
+            runCatching {
+                DriveSessionCache.withValidSession(app) { session ->
+                    val (chatFolderId, _) = resolveFolders(
+                        app, session.accessToken, rootFolder.first, rootFolder.second
+                    ) ?: return@withValidSession false
+                    if (mergeFirst) {
+                        val meta = GoogleDriveClient.listFolderFileMetaDirect(session.accessToken, chatFolderId)
+                            .filter { it.name.equals(FILE_CHAT_SESSIONS, ignoreCase = true) }
+                            .maxByOrNull { it.modifiedTimeMs }
+                        if (meta != null) {
+                            val remoteText = runCatching {
+                                GoogleDriveClient.downloadFileTextDirect(session.accessToken, meta.id)
+                            }.getOrNull()
+                            if (!remoteText.isNullOrBlank()) {
+                                applyChatSessionsJson(app, remoteText, replaceAll = false)
+                            }
+                        }
+                    }
+                    val sessionsBytes = exportChatSessionsJson(app).toByteArray(Charsets.UTF_8)
+                    TerminalBridgeEngine.uploadOrOverwrite(
+                        accessToken = session.accessToken,
+                        folderId = chatFolderId,
+                        fileName = FILE_CHAT_SESSIONS,
+                        mimeType = "application/json",
+                        bytes = sessionsBytes
+                    )
+                    val modMs = fetchFileModTimeMs(session.accessToken, chatFolderId, FILE_CHAT_SESSIONS)
+                    app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putBoolean(KEY_DIRTY_SESSIONS, false)
+                        .putLong(KEY_MOD_SESSIONS, modMs)
+                        .apply()
+                    true
+                }
+            }.getOrDefault(false)
+        }
+    }
 }

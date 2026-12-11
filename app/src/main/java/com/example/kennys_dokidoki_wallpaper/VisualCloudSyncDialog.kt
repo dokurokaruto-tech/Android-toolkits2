@@ -260,7 +260,11 @@ internal object VisualCloudSyncDialog {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                 override fun getSpanSize(position: Int): Int {
                     val item = displayedItems.getOrNull(position)
-                    if (item?.kind == VisualSyncKind.METADATA_BUNDLE) {
+                    if (
+                        item?.kind == VisualSyncKind.METADATA_BUNDLE ||
+                        item?.kind == VisualSyncKind.TAGS_PROMPTS ||
+                        item?.kind == VisualSyncKind.CHAT_SESSIONS
+                    ) {
                         return spanCount
                     }
                     return 1
@@ -344,28 +348,32 @@ internal object VisualCloudSyncDialog {
             val queued = VisualCloudDiffSync.queuedKeys()
             val running = VisualCloudDiffSync.isSyncRunning()
             val addable = syncItems.filter { it.action != VisualSyncAction.SKIP && it.id !in queued }
+            val mergeCount = addable.count { it.action == VisualSyncAction.MERGE }
             val downCount = addable.count { it.action == VisualSyncAction.DRIVE_TO_PHONE }
             val upCount = addable.count { it.action == VisualSyncAction.PHONE_TO_DRIVE }
             val trashCount = addable.count { it.action == VisualSyncAction.TRASH_DRIVE }
-            val activeTotal = downCount + upCount + trashCount
+            val activeTotal = mergeCount + downCount + upCount + trashCount
+            val mergePrefix = if (mergeCount > 0) "両方統合: ${mergeCount}件  /  " else ""
             val trashSuffix = if (trashCount > 0) "  /  クラウド削除: ${trashCount}件" else ""
 
             if (running) {
                 executeBox.visibility = if (activeTotal > 0) View.VISIBLE else View.GONE
-                tvDockHint.text = "同期中に追加可能: 取得 ${downCount}件 / 保存 ${upCount}件" +
+                tvDockHint.text = "同期中に追加可能: " +
+                    (if (mergeCount > 0) "統合 ${mergeCount}件 / " else "") +
+                    "取得 ${downCount}件 / 保存 ${upCount}件" +
                     (if (trashCount > 0) " / 削除 ${trashCount}件" else "")
                 btnExecute.isEnabled = activeTotal > 0
                 btnExecute.alpha = 1f
                 btnExecute.text = "＋ キューへ追加 (${activeTotal}件)"
             } else if (isScanning) {
                 executeBox.visibility = View.VISIBLE
-                tvDockHint.text = "スキャン中でも検出済みを即実行可能 · 取得: ${downCount}件  /  保存: ${upCount}件$trashSuffix"
+                tvDockHint.text = "スキャン中でも検出済みを即実行可能 · ${mergePrefix}取得: ${downCount}件  /  保存: ${upCount}件$trashSuffix"
                 btnExecute.isEnabled = activeTotal > 0
                 btnExecute.alpha = if (activeTotal > 0) 1f else 0.45f
                 btnExecute.text = if (activeTotal > 0) "検出済みの${activeTotal}件を今すぐ同期" else "スキャン中..."
             } else {
                 executeBox.visibility = View.VISIBLE
-                tvDockHint.text = "端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件$trashSuffix"
+                tvDockHint.text = "${mergePrefix}端末へ取得: ${downCount}件  /  クラウドへ保存: ${upCount}件$trashSuffix"
                 btnExecute.isEnabled = activeTotal > 0
                 btnExecute.alpha = if (activeTotal > 0) 1f else 0.4f
                 btnExecute.text = if (activeTotal > 0) "${activeTotal}件の同期を実行" else "実行対象なし"
@@ -577,7 +585,12 @@ internal object VisualCloudSyncDialog {
 
             scanLoadingBox.visibility = View.GONE
             statsRow.removeAllViews()
-            val modCnt = mergedItems.count { it.kind == VisualSyncKind.MODIFIED_IMAGE || it.kind == VisualSyncKind.METADATA_BUNDLE }
+            val modCnt = mergedItems.count {
+                it.kind == VisualSyncKind.MODIFIED_IMAGE ||
+                    it.kind == VisualSyncKind.METADATA_BUNDLE ||
+                    it.kind == VisualSyncKind.TAGS_PROMPTS ||
+                    it.kind == VisualSyncKind.CHAT_SESSIONS
+            }
             val cloudOnlyCnt = mergedItems.count { it.kind == VisualSyncKind.CLOUD_ONLY_IMAGE || it.kind == VisualSyncKind.CLOUD_ONLY_THREEJS }
             val phoneOnlyCnt = mergedItems.count {
                 it.kind == VisualSyncKind.PHONE_ONLY_IMAGE ||
@@ -1205,23 +1218,31 @@ internal object VisualCloudSyncDialog {
             }
         }
 
+        val btnMerge = makeActionBtn("両方統合")
         val btnPrimary = makeActionBtn("")
         val btnSecondary = makeActionBtn("")
         val btnSkip = makeActionBtn("スキップ").apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = 0
         }
 
+        val isMergeable = item.kind == VisualSyncKind.TAGS_PROMPTS ||
+            item.kind == VisualSyncKind.CHAT_SESSIONS
         val isBidirectional = item.kind == VisualSyncKind.MODIFIED_IMAGE ||
-            item.kind == VisualSyncKind.METADATA_BUNDLE
+            item.kind == VisualSyncKind.METADATA_BUNDLE ||
+            isMergeable
         val isCloudOnly = item.kind == VisualSyncKind.CLOUD_ONLY_IMAGE ||
             item.kind == VisualSyncKind.CLOUD_ONLY_THREEJS
 
         fun refreshActionButtons() {
+            btnMerge.visibility = if (isMergeable) View.VISIBLE else View.GONE
+            if (isMergeable) {
+                styleActionBtn(btnMerge, item.action == VisualSyncAction.MERGE, COLOR_SUCCESS)
+            }
             if (isBidirectional) {
                 btnPrimary.text = "クラウドを採用"
                 btnSecondary.text = "端末を採用"
                 btnSecondary.visibility = View.VISIBLE
-                styleActionBtn(btnPrimary, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_SUCCESS)
+                styleActionBtn(btnPrimary, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_CLOUD)
                 styleActionBtn(btnSecondary, item.action == VisualSyncAction.PHONE_TO_DRIVE, COLOR_ACCENT)
                 styleActionBtn(btnSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
             } else if (isCloudOnly) {
@@ -1240,6 +1261,11 @@ internal object VisualCloudSyncDialog {
         }
 
         if (!isQueued) {
+            btnMerge.setOnClickListener {
+                item.action = VisualSyncAction.MERGE
+                refreshActionButtons()
+                onUpdated()
+            }
             btnPrimary.setOnClickListener {
                 item.action = if (isBidirectional || isCloudOnly) {
                     VisualSyncAction.DRIVE_TO_PHONE
@@ -1264,12 +1290,14 @@ internal object VisualCloudSyncDialog {
                 onUpdated()
             }
         } else {
+            btnMerge.alpha = 0.45f
             btnPrimary.alpha = 0.45f
             btnSecondary.alpha = 0.45f
             btnSkip.alpha = 0.45f
         }
         refreshActionButtons()
 
+        actionRow.addView(btnMerge)
         actionRow.addView(btnPrimary)
         actionRow.addView(btnSecondary)
         actionRow.addView(btnSkip)
@@ -1769,6 +1797,7 @@ internal object VisualCloudSyncDialog {
             val tvBadge: TextView,
             val tvReasons: TextView,
             val choiceRow: LinearLayout,
+            val btnUseMerge: TextView,
             val btnUseCloud: TextView,
             val btnUsePhone: TextView,
             val btnUseSkip: TextView,
@@ -1786,7 +1815,12 @@ internal object VisualCloudSyncDialog {
 
         override fun getItemViewType(position: Int): Int {
             val item = items[position]
-            if (layoutMode == SyncViewLayout.LIST || item.kind == VisualSyncKind.METADATA_BUNDLE) {
+            if (
+                layoutMode == SyncViewLayout.LIST ||
+                item.kind == VisualSyncKind.METADATA_BUNDLE ||
+                item.kind == VisualSyncKind.TAGS_PROMPTS ||
+                item.kind == VisualSyncKind.CHAT_SESSIONS
+            ) {
                 return TYPE_LIST
             }
             return TYPE_GRID
@@ -1932,6 +1966,9 @@ internal object VisualCloudSyncDialog {
                     marginEnd = (6 * dp).toInt()
                 }
             }
+            val btnUseMerge = makeChoiceChip("両方統合").apply {
+                visibility = View.GONE
+            }
             val btnUseCloud = makeChoiceChip("クラウドを採用")
             val btnUsePhone = makeChoiceChip("端末を採用")
             val btnUseSkip = makeChoiceChip("スキップ").apply {
@@ -1941,6 +1978,7 @@ internal object VisualCloudSyncDialog {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, (10 * dp).toInt(), 0, 0)
                 visibility = View.GONE
+                addView(btnUseMerge)
                 addView(btnUseCloud)
                 addView(btnUsePhone)
                 addView(btnUseSkip)
@@ -1963,7 +2001,7 @@ internal object VisualCloudSyncDialog {
             card.addView(progressBar)
             return ListHolder(
                 card, ivThumb, tvThumbIcon, tvStatusDot, tvTitle, tvSub, tvBadge,
-                tvReasons, choiceRow, btnUseCloud, btnUsePhone, btnUseSkip, progressBar
+                tvReasons, choiceRow, btnUseMerge, btnUseCloud, btnUsePhone, btnUseSkip, progressBar
             )
         }
 
@@ -2067,6 +2105,7 @@ internal object VisualCloudSyncDialog {
                     Triple("↓ クラウド反映", "↓ 反映", COLOR_CLOUD)
                 item.kind == VisualSyncKind.MODIFIED_IMAGE && item.action == VisualSyncAction.PHONE_TO_DRIVE ->
                     Triple("↑ 端末で上書き", "↑ 上書き", COLOR_UPLOAD)
+                item.action == VisualSyncAction.MERGE -> Triple("⇄ 両方を統合", "⇄ 統合", COLOR_SUCCESS)
                 item.action == VisualSyncAction.DRIVE_TO_PHONE -> Triple("↓ 端末へ取得", "↓ 取得", COLOR_CLOUD)
                 item.action == VisualSyncAction.PHONE_TO_DRIVE -> Triple("↑ クラウドへ保存", "↑ 保存", COLOR_UPLOAD)
                 item.action == VisualSyncAction.TRASH_DRIVE -> Triple("× クラウド削除", "× 削除", COLOR_DANGER)
@@ -2076,8 +2115,10 @@ internal object VisualCloudSyncDialog {
             when (holder) {
                 is ListHolder -> {
                     val (dotLabel, dotColor) = when (item.kind) {
+                        VisualSyncKind.TAGS_PROMPTS -> "● タグ・指示書差分" to COLOR_WARN
+                        VisualSyncKind.CHAT_SESSIONS -> "● チャット履歴差分" to COLOR_WARN
                         VisualSyncKind.MODIFIED_IMAGE -> "● 変更あり" to COLOR_WARN
-                        VisualSyncKind.METADATA_BUNDLE -> "● 全体メタデータ差分" to COLOR_WARN
+                        VisualSyncKind.METADATA_BUNDLE -> "● 画像インデックス差分" to COLOR_WARN
                         VisualSyncKind.CLOUD_ONLY_IMAGE -> "● クラウドの新規画像" to COLOR_SUCCESS
                         VisualSyncKind.CLOUD_ONLY_THREEJS -> "● クラウドの新規3D作品" to COLOR_SUCCESS
                         VisualSyncKind.PHONE_ONLY_IMAGE,
@@ -2087,6 +2128,8 @@ internal object VisualCloudSyncDialog {
                     holder.tvStatusDot.text = dotLabel
                     holder.tvStatusDot.setTextColor(dotColor)
                     holder.tvTitle.ellipsize = if (
+                        item.kind == VisualSyncKind.TAGS_PROMPTS ||
+                        item.kind == VisualSyncKind.CHAT_SESSIONS ||
                         item.kind == VisualSyncKind.METADATA_BUNDLE ||
                         item.kind == VisualSyncKind.CLOUD_ONLY_THREEJS ||
                         item.kind == VisualSyncKind.PHONE_ONLY_THREEJS
@@ -2110,8 +2153,11 @@ internal object VisualCloudSyncDialog {
                         holder.tvReasons.visibility = View.GONE
                     }
 
+                    val isMergeable = item.kind == VisualSyncKind.TAGS_PROMPTS ||
+                        item.kind == VisualSyncKind.CHAT_SESSIONS
                     val isBidirectional = item.kind == VisualSyncKind.MODIFIED_IMAGE ||
-                        item.kind == VisualSyncKind.METADATA_BUNDLE
+                        item.kind == VisualSyncKind.METADATA_BUNDLE ||
+                        isMergeable
                     val isCloudOnlyDeletable = item.kind == VisualSyncKind.CLOUD_ONLY_IMAGE ||
                         item.kind == VisualSyncKind.CLOUD_ONLY_THREEJS
                     if ((isBidirectional || isCloudOnlyDeletable) && !isQueued) {
@@ -2123,11 +2169,21 @@ internal object VisualCloudSyncDialog {
                                 setColor(if (selected) activeColor else COLOR_ELEVATED)
                             }
                         }
+                        holder.btnUseMerge.visibility = if (isMergeable) View.VISIBLE else View.GONE
+                        if (isMergeable) {
+                            holder.btnUseMerge.text = "両方統合"
+                            styleChip(holder.btnUseMerge, item.action == VisualSyncAction.MERGE, COLOR_SUCCESS)
+                            holder.btnUseMerge.setOnClickListener {
+                                item.action = VisualSyncAction.MERGE
+                                notifyItemChanged(position)
+                                onChanged()
+                            }
+                        }
                         if (isBidirectional) {
-                            holder.btnUseCloud.text = "クラウドを採用"
-                            holder.btnUsePhone.text = "端末を採用"
+                            holder.btnUseCloud.text = if (isMergeable) "クラウド" else "クラウドを採用"
+                            holder.btnUsePhone.text = if (isMergeable) "端末" else "端末を採用"
                             holder.btnUseSkip.text = "スキップ"
-                            styleChip(holder.btnUseCloud, item.action == VisualSyncAction.DRIVE_TO_PHONE, COLOR_SUCCESS)
+                            styleChip(holder.btnUseCloud, item.action == VisualSyncAction.DRIVE_TO_PHONE, if (isMergeable) COLOR_CLOUD else COLOR_SUCCESS)
                             styleChip(holder.btnUsePhone, item.action == VisualSyncAction.PHONE_TO_DRIVE, COLOR_ACCENT)
                             styleChip(holder.btnUseSkip, item.action == VisualSyncAction.SKIP, COLOR_HAIRLINE)
                             holder.btnUseCloud.setOnClickListener {
@@ -2253,6 +2309,12 @@ internal object VisualCloudSyncDialog {
                 rect.set(0f, 0f, w, h)
 
                 val (bgStart, bgEnd, borderColor, accentColor) = when (kind) {
+                    VisualSyncKind.TAGS_PROMPTS -> intArrayOf(
+                        0xFF281B36.toInt(), 0xFF161520.toInt(), 0x55BF5AF2, 0xFFDA8FFF.toInt()
+                    )
+                    VisualSyncKind.CHAT_SESSIONS -> intArrayOf(
+                        0xFF152E24.toInt(), 0xFF121819.toInt(), 0x5530D158, 0xFF30D158.toInt()
+                    )
                     VisualSyncKind.METADATA_BUNDLE -> intArrayOf(
                         0xFF2D2218.toInt(), 0xFF17161C.toInt(), 0x55FF9F0A, 0xFFFFB340.toInt()
                     )
@@ -2284,6 +2346,37 @@ internal object VisualCloudSyncDialog {
                 strokePaint.strokeWidth = 1.85f
 
                 when (kind) {
+                    VisualSyncKind.TAGS_PROMPTS -> {
+                        val tagPath = Path().apply {
+                            moveTo(12f, 3f)
+                            lineTo(20f, 3f)
+                            lineTo(20f, 11f)
+                            lineTo(11f, 20f)
+                            lineTo(3f, 12f)
+                            close()
+                        }
+                        fillPaint.color = (accentColor and 0x00FFFFFF) or 0x33000000
+                        canvas.drawPath(tagPath, fillPaint)
+                        canvas.drawPath(tagPath, strokePaint)
+                        canvas.drawCircle(16.2f, 6.8f, 1.4f, strokePaint)
+                    }
+                    VisualSyncKind.CHAT_SESSIONS -> {
+                        val bubble = Path().apply {
+                            moveTo(4f, 5.5f)
+                            lineTo(20f, 5.5f)
+                            lineTo(20f, 16.5f)
+                            lineTo(9.5f, 16.5f)
+                            lineTo(5f, 20.5f)
+                            lineTo(5f, 16.5f)
+                            lineTo(4f, 16.5f)
+                            close()
+                        }
+                        fillPaint.color = (accentColor and 0x00FFFFFF) or 0x33000000
+                        canvas.drawPath(bubble, fillPaint)
+                        canvas.drawPath(bubble, strokePaint)
+                        canvas.drawLine(8f, 9.5f, 16f, 9.5f, strokePaint)
+                        canvas.drawLine(8f, 13f, 13.5f, 13f, strokePaint)
+                    }
                     VisualSyncKind.METADATA_BUNDLE -> {
                         // Lucide "layers" スタイルの3層メタデータベクターアイコン
                         val topDiamond = Path().apply {
@@ -2375,7 +2468,11 @@ internal object VisualCloudSyncDialog {
 
         private fun bindThumbnail(iv: ImageView, icon: TextView, item: VisualSyncItem) {
             icon.visibility = View.GONE
-            if (item.kind == VisualSyncKind.METADATA_BUNDLE) {
+            if (
+                item.kind == VisualSyncKind.METADATA_BUNDLE ||
+                item.kind == VisualSyncKind.TAGS_PROMPTS ||
+                item.kind == VisualSyncKind.CHAT_SESSIONS
+            ) {
                 Glide.with(iv).clear(iv)
                 iv.scaleType = ImageView.ScaleType.FIT_XY
                 iv.setImageDrawable(createStylishVectorIcon(item.kind))

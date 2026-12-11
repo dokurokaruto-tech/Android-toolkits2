@@ -44,6 +44,8 @@ internal enum class VisualSyncPreset {
 }
 
 internal enum class VisualSyncKind {
+    TAGS_PROMPTS,
+    CHAT_SESSIONS,
     METADATA_BUNDLE,
     MODIFIED_IMAGE,
     CLOUD_ONLY_IMAGE,
@@ -54,6 +56,7 @@ internal enum class VisualSyncKind {
 }
 
 internal enum class VisualSyncAction {
+    MERGE,
     DRIVE_TO_PHONE,
     PHONE_TO_DRIVE,
     TRASH_DRIVE,
@@ -109,6 +112,13 @@ internal data class VisualSyncItem(
     val defaultAction: VisualSyncAction = action
 ) {
     fun availableActions(): List<VisualSyncAction> = when (kind) {
+        VisualSyncKind.TAGS_PROMPTS,
+        VisualSyncKind.CHAT_SESSIONS -> listOf(
+            VisualSyncAction.MERGE,
+            VisualSyncAction.DRIVE_TO_PHONE,
+            VisualSyncAction.PHONE_TO_DRIVE,
+            VisualSyncAction.SKIP
+        )
         VisualSyncKind.METADATA_BUNDLE,
         VisualSyncKind.MODIFIED_IMAGE -> listOf(
             VisualSyncAction.DRIVE_TO_PHONE,
@@ -1024,6 +1034,8 @@ internal object VisualCloudDiffSync {
             item.action = when (preset) {
                 VisualSyncPreset.CLEAR_ALL -> VisualSyncAction.SKIP
                 VisualSyncPreset.PREFER_CLOUD -> when (item.kind) {
+                    VisualSyncKind.TAGS_PROMPTS,
+                    VisualSyncKind.CHAT_SESSIONS,
                     VisualSyncKind.METADATA_BUNDLE,
                     VisualSyncKind.MODIFIED_IMAGE,
                     VisualSyncKind.CLOUD_ONLY_IMAGE,
@@ -1033,6 +1045,8 @@ internal object VisualCloudDiffSync {
                     VisualSyncKind.PHONE_ONLY_THREEJS -> VisualSyncAction.SKIP
                 }
                 VisualSyncPreset.PREFER_DEVICE -> when (item.kind) {
+                    VisualSyncKind.TAGS_PROMPTS,
+                    VisualSyncKind.CHAT_SESSIONS,
                     VisualSyncKind.METADATA_BUNDLE,
                     VisualSyncKind.MODIFIED_IMAGE,
                     VisualSyncKind.PHONE_ONLY_IMAGE,
@@ -1042,6 +1056,8 @@ internal object VisualCloudDiffSync {
                     VisualSyncKind.CLOUD_ONLY_THREEJS -> VisualSyncAction.SKIP
                 }
                 VisualSyncPreset.MIRROR_DEVICE -> when (item.kind) {
+                    VisualSyncKind.TAGS_PROMPTS,
+                    VisualSyncKind.CHAT_SESSIONS,
                     VisualSyncKind.METADATA_BUNDLE,
                     VisualSyncKind.MODIFIED_IMAGE,
                     VisualSyncKind.PHONE_ONLY_IMAGE,
@@ -1056,7 +1072,9 @@ internal object VisualCloudDiffSync {
                     VisualSyncKind.PHONE_ONLY_IMAGE,
                     VisualSyncKind.PHONE_ONLY_THUMB,
                     VisualSyncKind.PHONE_ONLY_THREEJS -> VisualSyncAction.PHONE_TO_DRIVE
-                    VisualSyncKind.MODIFIED_IMAGE -> item.defaultAction
+                    VisualSyncKind.TAGS_PROMPTS,
+                    VisualSyncKind.CHAT_SESSIONS,
+                    VisualSyncKind.MODIFIED_IMAGE,
                     VisualSyncKind.METADATA_BUNDLE -> item.defaultAction
                 }
             }
@@ -1199,6 +1217,8 @@ internal object VisualCloudDiffSync {
 
         // 段階的（ストリーミング）差分通知用のスレッドセーフなスロット
         val emitLock = Any()
+        var tagsItems: List<VisualSyncItem> = emptyList()
+        var chatItems: List<VisualSyncItem> = emptyList()
         var metaItems: List<VisualSyncItem> = emptyList()
         var imageItems: List<VisualSyncItem> = emptyList()
         var thumbItems: List<VisualSyncItem> = emptyList()
@@ -1210,6 +1230,7 @@ internal object VisualCloudDiffSync {
         var cloudThreeJsCount = 0
         val pendingStages = LinkedHashSet<String>().apply {
             add("タグ・指示書")
+            add("チャット履歴")
             add("メタデータ")
             add("3D作品")
             add("イラスト")
@@ -1218,8 +1239,10 @@ internal object VisualCloudDiffSync {
 
         fun buildSnapshotLocked(isPartial: Boolean): VisualDiffScanResult {
             val merged = ArrayList<VisualSyncItem>(
-                metaItems.size + imageItems.size + thumbItems.size + threeJsItems.size
+                tagsItems.size + chatItems.size + metaItems.size + imageItems.size + thumbItems.size + threeJsItems.size
             )
+            merged.addAll(tagsItems)
+            merged.addAll(chatItems)
             merged.addAll(metaItems)
             merged.addAll(imageItems)
             merged.addAll(thumbItems)
@@ -1301,7 +1324,7 @@ internal object VisualCloudDiffSync {
                     profiler.record("並列: visual_meta_latest.json取得", tVm, if (it != null) "${it.size}件" else "null")
                 }
             }
-            // 0. 最速レーン: 軽量な tags_latest.json (約135KB) のみ先行取得して1秒未満でタグ・指示書差分を表示
+            // 0. 独立ドメイン1: タグ定義・キャラ指示書 (tags/tags_latest.json)
             val tagsDef = async(Dispatchers.IO) {
                 val tTags = profiler.now()
                 val tagsParsed = withTimeoutOrNull(15_000L) {
@@ -1315,11 +1338,11 @@ internal object VisualCloudDiffSync {
                         )
                     }.getOrNull()
                 }
+                val detectedTags = ArrayList<VisualSyncItem>(1)
                 if (tagsParsed != null) {
                     val fastPromptsDiffer = localPromptFp.overallHash != tagsParsed.promptFingerprint.overallHash
                     val fastTagsDiffer = tagsParsed.tagCount != localTagCount ||
                         (tagsParsed.tagSetHash.isNotEmpty() && tagsParsed.tagSetHash != localTagHash)
-                    val earlyItems = ArrayList<VisualSyncItem>(1)
                     if (fastPromptsDiffer || fastTagsDiffer) {
                         val fastCounts = CloudMetaCounts(
                             imageCount = localImages.size,
@@ -1329,7 +1352,7 @@ internal object VisualCloudDiffSync {
                             promptFingerprint = tagsParsed.promptFingerprint,
                             snapshotTimestampMs = tagsParsed.modifiedTimeMs
                         )
-                        val rec = resolveMetadataRecommendation(
+                        val baseRec = resolveMetadataRecommendation(
                             app = app,
                             counts = fastCounts,
                             localImageCount = localImages.size,
@@ -1344,8 +1367,25 @@ internal object VisualCloudDiffSync {
                         } else {
                             emptyList()
                         }
-                        val fastSubtitle = "端末: タグ${localTagCount} / 指示書${localPromptFp.totalVariantCount}  ↔  クラウド: タグ${tagsParsed.tagCount} / 指示書${tagsParsed.promptFingerprint.totalVariantCount}（他メタデータ確認中…）"
-                        val fastReasons = ArrayList<String>(4).apply {
+                        var hasLocalOnlyVariant = false
+                        var hasCloudOnlyVariant = false
+                        for (tag in changedTags) {
+                            val lv = localPromptFp.perTagVariantNames[tag].orEmpty()
+                            val cv = tagsParsed.promptFingerprint.perTagVariantNames[tag].orEmpty()
+                            if ((lv - cv).isNotEmpty()) hasLocalOnlyVariant = true
+                            if ((cv - lv).isNotEmpty()) hasCloudOnlyVariant = true
+                        }
+                        val (recAction, recReason) = when {
+                            (hasLocalOnlyVariant && hasCloudOnlyVariant) || baseRec.first == VisualSyncAction.SKIP ->
+                                VisualSyncAction.MERGE to "推奨: 両方を統合（端末・クラウド双方のタグ・指示書を非破壊で統合）"
+                            hasCloudOnlyVariant && !hasLocalOnlyVariant ->
+                                VisualSyncAction.MERGE to "推奨: 両方を統合（クラウド側の新規指示書を安全に取り込み）"
+                            hasLocalOnlyVariant && !hasCloudOnlyVariant ->
+                                VisualSyncAction.MERGE to "推奨: 両方を統合（端末側の新規指示書を安全に反映）"
+                            else -> baseRec
+                        }
+                        val tagSubtitle = "端末: タグ${localTagCount} / 指示書${localPromptFp.totalVariantCount}  ↔  クラウド: タグ${tagsParsed.tagCount} / 指示書${tagsParsed.promptFingerprint.totalVariantCount}"
+                        val tagReasons = ArrayList<String>(4).apply {
                             add("タグ定義: 端末 ${localTagCount}件 ↔ クラウド ${tagsParsed.tagCount}件")
                             if (fastPromptsDiffer) {
                                 val detail = formatPromptDiffDetail(changedTags, localPromptFp, tagsParsed.promptFingerprint)
@@ -1353,40 +1393,122 @@ internal object VisualCloudDiffSync {
                             } else {
                                 add("キャラ指示書・プロンプト: 一致 (${localPromptFp.totalVariantCount}件)")
                             }
-                            add(rec.second)
+                            add(recReason)
                         }
-                        earlyItems.add(
+                        detectedTags.add(
                             VisualSyncItem(
-                                id = "meta_bundle",
-                                kind = VisualSyncKind.METADATA_BUNDLE,
-                                title = "全画像インデックス・タグ・AIキャラチャット記録",
-                                subtitle = fastSubtitle,
-                                changeReasons = fastReasons,
-                                action = rec.first,
-                                defaultAction = rec.first
+                                id = "tags_prompts",
+                                kind = VisualSyncKind.TAGS_PROMPTS,
+                                title = "タグ定義・キャラ指示書",
+                                subtitle = tagSubtitle,
+                                changeReasons = tagReasons,
+                                action = recAction,
+                                defaultAction = recAction
                             )
                         )
                     }
                     synchronized(emitLock) {
-                        // snapDef がまだ完了していない場合のみ先行カードを表示
-                        if ("メタデータ" in pendingStages) {
-                            if (earlyItems.isNotEmpty()) {
-                                metaItems = earlyItems
-                            }
-                            cloudTagCount = tagsParsed.tagCount
-                        }
+                        tagsItems = detectedTags
+                        cloudTagCount = tagsParsed.tagCount
                         pendingStages.remove("タグ・指示書")
                     }
                     emitPartialUpdate()
                 } else {
+                    if (localTagCount > 0 || localPromptFp.totalVariantCount > 0) {
+                        detectedTags.add(
+                            VisualSyncItem(
+                                id = "tags_prompts",
+                                kind = VisualSyncKind.TAGS_PROMPTS,
+                                title = "タグ定義・キャラ指示書",
+                                subtitle = "端末: タグ${localTagCount} / 指示書${localPromptFp.totalVariantCount}  ↔  クラウド: 未作成",
+                                changeReasons = listOf("推奨: この端末を反映（クラウドにタグ・指示書の初期バックアップを作成）"),
+                                action = VisualSyncAction.PHONE_TO_DRIVE,
+                                defaultAction = VisualSyncAction.PHONE_TO_DRIVE
+                            )
+                        )
+                    }
                     synchronized(emitLock) {
+                        tagsItems = detectedTags
                         pendingStages.remove("タグ・指示書")
                     }
+                    emitPartialUpdate()
                 }
                 profiler.record("並列: tags_latest.json取得・比較", tTags, if (tagsParsed != null) "タグ${tagsParsed.tagCount}" else "null")
                 tagsParsed
             }
 
+            // 0.5. 独立ドメイン2: AIキャラチャット履歴 (chat/chat_sessions_latest.json リアルタイム正本)
+            val chatDef = async(Dispatchers.IO) {
+                val tChat = profiler.now()
+                val localChatIds = runCatching { ChatRealtimeCloudSync.listLocalChatSessionIds(app) }.getOrDefault(emptySet())
+                val remoteSummary = withTimeoutOrNull(15_000L) {
+                    runCatching { ChatRealtimeCloudSync.fetchRemoteChatSessionsSummary(app) }.getOrNull()
+                }
+                val detectedChat = ArrayList<VisualSyncItem>(1)
+                if (remoteSummary != null) {
+                    val onlyLocal = localChatIds - remoteSummary.sessionIds
+                    val onlyCloud = remoteSummary.sessionIds - localChatIds
+                    if (onlyLocal.isNotEmpty() || onlyCloud.isNotEmpty()) {
+                        val (recAction, recReason) = when {
+                            onlyLocal.isNotEmpty() && onlyCloud.isNotEmpty() ->
+                                VisualSyncAction.MERGE to "推奨: 両方を統合（端末のみ ${onlyLocal.size}件 ＋ クラウドのみ ${onlyCloud.size}件 を非破壊で統合）"
+                            onlyLocal.isNotEmpty() ->
+                                VisualSyncAction.MERGE to "推奨: 両方を統合（端末の新規チャット ${onlyLocal.size}件 をクラウドへ安全に追加）"
+                            else ->
+                                VisualSyncAction.MERGE to "推奨: 両方を統合（クラウドの新規チャット ${onlyCloud.size}件 を端末へ安全に追加）"
+                        }
+                        val chatSubtitle = "端末: チャット${localChatIds.size}件  ↔  クラウド: チャット${remoteSummary.sessionCount}件"
+                        val chatReasons = ArrayList<String>(4).apply {
+                            add("AIチャット履歴 (リアルタイム同期正本): 端末 ${localChatIds.size}件 ↔ クラウド ${remoteSummary.sessionCount}件")
+                            if (onlyLocal.isNotEmpty()) add("端末のみに存在: ${onlyLocal.size}件")
+                            if (onlyCloud.isNotEmpty()) add("クラウドのみに存在: ${onlyCloud.size}件")
+                            add(recReason)
+                        }
+                        detectedChat.add(
+                            VisualSyncItem(
+                                id = "chat_sessions",
+                                kind = VisualSyncKind.CHAT_SESSIONS,
+                                title = "AIキャラチャット履歴",
+                                subtitle = chatSubtitle,
+                                changeReasons = chatReasons,
+                                action = recAction,
+                                defaultAction = recAction
+                            )
+                        )
+                    }
+                    synchronized(emitLock) {
+                        chatItems = detectedChat
+                        if (localChatIds.isNotEmpty()) localChatCount = localChatIds.size
+                        cloudChatCount = remoteSummary.sessionCount
+                        pendingStages.remove("チャット履歴")
+                    }
+                    emitPartialUpdate()
+                } else {
+                    if (localChatIds.isNotEmpty()) {
+                        detectedChat.add(
+                            VisualSyncItem(
+                                id = "chat_sessions",
+                                kind = VisualSyncKind.CHAT_SESSIONS,
+                                title = "AIキャラチャット履歴",
+                                subtitle = "端末: チャット${localChatIds.size}件  ↔  クラウド: 未作成",
+                                changeReasons = listOf("推奨: この端末を反映（クラウドにチャット履歴の初期バックアップを作成）"),
+                                action = VisualSyncAction.PHONE_TO_DRIVE,
+                                defaultAction = VisualSyncAction.PHONE_TO_DRIVE
+                            )
+                        )
+                    }
+                    synchronized(emitLock) {
+                        chatItems = detectedChat
+                        if (localChatIds.isNotEmpty()) localChatCount = localChatIds.size
+                        pendingStages.remove("チャット履歴")
+                    }
+                    emitPartialUpdate()
+                }
+                profiler.record("並列: chat_sessions_latest.json取得・比較", tChat, if (remoteSummary != null) "チャット${remoteSummary.sessionCount}" else "null")
+                remoteSummary
+            }
+
+            // 1. 独立ドメイン3: 画像インデックス・イメージセット (user_data_latest.json / visual_meta_latest.json)
             val snapDef = async(Dispatchers.IO) {
                 val tSnap = profiler.now()
                 val parsed = withTimeoutOrNull(35_000L) {
@@ -1402,45 +1524,14 @@ internal object VisualCloudDiffSync {
                     }.getOrNull()
                 }
                 val tagsParsed = runCatching { tagsDef.await() }.getOrNull()
+                val chatSummary = runCatching { chatDef.await() }.getOrNull()
                 val cloudRoot = parsed?.root
-                val rawCounts = parsed?.counts ?: CloudMetaCounts()
-                // 整合性担保: tags_latest.json の方が新しい場合は最新のタグ・指示書側を正として統合する
-                val useTagsAsAuthoritative = tagsParsed != null &&
-                    (cloudRoot == null || tagsParsed.modifiedTimeMs > rawCounts.snapshotTimestampMs + 5_000L)
-                val counts = if (useTagsAsAuthoritative && tagsParsed != null) {
-                    rawCounts.copy(
-                        tagCount = tagsParsed.tagCount,
-                        tagSetHash = tagsParsed.tagSetHash,
-                        promptFingerprint = tagsParsed.promptFingerprint,
-                        snapshotTimestampMs = maxOf(rawCounts.snapshotTimestampMs, tagsParsed.modifiedTimeMs)
-                    )
-                } else {
-                    rawCounts
-                }
-                val hasCloudMeta = cloudRoot != null || tagsParsed != null
-                val cloudPromptFp = counts.promptFingerprint
-                val promptsDiffer = hasCloudMeta && localPromptFp.overallHash != cloudPromptFp.overallHash
-                val tagsDiffer = hasCloudMeta && (
-                    counts.tagCount != localTagCount ||
-                        (counts.tagSetHash.isNotEmpty() && counts.tagSetHash != localTagHash)
-                    )
-                val changedPromptTags = if (promptsDiffer) {
-                    (localPromptFp.perTagHashes.keys + cloudPromptFp.perTagHashes.keys)
-                        .sorted()
-                        .filter { tag -> localPromptFp.perTagHashes[tag] != cloudPromptFp.perTagHashes[tag] }
-                } else {
-                    emptyList()
-                }
+                val counts = parsed?.counts ?: CloudMetaCounts()
+                val hasCloudSnap = cloudRoot != null
+                val imageIndexDiffers = hasCloudSnap && counts.imageCount != localImages.size
+                val shouldUploadInitialMeta = !hasCloudSnap && localImages.isNotEmpty()
                 val localMetaItems = ArrayList<VisualSyncItem>(1)
-                val hasMetadataDiff = hasCloudMeta && (
-                    (cloudRoot != null && counts.imageCount != localImages.size) ||
-                        tagsDiffer ||
-                        (cloudRoot != null && counts.chatCount != localChatCount) ||
-                        promptsDiffer
-                    )
-                val shouldUploadInitialMeta = !hasCloudMeta && (localImages.isNotEmpty() || localTagCount > 0 || localChatCount > 0 || localPromptFp.totalVariantCount > 0)
-                if (hasCloudMeta && !hasMetadataDiff) {
-                    // 完全一致時は3点比較のベースラインを自動記録
+                if (hasCloudSnap && !imageIndexDiffers && tagsItems.isEmpty() && chatItems.isEmpty()) {
                     recordMetaBaseline(
                         app = app,
                         snapshotTsMs = counts.snapshotTimestampMs,
@@ -1450,55 +1541,39 @@ internal object VisualCloudDiffSync {
                         chatCount = localChatCount
                     )
                 }
-                if (hasMetadataDiff || shouldUploadInitialMeta) {
+                if (imageIndexDiffers || shouldUploadInitialMeta) {
                     val rec = if (shouldUploadInitialMeta) {
-                        VisualSyncAction.PHONE_TO_DRIVE to "推奨: この端末を反映（クラウドに初期バックアップを作成）"
+                        VisualSyncAction.PHONE_TO_DRIVE to "推奨: この端末を反映（クラウドに画像インデックスの初期バックアップを作成）"
+                    } else if (localImages.size > counts.imageCount) {
+                        VisualSyncAction.PHONE_TO_DRIVE to "推奨: この端末を反映（端末側の画像インデックス件数が多い）"
                     } else {
-                        resolveMetadataRecommendation(
-                            app = app,
-                            counts = counts,
-                            localImageCount = localImages.size,
-                            localChatCount = localChatCount,
-                            localPromptHash = localPromptFp.overallHash,
-                            localTagHash = localTagHash
-                        )
+                        VisualSyncAction.DRIVE_TO_PHONE to "推奨: クラウドを反映（クラウド側の画像インデックス件数が多い）"
                     }
-                    val recommendedAction = rec.first
-                    val recommendReason = rec.second
-                    val metaSubtitle = "端末: 画像${localImages.size} / タグ${localTagCount} / 指示書${localPromptFp.totalVariantCount} / チャット${localChatCount}  ↔  クラウド: 画像${counts.imageCount} / タグ${counts.tagCount} / 指示書${cloudPromptFp.totalVariantCount} / チャット${counts.chatCount}"
-                    val metaReasons = ArrayList<String>(5).apply {
-                        add("画像インデックス: 端末 ${localImages.size}件 ↔ クラウド ${counts.imageCount}件")
-                        add("タグ定義: 端末 ${localTagCount}件 ↔ クラウド ${counts.tagCount}件")
-                        if (promptsDiffer) {
-                            val detail = formatPromptDiffDetail(changedPromptTags, localPromptFp, cloudPromptFp)
-                            add("キャラ指示書・プロンプト差分: 端末 ${localPromptFp.totalVariantCount}件 ↔ クラウド ${cloudPromptFp.totalVariantCount}件$detail")
-                        } else {
-                            add("キャラ指示書・プロンプト: 一致 (${localPromptFp.totalVariantCount}件)")
-                        }
-                        add("AIチャット履歴: 端末 ${localChatCount}件 ↔ クラウド ${counts.chatCount}件")
-                        add(recommendReason)
-                    }
+                    val metaSubtitle = "端末: 画像${localImages.size}件  ↔  クラウド: 画像${counts.imageCount}件"
+                    val metaReasons = listOf(
+                        "画像インデックス・イメージセット: 端末 ${localImages.size}件 ↔ クラウド ${counts.imageCount}件",
+                        rec.second
+                    )
                     localMetaItems.add(
                         VisualSyncItem(
                             id = "meta_bundle",
                             kind = VisualSyncKind.METADATA_BUNDLE,
-                            title = "全画像インデックス・タグ・AIキャラチャット記録",
+                            title = "画像インデックス・イメージセット",
                             subtitle = metaSubtitle,
                             changeReasons = metaReasons,
-                            action = recommendedAction,
-                            defaultAction = recommendedAction
+                            action = rec.first,
+                            defaultAction = rec.first
                         )
                     )
                 }
                 synchronized(emitLock) {
                     metaItems = localMetaItems
-                    cloudTagCount = counts.tagCount
-                    cloudChatCount = counts.chatCount
-                    pendingStages.remove("タグ・指示書")
+                    if (tagsParsed == null) cloudTagCount = counts.tagCount
+                    if (chatSummary == null) cloudChatCount = counts.chatCount
                     pendingStages.remove("メタデータ")
                 }
                 emitPartialUpdate()
-                profiler.record("並列: user_data_latest.json取得・比較", tSnap, if (parsed != null) "画像${counts.imageCount}/タグ${counts.tagCount}" else "null")
+                profiler.record("並列: user_data_latest.json取得・比較", tSnap, if (parsed != null) "画像${counts.imageCount}" else "null")
                 parsed
             }
 
@@ -2107,7 +2182,7 @@ internal object VisualCloudDiffSync {
                 profiler.record("並列: 画像2ハッシュ照合全体", tImgAll, "クラウド${remoteEntries.size}件/新規MD5=${uncachedFiles.size}件/差分${detectedImages.size}件")
             }
 
-            awaitAll(visualMetaDef, snapDef, threeJsDef, thumbDef, imgDef)
+            awaitAll(visualMetaDef, tagsDef, chatDef, snapDef, threeJsDef, thumbDef, imgDef)
         }
 
         val finalResult = synchronized(emitLock) { buildSnapshotLocked(isPartial = false) }
@@ -2140,6 +2215,12 @@ internal object VisualCloudDiffSync {
         var uploadedThreeJs = 0
         var failed = 0
 
+        val tagsItem = items.firstOrNull {
+            it.kind == VisualSyncKind.TAGS_PROMPTS && it.action != VisualSyncAction.SKIP
+        }
+        val chatItem = items.firstOrNull {
+            it.kind == VisualSyncKind.CHAT_SESSIONS && it.action != VisualSyncAction.SKIP
+        }
         val restoreMeta = items.any {
             it.kind == VisualSyncKind.METADATA_BUNDLE && it.action == VisualSyncAction.DRIVE_TO_PHONE
         }
@@ -2170,6 +2251,81 @@ internal object VisualCloudDiffSync {
         }
 
         val execProfiler = SyncTimingProfiler("SYNC 実行計測ログ (${items.size}件)")
+
+        // 0a. タグ定義・キャラ指示書の個別同期 (MERGE / DRIVE_TO_PHONE / PHONE_TO_DRIVE)
+        if (tagsItem != null) {
+            val tTagsExec = execProfiler.now()
+            val label = when (tagsItem.action) {
+                VisualSyncAction.MERGE -> "タグ・指示書を両方統合中"
+                VisualSyncAction.DRIVE_TO_PHONE -> "タグ・指示書をクラウドから復元中"
+                else -> "タグ・指示書をクラウドへ保存中"
+            }
+            tracker?.startPhase(label, 1)
+            tracker?.taskStarted("タグ・指示書同期", tagsItem.id)
+            onProgress("$label...")
+            val ok = runCatching {
+                when (tagsItem.action) {
+                    VisualSyncAction.MERGE -> ChatRealtimeCloudSync.pushTagsToCloud(app, mergeFirst = true)
+                    VisualSyncAction.DRIVE_TO_PHONE -> ChatRealtimeCloudSync.pullTagsFromCloud(app, merge = false)
+                    VisualSyncAction.PHONE_TO_DRIVE -> ChatRealtimeCloudSync.pushTagsToCloud(app, mergeFirst = false)
+                    else -> false
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                parsedTagsCache = null
+                if (tagsItem.action == VisualSyncAction.DRIVE_TO_PHONE || tagsItem.action == VisualSyncAction.MERGE) {
+                    metadataRestored = true
+                }
+                if (tagsItem.action == VisualSyncAction.PHONE_TO_DRIVE || tagsItem.action == VisualSyncAction.MERGE) {
+                    metadataUploaded = true
+                }
+                recordMetaBaseline(
+                    app = app,
+                    snapshotTsMs = System.currentTimeMillis(),
+                    promptHash = computeLocalPromptFingerprint().overallHash,
+                    tagSetHash = computeLocalTagSetHash(),
+                    imageCount = DataManager.allImages.size,
+                    chatCount = countLocalChatFiles(app)
+                )
+            } else {
+                failed++
+            }
+            tracker?.taskFinished("タグ・指示書同期", tagsItem.id, success = ok)
+            execProfiler.record("同期0a: タグ・指示書(${tagsItem.action})", tTagsExec, "ok=$ok")
+        }
+
+        // 0b. AIキャラチャット履歴の個別同期 (MERGE / DRIVE_TO_PHONE / PHONE_TO_DRIVE)
+        if (chatItem != null) {
+            val tChatExec = execProfiler.now()
+            val label = when (chatItem.action) {
+                VisualSyncAction.MERGE -> "チャット履歴を両方統合中"
+                VisualSyncAction.DRIVE_TO_PHONE -> "チャット履歴をクラウドから復元中"
+                else -> "チャット履歴をクラウドへ保存中"
+            }
+            tracker?.startPhase(label, 1)
+            tracker?.taskStarted("チャット履歴同期", chatItem.id)
+            onProgress("$label...")
+            val ok = runCatching {
+                when (chatItem.action) {
+                    VisualSyncAction.MERGE -> ChatRealtimeCloudSync.pushChatSessionsToCloud(app, mergeFirst = true)
+                    VisualSyncAction.DRIVE_TO_PHONE -> ChatRealtimeCloudSync.pullChatSessionsFromCloud(app, merge = false)
+                    VisualSyncAction.PHONE_TO_DRIVE -> ChatRealtimeCloudSync.pushChatSessionsToCloud(app, mergeFirst = false)
+                    else -> false
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                if (chatItem.action == VisualSyncAction.DRIVE_TO_PHONE || chatItem.action == VisualSyncAction.MERGE) {
+                    metadataRestored = true
+                }
+                if (chatItem.action == VisualSyncAction.PHONE_TO_DRIVE || chatItem.action == VisualSyncAction.MERGE) {
+                    metadataUploaded = true
+                }
+            } else {
+                failed++
+            }
+            tracker?.taskFinished("チャット履歴同期", chatItem.id, success = ok)
+            execProfiler.record("同期0b: チャット履歴(${chatItem.action})", tChatExec, "ok=$ok")
+        }
 
         // 1. クラウドからのメタデータ・欠損イラスト復元
         val metaItem = items.firstOrNull {
