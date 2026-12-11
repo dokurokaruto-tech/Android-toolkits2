@@ -255,7 +255,7 @@ class VisualThemeActivity : AppCompatActivity() {
 
     private fun serveImageThumb(uri: Uri): WebResourceResponse {
         val index = uri.getQueryParameter("i")?.toIntOrNull() ?: return emptyNotFound()
-        val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 512).coerceIn(128, 1024)
+        val maxSize = (uri.getQueryParameter("max")?.toIntOrNull() ?: 512).coerceIn(96, 1024)
         val entry = orderedImages.getOrNull(index) ?: return emptyNotFound()
         return decodeUriToJpegResponse(entry.displayUri, maxSize)
     }
@@ -305,7 +305,7 @@ class VisualThemeActivity : AppCompatActivity() {
             val bytes = baos.toByteArray()
             val headers = mapOf(
                 "Access-Control-Allow-Origin" to "*",
-                "Cache-Control" to "max-age=60"
+                "Cache-Control" to "max-age=300"
             )
             WebResourceResponse("image/jpeg", null, 200, "OK", headers, ByteArrayInputStream(bytes))
         } catch (_: Exception) {
@@ -380,6 +380,7 @@ class VisualThemeActivity : AppCompatActivity() {
         if (::webView.isInitialized) {
             webView.onResume()
             webView.resumeTimers()
+            webView.evaluateJavascript("if (window.onLunarVisualResume) window.onLunarVisualResume();", null)
         }
     }
 
@@ -491,6 +492,129 @@ class VisualThemeActivity : AppCompatActivity() {
             runOnUiThread {
                 Toast.makeText(this@VisualThemeActivity, message, Toast.LENGTH_SHORT).show()
             }
+        }
+
+        @JavascriptInterface
+        fun getFullVisualDataJson(): String {
+            refreshOrderedImages()
+            TagManager.loadTags(this@VisualThemeActivity)
+            val root = JSONObject()
+            val themeMeta = LunarThemeManager.getActiveThemeMeta(this@VisualThemeActivity)
+            root.put("themeId", activeThemeId)
+            root.put("themeName", themeMeta?.name ?: activeThemeId)
+            root.put("totalImages", orderedImages.size)
+
+            val activeWallpaperUri = DataManager.getActiveWallpaperImage(this@VisualThemeActivity, false)?.uri?.toString()
+            val activeIndex = orderedImages.indexOfFirst { it.uri.toString() == activeWallpaperUri }.coerceAtLeast(0)
+            root.put("activeWallpaperIndex", if (orderedImages.isEmpty()) -1 else activeIndex)
+
+            val catsArr = JSONArray()
+            TagManager.categories.forEach { cat ->
+                val cObj = JSONObject()
+                cObj.put("name", cat.name)
+                cObj.put("parentCategoryName", cat.parentCategoryName ?: "")
+                val tArr = JSONArray()
+                cat.tags.forEach { tArr.put(it) }
+                cObj.put("tags", tArr)
+                catsArr.put(cObj)
+            }
+            root.put("categories", catsArr)
+
+            val imagesArr = JSONArray()
+            for (i in orderedImages.indices) {
+                val entry = orderedImages[i]
+                val obj = JSONObject()
+                obj.put("index", i)
+                obj.put("thumbUrl", "https://lunar.local/thumb?i=$i&max=320")
+                obj.put("hiThumbUrl", "https://lunar.local/thumb?i=$i&max=640")
+                obj.put("description", entry.description.orEmpty())
+                obj.put("isActive", entry.isActive)
+                obj.put("isCropped", entry.cropRect != null || entry.croppedUri != null)
+                obj.put("hasLinkedChat", !entry.linkedChatId.isNullOrBlank())
+                obj.put("createdAtMs", entry.createdAtMs)
+                obj.put("updatedAtMs", entry.updatedAtMs)
+                val tagsArr = JSONArray()
+                entry.tags.sorted().forEach { tagsArr.put(it) }
+                obj.put("tags", tagsArr)
+                val effArr = JSONArray()
+                TagManager.getEffectiveTags(entry.tags).sorted().forEach { effArr.put(it) }
+                obj.put("effectiveTags", effArr)
+                imagesArr.put(obj)
+            }
+            root.put("images", imagesArr)
+
+            val setsArr = JSONArray()
+            DataManager.imageSetList.forEach { set ->
+                val matched = set.filterImages(orderedImages)
+                val setObj = JSONObject()
+                setObj.put("name", set.name)
+                setObj.put("count", matched.size)
+                setObj.put("isActive", set.isActive)
+                setObj.put("usage", set.usage.name)
+                setObj.put("coverUrl", "https://lunar.local/set-cover?name=${Uri.encode(set.name)}&max=384")
+                val tagArr = JSONArray()
+                set.targetTags.sorted().forEach { tagArr.put(it) }
+                setObj.put("tags", tagArr)
+                val sampleIdxArr = JSONArray()
+                matched.take(24).forEach { m ->
+                    val idx = orderedImages.indexOfFirst { it.uri == m.uri }
+                    if (idx >= 0) sampleIdxArr.put(idx)
+                }
+                setObj.put("sampleIndices", sampleIdxArr)
+                setsArr.put(setObj)
+            }
+            root.put("sets", setsArr)
+            root.put("pins", runCatching { JSONObject(LunarThemeManager.getDeskPinsJson(this@VisualThemeActivity)) }.getOrDefault(JSONObject()))
+            root.put("smartViews", runCatching { JSONArray(getSmartViewsJson()) }.getOrDefault(JSONArray()))
+            return root.toString()
+        }
+
+        @JavascriptInterface
+        fun openImageChat(imageIndex: Int) {
+            runOnUiThread {
+                val entry = orderedImages.getOrNull(imageIndex) ?: return@runOnUiThread
+                val intent = Intent(this@VisualThemeActivity, ChatOverlayActivity::class.java).apply {
+                    putExtra("IMAGE_URI", entry.uri.toString())
+                }
+                startActivity(intent)
+            }
+        }
+
+        @JavascriptInterface
+        fun openTagEditor(imageIndex: Int) {
+            runOnUiThread {
+                val entry = orderedImages.getOrNull(imageIndex) ?: return@runOnUiThread
+                val intent = Intent(this@VisualThemeActivity, ImageTagEditorActivity::class.java).apply {
+                    putExtra("IMAGE_URI", entry.uri.toString())
+                }
+                startActivity(intent)
+            }
+        }
+
+        @JavascriptInterface
+        fun toggleImageActive(imageIndex: Int): Boolean {
+            val entry = orderedImages.getOrNull(imageIndex) ?: return false
+            entry.isActive = !entry.isActive
+            DataManager.saveData(this@VisualThemeActivity)
+            sendBroadcast(Intent("com.example.kennys_dokidoki_wallpaper.ACTION_WALLPAPER_CHANGED").apply {
+                setPackage(packageName)
+            })
+            return entry.isActive
+        }
+
+        @JavascriptInterface
+        fun getSmartViewsJson(): String {
+            val prefs = getSharedPreferences("lunar_theme_prefs", Context.MODE_PRIVATE)
+            return prefs.getString("smart_prism_views_json", "[]")?.takeIf { it.isNotBlank() } ?: "[]"
+        }
+
+        @JavascriptInterface
+        fun saveSmartViewsJson(json: String) {
+            val clean = runCatching { JSONArray(json).toString() }.getOrDefault("[]")
+            getSharedPreferences("lunar_theme_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("smart_prism_views_json", clean)
+                .apply()
         }
 
         @JavascriptInterface
