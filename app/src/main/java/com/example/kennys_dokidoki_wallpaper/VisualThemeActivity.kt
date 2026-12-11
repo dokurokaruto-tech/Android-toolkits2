@@ -26,6 +26,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -191,6 +192,25 @@ class VisualThemeActivity : AppCompatActivity() {
             (errorBanner.layoutParams as FrameLayout.LayoutParams).topMargin = bars.top + dp(58)
             insets
         }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!::webView.isInitialized) {
+                    isEnabled = false
+                    finish()
+                    return
+                }
+                webView.evaluateJavascript(
+                    "(function(){ try { return (typeof window.handleLunarBack === 'function' && window.handleLunarBack()) ? '1' : '0'; } catch(e) { return '0'; } })()"
+                ) { result ->
+                    val handled = result != null && result.contains("1")
+                    if (!handled) {
+                        isEnabled = false
+                        finish()
+                    }
+                }
+            }
+        })
 
         loadActiveTheme()
     }
