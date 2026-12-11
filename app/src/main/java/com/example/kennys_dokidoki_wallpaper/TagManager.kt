@@ -257,6 +257,9 @@ object TagManager {
         editor.apply()
 
         CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "tag_defs")
+        if (recordLocalEdit) {
+            ChatRealtimeCloudSync.schedulePushTags(context)
+        }
 
         // セーブ成功後、自動バックアップを作成
         BackupManager.createAutoBackup(context)

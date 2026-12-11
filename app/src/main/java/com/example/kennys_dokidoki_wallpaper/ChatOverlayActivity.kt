@@ -56,6 +56,7 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.ViewCompat
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -71,6 +72,7 @@ import com.google.android.material.textview.MaterialTextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -680,6 +682,43 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
     private lateinit var btnSend: ImageButton
     private lateinit var btnGenerateFirstUserLine: ImageButton
     private lateinit var btnOptions: ImageButton
+    private var btnCloudRefresh: ImageButton? = null
+    private var cloudRefreshAnim: ObjectAnimator? = null
+    private var cloudSyncInFlight: Boolean = false
+    private var personaPrefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    // 別端末生成のライブ受信（Drive Live Stream Watch）用状態
+    private var liveWatchJob: Job? = null
+    private var liveWatchSessionId: String? = null
+    private var liveWatchNodeId: String? = null
+    private var liveTargetText: String = ""
+    private var liveDisplayedLen: Int = 0
+    private val liveTypewriterHandler = Handler(Looper.getMainLooper())
+    private val liveTypewriterRunnable = object : Runnable {
+        override fun run() {
+            val nodeId = liveWatchNodeId ?: return
+            val node = chatTree.nodes[nodeId] ?: return
+            val target = liveTargetText
+            if (liveDisplayedLen < target.length) {
+                val remaining = target.length - liveDisplayedLen
+                val step = when {
+                    remaining > 180 -> 14
+                    remaining > 80 -> 8
+                    remaining > 24 -> 4
+                    else -> 2
+                }
+                liveDisplayedLen = (liveDisplayedLen + step).coerceAtMost(target.length)
+                node.text = target.substring(0, liveDisplayedLen)
+                val idx = displayMessages.indexOfLast { it.node.id == nodeId }
+                if (idx >= 0) {
+                    applyStreamingItemChange(idx)
+                }
+                if (liveDisplayedLen < target.length && replyChatResumed && liveWatchJob?.isActive == true) {
+                    liveTypewriterHandler.postDelayed(this, 36L)
+                }
+            }
+        }
+    }
     private var firstUserLineGenerationJob: Job? = null
     private var firstUserLineGenerationToken = 0L
     private var isGeneratingFirstUserLine = false
@@ -1200,6 +1239,15 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         settingsPrefs.registerOnSharedPreferenceChangeListener(this)
 
+        val personaPrefs = getSharedPreferences("user_persona_prefs", Context.MODE_PRIVATE)
+        val pListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (!ChatRealtimeCloudSync.isApplyingRemote && key != null && key in ChatRealtimeCloudSync.WATCHED_PERSONA_KEYS) {
+                ChatRealtimeCloudSync.schedulePushConfig(this@ChatOverlayActivity)
+            }
+        }
+        personaPrefsListener = pListener
+        personaPrefs.registerOnSharedPreferenceChangeListener(pListener)
+
         val filter = IntentFilter("com.example.kennys_dokidoki_wallpaper.ACTION_WALLPAPER_CHANGED")
         ContextCompat.registerReceiver(this, wallpaperChangeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
@@ -1306,6 +1354,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         }
 
         val btnClose = findViewById<ImageButton>(R.id.btn_close_chat)
+        setupCloudRefreshButton(btnClose)
         btnOptions = findViewById(R.id.btn_options)
         findViewById<ImageButton>(R.id.btn_chat_set_images)?.setOnClickListener {
             showChatSetImagePicker()
@@ -2922,6 +2971,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
             }
         }
         ChatGenerationManager.registerListener(this)
+        triggerCloudSync(force = false, showFeedback = false)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -2939,6 +2989,8 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         settingsPrefs.edit().putBoolean("is_chat_active", false).apply()
         ChatGenerationManager.unregisterListener(this)
+        stopLiveWatch()
+        ChatRealtimeCloudSync.flushPendingPushesAsync(this)
     }
 
     override fun onDestroy() {
@@ -2949,6 +3001,12 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         val settingsPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         settingsPrefs.edit().putBoolean("is_chat_active", false).apply()
         settingsPrefs.unregisterOnSharedPreferenceChangeListener(this)
+        personaPrefsListener?.let {
+            getSharedPreferences("user_persona_prefs", Context.MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(it)
+        }
+        personaPrefsListener = null
+        stopLiveWatch()
         try {
             unregisterReceiver(wallpaperChangeReceiver)
         } catch (e: Exception) {
@@ -3032,6 +3090,9 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
+        if (!ChatRealtimeCloudSync.isApplyingRemote && key != null && key in ChatRealtimeCloudSync.WATCHED_SETTINGS_KEYS) {
+            ChatRealtimeCloudSync.schedulePushConfig(this)
+        }
         if (key?.startsWith("chat_") == true || key == "openrouter_api_key" || key == "cached_openrouter_models") {
             runOnUiThread {
                 applyVisualConfigs()
@@ -5418,6 +5479,287 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         }
         onUpdate()
         dialog.dismiss()
+    }
+
+
+    // -------------------------------------------------------------------------
+    // リアルタイムクラウド同期・更新ボタン・別端末ライブ受信
+    // -------------------------------------------------------------------------
+
+    private fun setupCloudRefreshButton(btnClose: ImageButton) {
+        val root = findViewById<ConstraintLayout>(R.id.root_layout) ?: return
+        val refreshBtn = ImageButton(this).apply {
+            id = View.generateViewId()
+            setBackgroundResource(R.drawable.circle_bg_dark)
+            setImageResource(R.drawable.ic_md3_refresh)
+            imageTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#E6E1E5"))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "クラウド同期・更新"
+            setOnClickListener {
+                triggerCloudSync(force = true, showFeedback = true)
+            }
+        }
+        val sizePx = 48.dp()
+        val lp = ConstraintLayout.LayoutParams(sizePx, sizePx).apply {
+            startToEnd = btnClose.id
+            topToTop = btnClose.id
+            bottomToBottom = btnClose.id
+            marginStart = 8.dp()
+        }
+        root.addView(refreshBtn, lp)
+        btnCloudRefresh = refreshBtn
+    }
+
+    private fun setCloudRefreshSpinning(spinning: Boolean) {
+        val btn = btnCloudRefresh ?: return
+        if (spinning) {
+            if (cloudRefreshAnim?.isRunning != true) {
+                cloudRefreshAnim = ObjectAnimator.ofFloat(btn, View.ROTATION, 0f, 360f).apply {
+                    duration = 850L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = android.view.animation.LinearInterpolator()
+                    start()
+                }
+            }
+            btn.alpha = 0.85f
+        } else {
+            cloudRefreshAnim?.cancel()
+            cloudRefreshAnim = null
+            btn.rotation = 0f
+            btn.alpha = 1.0f
+        }
+    }
+
+    private fun triggerCloudSync(force: Boolean, showFeedback: Boolean) {
+        if (cloudSyncInFlight) return
+        // この端末自身がAI生成中の場合はセッション上書きを避ける
+        if (ChatGenerationManager.isGenerating) {
+            if (showFeedback) {
+                Toast.makeText(this, "この端末で生成中のため完了後に同期されます", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        cloudSyncInFlight = true
+        if (showFeedback) {
+            setCloudRefreshSpinning(true)
+        }
+
+        coroutineScope.launch {
+            val result = try {
+                ChatRealtimeCloudSync.syncNow(this@ChatOverlayActivity, force = force)
+            } finally {
+                cloudSyncInFlight = false
+                setCloudRefreshSpinning(false)
+            }
+
+            if (isFinishing || isDestroyed) return@launch
+            if (result.skippedByCooldown) return@launch
+
+            if (result.errorMessage != null) {
+                if (showFeedback) {
+                    Toast.makeText(this@ChatOverlayActivity, "同期失敗: ${result.errorMessage}", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+
+            if (result.anyUpdated) {
+                applyCloudSyncUpdatesToUi(result)
+            }
+
+            // 別端末が同じイラスト/セッションで生成中ならライブ受信モードへ自動接続
+            val live = result.liveStream
+            val currentUriStr = currentImageEntry?.uri?.toString()
+            val matchedLive = ChatRealtimeCloudSync.matchesLiveStreamTarget(
+                context = this@ChatOverlayActivity,
+                state = live,
+                currentSessionId = currentChatId,
+                currentImageUri = currentUriStr
+            )
+            if (matchedLive && live != null) {
+                startLiveWatch(live)
+                if (showFeedback) {
+                    Toast.makeText(this@ChatOverlayActivity, "別端末の生成をライブ受信中...", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+
+            if (showFeedback) {
+                val msg = if (result.anyUpdated) {
+                    val parts = mutableListOf<String>()
+                    if (result.sessionsUpdated) parts.add("会話")
+                    if (result.configUpdated) parts.add("指示書/設定")
+                    if (result.tagsUpdated) parts.add("タグ")
+                    "最新に更新しました（${parts.joinToString("・")}）"
+                } else {
+                    "すでに最新です"
+                }
+                Toast.makeText(this@ChatOverlayActivity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun applyCloudSyncUpdatesToUi(result: ChatRealtimeCloudSync.SyncPullResult) {
+        if (result.sessionsUpdated) {
+            // 画像紐付けが別端末で新規作成されていた場合にも対応する
+            val entry = currentImageEntry
+            if (entry != null) {
+                val remoteLinked = ChatSessionManager.getLinkedChatId(this, entry.uri.toString())
+                if (!remoteLinked.isNullOrBlank() && remoteLinked != currentChatId) {
+                    entry.linkedChatId = remoteLinked
+                    currentChatId = remoteLinked
+                }
+            }
+            val chatId = currentChatId
+            if (!chatId.isNullOrBlank() && !ChatGenerationManager.isGenerating) {
+                chatTree = ChatSessionManager.loadSessionData(this, chatId)
+                buildDisplayList(preserveViewport = true)
+            }
+        }
+        if (result.configUpdated) {
+            UserPersonaManager.loadPersonas(this)
+            if (::adapter.isInitialized) {
+                adapter.notifyDataSetChanged()
+            }
+        }
+        if (result.tagsUpdated) {
+            TagManager.loadTags(this, forceReload = true)
+            updateIntegrityWarnings()
+        }
+    }
+
+    private fun startLiveWatch(initialState: ChatRealtimeCloudSync.LiveStreamState) {
+        if (ChatGenerationManager.isGenerating || !replyChatResumed) return
+        if (liveWatchJob?.isActive == true && liveWatchNodeId == initialState.nodeId) {
+            applyLiveStreamSnapshot(initialState)
+            return
+        }
+        stopLiveWatch()
+
+        // 別端末で同じイラストに対して別セッションIDが生成中だった場合はそのセッションへ切り替える
+        if (initialState.sessionId.isNotBlank() && initialState.sessionId != currentChatId) {
+            currentChatId = initialState.sessionId
+            chatTree = ChatSessionManager.loadSessionData(this, initialState.sessionId)
+            buildDisplayList()
+        }
+
+        liveWatchSessionId = initialState.sessionId
+        liveWatchNodeId = initialState.nodeId
+        liveTargetText = ""
+        liveDisplayedLen = 0
+        applyLiveStreamSnapshot(initialState)
+        setCloudRefreshSpinning(true)
+
+        liveWatchJob = coroutineScope.launch {
+            try {
+                while (isActive && replyChatResumed && !ChatGenerationManager.isGenerating) {
+                    delay(ChatRealtimeCloudSync.LIVE_WATCH_POLL_MS)
+                    if (!replyChatResumed || isFinishing || isDestroyed) break
+                    val state = ChatRealtimeCloudSync.fetchLiveStreamState(this@ChatOverlayActivity) ?: break
+                    if (state.nodeId != liveWatchNodeId && state.sessionId != liveWatchSessionId) break
+
+                    applyLiveStreamSnapshot(state)
+
+                    if (state.status == "done" || state.status == "error" || !state.isFresh()) {
+                        // 最終本文を即時反映し、完了済みセッションJSON（サジェスト含む）を1回Pullして確定
+                        val node = liveWatchNodeId?.let { chatTree.nodes[it] }
+                        if (node != null && state.text.isNotEmpty()) {
+                            node.text = state.text
+                            liveDisplayedLen = state.text.length
+                            if (state.reasoningText.isNotBlank()) {
+                                node.reasoningText = state.reasoningText
+                                node.reasoningPhase = ChatReasoningPolicy.Phase.FINISHED
+                            }
+                            val idx = displayMessages.indexOfLast { it.node.id == node.id }
+                            if (idx >= 0 && ::adapter.isInitialized) {
+                                adapter.notifyItemChanged(idx)
+                            }
+                        }
+                        stopLiveWatch()
+                        delay(600L)
+                        if (replyChatResumed && !isFinishing && !isDestroyed) {
+                            triggerCloudSync(force = true, showFeedback = false)
+                        }
+                        break
+                    }
+                }
+            } finally {
+                setCloudRefreshSpinning(false)
+            }
+        }
+    }
+
+    private fun stopLiveWatch() {
+        liveWatchJob?.cancel()
+        liveWatchJob = null
+        liveTypewriterHandler.removeCallbacks(liveTypewriterRunnable)
+        liveWatchSessionId = null
+        liveWatchNodeId = null
+        liveTargetText = ""
+        liveDisplayedLen = 0
+        setCloudRefreshSpinning(false)
+    }
+
+    private fun applyLiveStreamSnapshot(state: ChatRealtimeCloudSync.LiveStreamState) {
+        if (state.nodeId.isBlank()) return
+        var node = chatTree.nodes[state.nodeId]
+        var inserted = false
+        if (node == null) {
+            val parentId = state.parentId.takeIf { it.isNotBlank() && chatTree.nodes.containsKey(it) }
+                ?: chatTree.currentNodeId
+            node = ChatNode(
+                id = state.nodeId,
+                text = "",
+                isUser = false,
+                parentId = parentId,
+                modelName = state.modelName.takeIf { it.isNotBlank() }
+            )
+            chatTree.nodes[node.id] = node
+            if (parentId != null) {
+                val parent = chatTree.nodes[parentId]
+                if (parent != null) {
+                    if (!parent.childrenIds.contains(node.id)) {
+                        parent.childrenIds.add(node.id)
+                    }
+                    parent.lastActiveChildId = node.id
+                }
+            }
+            chatTree.currentNodeId = node.id
+            inserted = true
+        }
+
+        if (state.modelName.isNotBlank()) {
+            node.modelName = state.modelName
+        }
+        if (state.reasoningText.isNotBlank()) {
+            node.reasoningText = state.reasoningText
+            node.reasoningPhase = if (state.text.isBlank() && state.status == "streaming") {
+                ChatReasoningPolicy.Phase.THINKING
+            } else {
+                ChatReasoningPolicy.Phase.FINISHED
+            }
+        }
+
+        if (inserted) {
+            buildDisplayList()
+            scrollChatToBottom(force = true)
+        }
+
+        val incomingText = state.text
+        if (incomingText.isNotEmpty()) {
+            if (incomingText.length < liveDisplayedLen || !incomingText.startsWith(liveTargetText.take(liveDisplayedLen.coerceAtMost(liveTargetText.length)))) {
+                // プレースホルダー（思考中ドット等）から本本文へ切り替わった場合は先頭からスムーズに表示
+                liveDisplayedLen = 0
+                node.text = ""
+            }
+            liveTargetText = incomingText
+            liveTypewriterHandler.removeCallbacks(liveTypewriterRunnable)
+            liveTypewriterHandler.post(liveTypewriterRunnable)
+        } else {
+            val idx = displayMessages.indexOfLast { it.node.id == node.id }
+            if (idx >= 0) {
+                applyStreamingItemChange(idx)
+            }
+        }
     }
 
 }

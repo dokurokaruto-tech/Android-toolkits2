@@ -210,6 +210,9 @@ object ChatGenerationManager {
     }
     private val listeners = mutableListOf<Listener>()
     private var activeTree: ChatTree? = null
+    private var activeImageUri: String? = null
+    private var activeAiNode: ChatNode? = null
+    private var activeAppContext: Context? = null
 
     fun currentTree(sessionId: String): ChatTree? =
         activeTree.takeIf { isGenerating && activeSessionId == sessionId }
@@ -259,16 +262,26 @@ object ChatGenerationManager {
         // すでに動いていたら一度安全にキャンセル
         cancelActiveGeneration(context)
 
+        val app = context.applicationContext
         isGenerating = true
         activeSessionId = sessionId
         activeAiNodeId = aiNode.id
         activeTree = chatTree
+        activeImageUri = imageUri
+        activeAiNode = aiNode
+        activeAppContext = app
         ChatReplyNotifications.begin(sessionId, aiNode.id, imageUri)
+        ChatRealtimeCloudSync.publishLiveStreamChunk(
+            context = app,
+            sessionId = sessionId,
+            imageUri = imageUri,
+            aiNode = aiNode,
+            status = "streaming",
+            force = true
+        )
 
         // サービスを開始して、OSによるプロセスkillを防ぐのよ！
         LlmForegroundService.start(context)
-
-        val app = context.applicationContext
         val epoch = ++generationEpoch
         activeJob = scope.launch {
             if (engine == "LOCAL") {
@@ -845,12 +858,22 @@ object ChatGenerationManager {
         }
         aiNode.text = ChatInterruptPolicy.interruptedBubbleText(aiNode.text)
         ChatSessionManager.saveSessionData(context, sessionId, chatTree)
+        ChatRealtimeCloudSync.finishLiveStream(
+            context = context,
+            sessionId = sessionId,
+            imageUri = activeImageUri,
+            aiNode = aiNode,
+            status = "done"
+        )
+        ChatRealtimeCloudSync.schedulePushSessions(context, immediate = true)
         scope.launch(Dispatchers.Main) {
             if (epoch != generationEpoch) return@launch
             val finishedNodeId = activeAiNodeId
             isGenerating = false
             activeSessionId = null
             activeAiNodeId = null
+            activeImageUri = null
+            activeAiNode = null
             LlmForegroundService.stop(context)
             listeners.forEach {
                 it.onProgress(aiNode.text, isComplete = true, modelName = aiNode.modelName, error = null, nodeId = finishedNodeId)
@@ -897,6 +920,16 @@ object ChatGenerationManager {
 
         // ディスクに即時保存
         ChatSessionManager.saveSessionData(context, sessionId, chatTree)
+        if (isComplete) {
+            ChatRealtimeCloudSync.finishLiveStream(
+                context = context,
+                sessionId = sessionId,
+                imageUri = activeImageUri,
+                aiNode = aiNode,
+                status = if (error == null) "done" else "error"
+            )
+            ChatRealtimeCloudSync.schedulePushSessions(context, immediate = true)
+        }
         
         // メインスレッドでリスナー通知＆クリーンアップ
         scope.launch(Dispatchers.Main) {
@@ -914,6 +947,8 @@ object ChatGenerationManager {
                 isGenerating = false
                 activeSessionId = null
                 activeAiNodeId = null
+                activeImageUri = null
+                activeAiNode = null
                 LlmForegroundService.stop(context)
             }
             listeners.forEach {
@@ -923,6 +958,21 @@ object ChatGenerationManager {
     }
 
     private fun notifyProgress(epoch: Long, text: String, isComplete: Boolean) {
+        if (!isComplete && epoch == generationEpoch) {
+            val app = activeAppContext
+            val sid = activeSessionId
+            val node = activeAiNode
+            if (app != null && !sid.isNullOrBlank() && node != null) {
+                ChatRealtimeCloudSync.publishLiveStreamChunk(
+                    context = app,
+                    sessionId = sid,
+                    imageUri = activeImageUri,
+                    aiNode = node,
+                    status = "streaming",
+                    force = false
+                )
+            }
+        }
         scope.launch(Dispatchers.Main) {
             if (epoch != generationEpoch) return@launch
             listeners.forEach {

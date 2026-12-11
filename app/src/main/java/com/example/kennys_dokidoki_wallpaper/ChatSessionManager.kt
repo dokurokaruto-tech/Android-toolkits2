@@ -1,6 +1,7 @@
 package com.example.kennys_dokidoki_wallpaper
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -57,6 +58,7 @@ object ChatSessionManager {
             list.add(id to name)
             saveIndex(context, list)
         }
+        ChatRealtimeCloudSync.schedulePushSessions(context)
         return id
     }
 
@@ -67,6 +69,7 @@ object ChatSessionManager {
             }
             saveIndex(context, list)
         }
+        ChatRealtimeCloudSync.schedulePushSessions(context)
     }
 
     fun deleteSession(context: Context, sessionId: String) {
@@ -85,6 +88,7 @@ object ChatSessionManager {
             if (removed) saveLinksLocked(context, links)
             CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "chat:$sessionId")
         }
+        ChatRealtimeCloudSync.schedulePushSessions(context)
     }
 
     fun loadSessionData(context: Context, sessionId: String): ChatTree {
@@ -117,6 +121,7 @@ object ChatSessionManager {
             CloudDirtyTracker.markDirty(context, SyncDomain.VISUAL, "chat:$sessionId")
             DriveBackupSync.scheduleAutoBackupIfEnabled(context)
         }
+        ChatRealtimeCloudSync.schedulePushSessions(context)
     }
 
     /**
@@ -157,10 +162,30 @@ object ChatSessionManager {
         }
     }
 
+    fun invalidateLinksCache() {
+        synchronized(lock) {
+            linksCache = null
+        }
+    }
+
     fun getLinkedChatId(context: Context, imageUri: String): String? {
         if (imageUri.isBlank()) return null
         synchronized(lock) {
-            return loadLinksLocked(context)[imageUri]
+            val links = loadLinksLocked(context)
+            val exact = links[imageUri]
+            if (!exact.isNullOrBlank()) return exact
+            // 端末間でストレージパスが異なる場合（例: SDカード vs 内部ストレージ）はファイル名で照合する
+            val targetName = runCatching { DeviceProfileStore.canonicalCropKey(Uri.parse(imageUri)) }.getOrDefault("")
+            if (targetName.isNotBlank()) {
+                for ((k, v) in links) {
+                    if (v.isBlank()) continue
+                    val kName = runCatching { DeviceProfileStore.canonicalCropKey(Uri.parse(k)) }.getOrDefault("")
+                    if (kName.equals(targetName, ignoreCase = true)) {
+                        return v
+                    }
+                }
+            }
+            return exact
         }
     }
 
@@ -171,6 +196,7 @@ object ChatSessionManager {
             links[imageUri] = chatId ?: ""
             saveLinksLocked(context, links)
         }
+        ChatRealtimeCloudSync.schedulePushSessions(context)
     }
 
     fun setLinkedChatIds(context: Context, updates: Map<String, String?>) {
@@ -183,6 +209,7 @@ object ChatSessionManager {
             }
             saveLinksLocked(context, links)
         }
+        ChatRealtimeCloudSync.schedulePushSessions(context)
     }
 
     /**
