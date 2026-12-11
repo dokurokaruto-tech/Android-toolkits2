@@ -27,8 +27,9 @@ object DataManager {
 
     @Volatile
     var isLoaded = false
-    private val pngEnrichScheduled = AtomicBoolean(false)
         private set
+
+    private val pngEnrichScheduled = AtomicBoolean(false)
 
     @Volatile
     private var isLoading = false

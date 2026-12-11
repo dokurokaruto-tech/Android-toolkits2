@@ -1092,7 +1092,7 @@ class MyWallpaperService : WallpaperService() {
                 return
             }
             if (!DataManager.isLoaded) {
-                draw(DrawForceMode.ALWAYS)
+                draw(DrawForceMode.FORCE)
                 ensureDataLoadedAsync {
                     if (engineVisible) {
                         reloadCurrent()
@@ -1127,7 +1127,7 @@ class MyWallpaperService : WallpaperService() {
             super.onSurfaceCreated(holder)
             if (!DataManager.isLoaded) {
                 // ライブ壁紙プレビューのぐるぐる待機を防ぐため、先に1フレーム描画してデータ読込はIOへ逃がす
-                draw(DrawForceMode.ALWAYS)
+                draw(DrawForceMode.FORCE)
                 ensureDataLoadedAsync {
                     if (engineVisible) {
                         reloadCurrent()
