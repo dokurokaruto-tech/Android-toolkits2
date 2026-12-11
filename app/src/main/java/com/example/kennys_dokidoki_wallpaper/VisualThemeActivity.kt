@@ -626,6 +626,8 @@ class VisualThemeActivity : AppCompatActivity() {
         startActivity(
             Intent(this, MainActivity::class.java)
                 .putExtra(HomeSection.EXTRA_KEY, HomeSection.VISUAL.name)
+                .putExtra(MainActivity.EXTRA_SECTION_ID, R.id.nav_all_images)
+                .putExtra(MainActivity.EXTRA_FORCE_DEFAULT_ALL_IMAGES, true)
         )
     }
 
@@ -1779,6 +1781,26 @@ class VisualThemeActivity : AppCompatActivity() {
             if (TagManager.categories.none { it.name == clean }) return false
             TagManager.deleteCategory(this@VisualThemeActivity, clean)
             return true
+        }
+
+        @JavascriptInterface
+        fun openNativeSection(section: String) {
+            val sectionId = when (section.trim().lowercase(Locale.US)) {
+                "sets", "image_sets" -> R.id.nav_sets
+                "tags", "tag_prompts" -> R.id.nav_tag_prompts
+                "builder", "generation" -> R.id.nav_builder
+                else -> R.id.nav_all_images
+            }
+            runOnUiThread {
+                val intent = Intent(this@VisualThemeActivity, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_SECTION_ID, sectionId)
+                    putExtra(MainActivity.EXTRA_FORCE_DEFAULT_ALL_IMAGES, false)
+                    addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                }
+                startActivity(intent)
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
         }
 
         @JavascriptInterface

@@ -956,6 +956,19 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
             if (syncingBottomNav || item.itemId == currentSectionId) {
                 return@setOnItemSelectedListener true
             }
+            if (item.itemId == R.id.nav_all_images &&
+                LunarThemeManager.hasActiveVisualTheme(this) &&
+                !intent.getBooleanExtra(EXTRA_FORCE_DEFAULT_ALL_IMAGES, false)
+            ) {
+                startActivity(
+                    Intent(this, VisualThemeActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    }
+                )
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+                return@setOnItemSelectedListener false
+            }
             showSection(item.itemId)
             true
         }
@@ -4651,6 +4664,7 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
 
     companion object {
         const val EXTRA_SECTION_ID = "MAIN_SECTION_ID"
+        const val EXTRA_FORCE_DEFAULT_ALL_IMAGES = "EXTRA_FORCE_DEFAULT_ALL_IMAGES"
 
         private val VISUAL_SECTION_IDS = setOf(
             R.id.nav_all_images,
