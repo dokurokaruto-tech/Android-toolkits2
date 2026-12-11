@@ -16,6 +16,7 @@ import org.json.JSONObject
  */
 internal object ChatReasoningPolicy {
     const val PREF_KEY = "chat_reasoning_enabled"
+    const val EFFORT_PREF_KEY = "chat_reasoning_effort"
 
     private const val ENGINE_CLOUD = "CLOUD"
     private const val ENGINE_LOCAL = "LOCAL"
@@ -76,6 +77,28 @@ internal object ChatReasoningPolicy {
         }
     }
 
+    enum class Effort(
+        val apiValue: String,
+        val label: String,
+        val shortLabel: String
+    ) {
+        MINIMAL("minimal", "最小 (minimal)", "minimal"),
+        LOW("low", "低 (low・標準)", "low"),
+        MEDIUM("medium", "中 (medium)", "medium"),
+        HIGH("high", "高 (high)", "high"),
+        XHIGH("xhigh", "特高 (xhigh)", "xhigh"),
+        MAX("max", "最大 (max)", "max");
+
+        companion object {
+            val DEFAULT: Effort = LOW
+
+            fun fromPrefs(prefs: SharedPreferences): Effort {
+                val raw = prefs.getString(EFFORT_PREF_KEY, DEFAULT.apiValue)
+                return values().firstOrNull { it.apiValue.equals(raw, ignoreCase = true) } ?: DEFAULT
+            }
+        }
+    }
+
     enum class Phase {
         NONE,
         THINKING,
@@ -105,6 +128,17 @@ internal object ChatReasoningPolicy {
 
     fun save(prefs: SharedPreferences, mode: Mode) {
         prefs.edit().putBoolean(PREF_KEY, mode == Mode.ENABLED).apply()
+    }
+
+    fun saveEffort(prefs: SharedPreferences, effort: Effort) {
+        prefs.edit().putString(EFFORT_PREF_KEY, effort.apiValue).apply()
+    }
+
+    fun currentSummary(prefs: SharedPreferences): String {
+        if (Mode.fromPrefs(prefs) != Mode.ENABLED) {
+            return "OFF"
+        }
+        return Effort.fromPrefs(prefs).label
     }
 
     /** 思考ヘッダー文言（例: "Thinking..." / "Thought for 3 seconds"）。 */
@@ -227,12 +261,17 @@ internal object ChatReasoningPolicy {
         }
         val enabled = Mode.fromPrefs(prefs) == Mode.ENABLED
         val exclude = !enabled || purpose == RequestPurpose.BACKGROUND_HELPER
-        request.put(
-            PARAM_REASONING,
+        val reasoningObj = if (enabled) {
+            val effort = Effort.fromPrefs(prefs)
             JSONObject()
-                .put("enabled", enabled)
+                .put("effort", effort.apiValue)
                 .put("exclude", exclude)
-        )
+        } else {
+            JSONObject()
+                .put("enabled", false)
+                .put("exclude", true)
+        }
+        request.put(PARAM_REASONING, reasoningObj)
     }
 
     enum class RequestPurpose {

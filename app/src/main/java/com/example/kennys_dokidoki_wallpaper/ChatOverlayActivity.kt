@@ -746,7 +746,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         val next = ChatReasoningPolicy.toggle(prefs)
         val label = if (next == ChatReasoningPolicy.Mode.ENABLED) {
-            "推論をONにしました。"
+            "推論をONにしました（${ChatReasoningPolicy.Effort.fromPrefs(prefs).label}）。"
         } else {
             "推論をOFFにしました。"
         }
@@ -1994,12 +1994,13 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
                     currentModelId,
                     prefs.getString("cached_openrouter_models", null)
                 )
+            val effort = ChatReasoningPolicy.Effort.fromPrefs(prefs)
             tvReasoningSub.text = if (!currentSupports) {
                 "推論対応モデルで有効（選択中モデルは非対応）"
             } else if (enabled) {
-                "推論対応モデルで思考過程を実行・表示（ON）"
+                "推論ON · ${effort.label}（タップで強度を変更）"
             } else {
-                "推論を行わず即答（OFF）"
+                "推論を行わず即答（OFF · タップで強度を選択）"
             }
             switchReasoning.setOnCheckedChangeListener { _, checked ->
                 val next = if (checked) {
@@ -2012,7 +2013,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
             }
         }
         layoutReasoning.setOnClickListener {
-            switchReasoning.isChecked = !switchReasoning.isChecked
+            showReasoningOptions { syncReasoningRow() }
         }
 
         fun updateCurrentBar() {
@@ -2689,10 +2690,14 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
             ?: LocalModelManager.getFirstAvailableModel(this)?.file?.nameWithoutExtension
         if (ChatReasoningPolicy.isCurrentTargetSupported(prefs, DEFAULT_OPENROUTER_MODEL, localName)) {
             val mode = ChatReasoningPolicy.Mode.fromPrefs(prefs)
-            val reasoningLabel = if (mode == ChatReasoningPolicy.Mode.ENABLED) "● 推論 ON" else "推論 OFF"
+            val effort = ChatReasoningPolicy.Effort.fromPrefs(prefs)
+            val reasoningLabel = if (mode == ChatReasoningPolicy.Mode.ENABLED) {
+                "● 推論 ${effort.shortLabel}"
+            } else {
+                "推論 OFF"
+            }
             addMenuIcon(grid, reasoningLabel, R.drawable.ic_md3_lightbulb) {
-                toggleReasoningMode()
-                showModelMenu()
+                showReasoningOptions { showModelMenu() }
             }
         }
 
@@ -3564,7 +3569,8 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
                 ChatGenerationManager.showAutoRetryCountDialog(md3Context)
             })
             if (supportsReasoning) {
-                add("推論（思考）のON / OFF" to { showReasoningOptions() })
+                val reasoningSummary = ChatReasoningPolicy.currentSummary(prefs)
+                add("推論・エフォート設定（現在: $reasoningSummary）" to { showReasoningOptions() })
             }
         }
         MaterialAlertDialogBuilder(md3Context)
@@ -3575,23 +3581,33 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
             .show()
     }
 
-    private fun showReasoningOptions() {
+    private fun showReasoningOptions(onUpdated: (() -> Unit)? = null) {
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val current = if (ChatReasoningPolicy.Mode.fromPrefs(prefs) == ChatReasoningPolicy.Mode.ENABLED) {
-            1
-        } else {
+        val efforts = ChatReasoningPolicy.Effort.values()
+        val isEnabled = ChatReasoningPolicy.Mode.fromPrefs(prefs) == ChatReasoningPolicy.Mode.ENABLED
+        val currentEffort = ChatReasoningPolicy.Effort.fromPrefs(prefs)
+        val labels = Array(efforts.size + 1) { idx ->
+            if (idx == 0) "OFF（推論せず即答）" else "ON · ${efforts[idx - 1].label}"
+        }
+        val current = if (!isEnabled) {
             0
+        } else {
+            efforts.indexOf(currentEffort).let { if (it >= 0) it + 1 else 2 }
         }
         MaterialAlertDialogBuilder(md3Context)
-            .setTitle("推論（思考）のON / OFF")
-            .setSingleChoiceItems(arrayOf("OFF（推論せず即答）", "ON（推論を行う）"), current) { dialog, which ->
+            .setTitle("推論（思考）とエフォート設定")
+            .setSingleChoiceItems(labels, current) { dialog, which ->
                 dialog.dismiss()
-                val next = if (which == 1) {
-                    ChatReasoningPolicy.Mode.ENABLED
+                if (which == 0) {
+                    ChatReasoningPolicy.save(prefs, ChatReasoningPolicy.Mode.DISABLED)
+                    Toast.makeText(this, "推論をOFFにしました。", Toast.LENGTH_SHORT).show()
                 } else {
-                    ChatReasoningPolicy.Mode.DISABLED
+                    val selected = efforts.getOrElse(which - 1) { ChatReasoningPolicy.Effort.DEFAULT }
+                    ChatReasoningPolicy.save(prefs, ChatReasoningPolicy.Mode.ENABLED)
+                    ChatReasoningPolicy.saveEffort(prefs, selected)
+                    Toast.makeText(this, "推論をON（${selected.label}）にしました。", Toast.LENGTH_SHORT).show()
                 }
-                ChatReasoningPolicy.save(prefs, next)
+                onUpdated?.invoke()
             }
             .setNegativeButton("閉じる", null)
             .show()
