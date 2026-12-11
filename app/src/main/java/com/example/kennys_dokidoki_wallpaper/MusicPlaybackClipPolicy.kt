@@ -166,6 +166,33 @@ internal object MusicPlaybackClipPolicy {
         return ModeTransitionAction.UPDATE_REPEAT_AND_QUEUE_IN_PLACE
     }
 
+    /**
+     * ライブラリ同期（syncLibrary）時に、現在再生中の activeSpec に対して
+     * MediaSource の再構築（reconfigureActiveSource）が必要かを判定する。
+     *
+     * 通常再生（loopBehavior == NONE）では、ギャップレス遷移や待機プレイヤー昇格で
+     * 先頭無音のみクリップされた LEADING_SILENCE_REPEAT のまま再生中でも、
+     * ループ構造が変わっていない限り再 prepare() せず無停止継続する。
+     */
+    fun shouldReconfigureOnLibrarySync(
+        activeSpec: PlaybackClipSpec,
+        newSpec: PlaybackClipSpec
+    ): Boolean {
+        if (activeSpec == newSpec) {
+            return false
+        }
+        if (activeSpec.loopBehavior == PlayerLoopBehavior.NONE &&
+            newSpec.loopBehavior == PlayerLoopBehavior.NONE
+        ) {
+            return false
+        }
+        return activeSpec.kind != newSpec.kind ||
+            activeSpec.clipStartMs != newSpec.clipStartMs ||
+            activeSpec.clipEndMs != newSpec.clipEndMs ||
+            activeSpec.introStartMs != newSpec.introStartMs ||
+            activeSpec.loopBehavior != newSpec.loopBehavior
+    }
+
     /** 目標 UI 位置に対してイントロ付き1周目（INTRO_PASS）で開始すべきか判定する */
     fun resolvePhase(spec: PlaybackClipSpec, targetUiMs: Long): ClipPassPhase {
         if (spec.hasIntroPass && targetUiMs < spec.clipStartMs) {

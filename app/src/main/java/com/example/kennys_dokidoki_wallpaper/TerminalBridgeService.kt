@@ -33,7 +33,6 @@ class TerminalBridgeService : Service() {
     companion object {
         private const val CHANNEL_ID = "lunar_terminal_live_bridge"
         private const val NOTIFICATION_ID = 7871
-        private const val POLL_INTERVAL_MS = 10_000L
 
         const val ACTION_START = "com.example.kennys_dokidoki_wallpaper.TERMINAL_BRIDGE_START"
         const val ACTION_STOP = "com.example.kennys_dokidoki_wallpaper.TERMINAL_BRIDGE_STOP"
@@ -58,7 +57,7 @@ class TerminalBridgeService : Service() {
             private set
 
         @Volatile
-        var lastStatusLine: String = "オフライン"
+        var lastStatusLine: String = "Offline"
             private set
 
         @Volatile
@@ -114,6 +113,8 @@ class TerminalBridgeService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollLoopJob: Job? = null
     private var liveSnapshotJob: Job? = null
+    @Volatile
+    private var consecutiveIdlePolls: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -128,13 +129,14 @@ class TerminalBridgeService : Service() {
 
             ACTION_UPDATE_MODE -> {
                 isReadOnly = intent.getBooleanExtra(EXTRA_READ_ONLY, true)
-                appendLog(if (isReadOnly) "モード変更: 読み取り専用" else "モード変更: 安全退避を許可")
+                appendLog(if (isReadOnly) "Mode changed: Read-only" else "Mode changed: Safe archive allowed")
                 DeviceProfileStore.syncRegistryAsync(applicationContext, liveBridgeOnline = isRunning, force = true)
                 updateNotification()
                 return START_STICKY
             }
 
             ACTION_POLL_NOW -> {
+                consecutiveIdlePolls = 0
                 if (isRunning && !isBusyProcessing) {
                     serviceScope.launch { runSinglePoll() }
                 }
@@ -171,17 +173,23 @@ class TerminalBridgeService : Service() {
         }
 
         isRunning = true
+        consecutiveIdlePolls = 0
         lastError = null
-        lastStatusLine = "監視を開始しました（10秒ごと自動チェック）"
-        appendLog("Live Bridge 監視開始 [${DeviceProfileStore.getDeviceNickname(applicationContext)}]（${DeviceProfileStore.getDriveTerminalPathLabel(applicationContext)}）")
+        lastStatusLine = "Monitoring started (adaptive polling)"
+        appendLog("Live Bridge started [${DeviceProfileStore.getDeviceNickname(applicationContext)}] (${DeviceProfileStore.getDriveTerminalPathLabel(applicationContext)})")
         DeviceProfileStore.syncRegistryAsync(applicationContext, liveBridgeOnline = true, force = true)
         updateNotification()
 
         pollLoopJob?.cancel()
         pollLoopJob = serviceScope.launch {
             while (isActive && isRunning) {
-                runSinglePoll()
-                delay(if (LunarScreenAgentService.isArmed) 1_500L else POLL_INTERVAL_MS)
+                val processed = runSinglePoll()
+                consecutiveIdlePolls = LiveBridgePollPolicy.nextIdleCount(consecutiveIdlePolls, processed)
+                val nextDelayMs = LiveBridgePollPolicy.nextDelayMs(
+                    isScreenAgentArmed = LunarScreenAgentService.isArmed,
+                    consecutiveIdlePolls = consecutiveIdlePolls
+                )
+                delay(nextDelayMs)
             }
         }
 
@@ -189,7 +197,7 @@ class TerminalBridgeService : Service() {
         liveSnapshotJob = serviceScope.launch {
             while (isActive && isRunning) {
                 if (LunarScreenAgentService.isArmed && !LunarScreenAgentService.isEmergencyStopped() && !isBusyProcessing) {
-                    runCatching {
+                    runCatchingCancellable {
                         TerminalLiveDriveWorker.pushLiveScreenSnapshotOnce(applicationContext)
                     }
                     delay(5_000L)
@@ -200,33 +208,38 @@ class TerminalBridgeService : Service() {
         }
     }
 
-    private suspend fun runSinglePoll() {
-        if (isBusyProcessing) return
+    private suspend fun runSinglePoll(): Boolean {
+        if (isBusyProcessing) return false
         isBusyProcessing = true
         updateNotification()
+        var processed = false
         try {
             val outcome = TerminalLiveDriveWorker.pollAndProcessOnce(
                 context = applicationContext,
                 readOnly = isReadOnly,
                 onLog = { line -> appendLog(line) }
             )
+            processed = outcome.processed
             lastCheckTimeMs = System.currentTimeMillis()
             lastError = null
             lastStatusLine = if (outcome.processed) {
-                "応答完了: ${outcome.summary}"
+                "Responded: ${outcome.summary}"
             } else {
-                outcome.summary.ifBlank { "監視中（新着リクエスト待機）" }
+                outcome.summary.ifBlank { "Monitoring (waiting for requests)" }
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             lastCheckTimeMs = System.currentTimeMillis()
-            val msg = e.message ?: "Drive チェックエラー"
+            val msg = e.message ?: "Drive check error"
             lastError = msg
-            lastStatusLine = "エラー: $msg"
+            lastStatusLine = "Error: $msg"
             appendLog("ERROR: $msg")
         } finally {
             isBusyProcessing = false
             updateNotification()
         }
+        return processed
     }
 
     private fun stopLoopInternal() {
@@ -236,10 +249,11 @@ class TerminalBridgeService : Service() {
         pollLoopJob = null
         liveSnapshotJob?.cancel()
         liveSnapshotJob = null
-        lastStatusLine = "オフライン"
-        if (LunarScreenAgentService.isArmed) LunarScreenAgentService.disarm("Live Bridge 停止")
+        consecutiveIdlePolls = 0
+        lastStatusLine = "Offline"
+        if (LunarScreenAgentService.isArmed) LunarScreenAgentService.disarm("Live Bridge stopped")
         DeviceProfileStore.syncRegistryAsync(applicationContext, liveBridgeOnline = false, force = true)
-        appendLog("Live Bridge を停止しました")
+        appendLog("Live Bridge stopped")
     }
 
     private fun ensureNotificationChannel() {
@@ -251,7 +265,7 @@ class TerminalBridgeService : Service() {
                     "Terminal Live Bridge",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "LunarTerminal Drive 自動リアルタイム中継の稼働通知"
+                    description = "LunarTerminal Drive Live Bridge status notification"
                 }
                 nm.createNotificationChannel(ch)
             }
@@ -272,11 +286,11 @@ class TerminalBridgeService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val deviceNick = DeviceProfileStore.getDeviceNickname(this)
-        val modeText = (if (isReadOnly) "読み取り専用" else "安全退避可") + (if (LunarScreenAgentService.isArmed) "・画面操作ON" else "")
+        val modeText = (if (isReadOnly) "Read-only" else "Safe Archive") + (if (LunarScreenAgentService.isArmed) " • Screen Agent ON" else "")
         val title = if (isBusyProcessing) {
-            "Live Bridge [$deviceNick] 処理中...（$modeText）"
+            "Live Bridge [$deviceNick] Processing... ($modeText)"
         } else {
-            "Live Bridge [$deviceNick] 監視中（$modeText）"
+            "Live Bridge [$deviceNick] Monitoring ($modeText)"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_home_scripts)
@@ -284,7 +298,7 @@ class TerminalBridgeService : Service() {
             .setContentText(lastStatusLine)
             .setOngoing(true)
             .setContentIntent(openIntent)
-            .addAction(0, "停止する", stopIntent)
+            .addAction(0, "Stop", stopIntent)
             .build()
     }
 

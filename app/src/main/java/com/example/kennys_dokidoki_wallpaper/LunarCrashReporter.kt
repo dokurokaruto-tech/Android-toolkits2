@@ -318,7 +318,7 @@ internal object LunarCrashReporter {
     fun copyCrashForGemini(context: Context): Boolean {
         val crash = readLastCrash(context) ?: return false
         val promptText = buildString {
-            appendLine("LunarTerminal でクラッシュが発生したから原因を調べて直して！")
+            appendLine("LunarTerminal crashed. Please investigate the cause and fix it.")
             appendLine()
             appendLine("```")
             appendLine(crash.trim())
@@ -326,7 +326,7 @@ internal object LunarCrashReporter {
         }
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("LunarCrashLog", promptText))
-        Toast.makeText(context, "クラッシュログをコピーしました（そのままチャットに貼れます）", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Crash log copied (ready to paste in chat)", Toast.LENGTH_SHORT).show()
         return true
     }
 
@@ -354,13 +354,13 @@ internal object LunarCrashReporter {
 
         runCatching {
             MaterialAlertDialogBuilder(activity)
-                .setTitle("直前にアプリが強制終了しました")
-                .setMessage("クラッシュログを保存し、Googleドライブの crash_logs フォルダへ自動送信しています。")
+                .setTitle("App Closed Unexpectedly")
+                .setMessage("The crash log has been saved and is being uploaded to the crash_logs folder on Google Drive.")
                 .setView(hScroll)
-                .setPositiveButton("ログをコピー") { _, _ ->
+                .setPositiveButton("Copy Log") { _, _ ->
                     copyCrashForGemini(activity)
                 }
-                .setNegativeButton("閉じる", null)
+                .setNegativeButton("Close", null)
                 .show()
         }
     }

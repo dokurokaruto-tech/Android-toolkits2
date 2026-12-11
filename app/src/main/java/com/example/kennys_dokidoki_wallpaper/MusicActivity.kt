@@ -502,8 +502,13 @@ class MusicActivity : AppCompatActivity() {
 
     private fun observeFlows() {
         lifecycleScope.launch {
+            var isInitialSnapshot = true
             MusicLibraryStore.snapshot.collect { snap ->
-                MusicPlayerController.syncLibrary(snap.tracks)
+                if (isInitialSnapshot) {
+                    isInitialSnapshot = false
+                } else {
+                    MusicPlayerController.syncLibrary(snap.tracks)
+                }
                 invalidateStaleCloudScanIfNeeded(snap)
                 renderLibrary(snap)
                 renderHome(snap)

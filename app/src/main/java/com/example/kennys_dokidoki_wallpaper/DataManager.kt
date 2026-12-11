@@ -28,6 +28,12 @@ object DataManager {
     val imageSetList = mutableListOf<ImageSet>()
 
     @Volatile
+    private var uriIndex: Map<String, ImageEntry> = emptyMap()
+
+    @Volatile
+    private var uriIndexSourceSize: Int = -1
+
+    @Volatile
     var isLoaded = false
         private set
 
@@ -65,21 +71,23 @@ object DataManager {
                 ?: readFallbackVisualDataJson(context, dataFile)
             var loadedFromPrefs = false
 
-            val imagesJson: String?
-            val setsJson: String?
+            val imagesArray: JSONArray?
+            val setsArray: JSONArray?
             if (!fileJson.isNullOrBlank()) {
                 val root = JSONObject(fileJson)
-                imagesJson = root.optJSONArray("all_images")?.toString()
-                setsJson = root.optJSONArray("image_sets")?.toString()
+                imagesArray = root.optJSONArray("all_images")
+                setsArray = root.optJSONArray("image_sets")
             } else {
-                imagesJson = prefs.getString(KEY_ALL_IMAGES, null)
-                setsJson = prefs.getString(KEY_IMAGE_SETS, null)
+                val imagesJson = prefs.getString(KEY_ALL_IMAGES, null)
+                val setsJson = prefs.getString(KEY_IMAGE_SETS, null)
+                imagesArray = imagesJson?.let { JSONArray(it) }
+                setsArray = setsJson?.let { JSONArray(it) }
                 loadedFromPrefs = imagesJson != null || setsJson != null
             }
 
             val newImages = mutableListOf<ImageEntry>()
-            if (imagesJson != null) {
-                val array = JSONArray(imagesJson)
+            if (imagesArray != null) {
+                val array = imagesArray
                 val tagPriorityMap = TagManager.categories
                     .flatMap { it.tags }
                     .withIndex()
@@ -156,8 +164,8 @@ object DataManager {
             }
 
             val newSets = mutableListOf<ImageSet>()
-            if (setsJson != null) {
-                val array = JSONArray(setsJson)
+            if (setsArray != null) {
+                val array = setsArray
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     val name = obj.getString("name")
@@ -213,6 +221,7 @@ object DataManager {
 
             allImages.clear()
             allImages.addAll(reconciledImages)
+            rebuildUriIndex()
             imageSetList.clear()
             imageSetList.addAll(newSets)
             ChatSessionManager.applyImageLinks(context, allImages)
@@ -352,9 +361,26 @@ object DataManager {
         }
     }
 
+    fun rebuildUriIndex() {
+        val snapshot = allImages.toList()
+        val map = HashMap<String, ImageEntry>(snapshot.size * 2)
+        for (entry in snapshot) {
+            map.putIfAbsent(entry.uri.toString(), entry)
+        }
+        uriIndex = map
+        uriIndexSourceSize = snapshot.size
+    }
+
     fun findImageByUri(uriString: String?): ImageEntry? {
         if (uriString.isNullOrBlank()) return null
-        return allImages.find { it.uri.toString() == uriString }
+        if (uriIndexSourceSize == allImages.size) {
+            uriIndex[uriString]?.let { if (it.uri.toString() == uriString) return it }
+        }
+        val found = allImages.find { it.uri.toString() == uriString }
+        if (found != null || uriIndexSourceSize != allImages.size) {
+            rebuildUriIndex()
+        }
+        return found
     }
 
     fun resolveActiveSet(context: Context, forChat: Boolean): ImageSet? {

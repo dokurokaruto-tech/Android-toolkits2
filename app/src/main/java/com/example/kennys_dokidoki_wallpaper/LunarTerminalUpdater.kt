@@ -44,11 +44,13 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -115,6 +117,7 @@ internal object LunarTerminalUpdater {
     @Volatile private var cachedReleaseInfo: LunarReleaseInfo? = null
     @Volatile private var cachedRunsEtag: String? = null
     @Volatile private var cachedRunsInfo: CloudBuildRunInfo? = null
+    @Volatile private var activeDownloadConnection: HttpURLConnection? = null
     private const val MAX_POLL_DURATION_MS = 6 * 60 * 1000L // 最大6分間バックグラウンドで完成を自動監視
 
     // Apple Music 風の温かみのあるダークパレット
@@ -145,22 +148,22 @@ internal object LunarTerminalUpdater {
     }
 
     private data class UpdaterUiState(
-        val heroTitle: String = "アップデートの準備をしています",
-        val heroSubtitle: String = "ボタンを押すと、ドライブの確認から最新版の完成待ちまでバックグラウンドで行います。",
+        val heroTitle: String = "Preparing Update Check",
+        val heroSubtitle: String = "Tap the button to check Drive changes and wait for the latest build in the background.",
         val progress: Int = 0,
         val progressIndeterminate: Boolean = false,
-        val progressLabel: String = "待機中",
-        val primaryLabel: String = "アップデートを確認",
+        val progressLabel: String = "Idle",
+        val primaryLabel: String = "Check for Updates",
         val primaryAccent: Boolean = true,
         val busy: Boolean = false,
         val polling: Boolean = false,
         val downloading: Boolean = false,
         val step1State: StepState = StepState.WAITING,
-        val step1Detail: String = "Googleドライブの新しい更新を探します",
+        val step1Detail: String = "Checks Google Drive for new updates",
         val step2State: StepState = StepState.WAITING,
-        val step2Detail: String = "新しいアプリが作成中か確認します",
+        val step2Detail: String = "Checks whether a new app build is running",
         val step3State: StepState = StepState.WAITING,
-        val step3Detail: String = "ダウンロードできる最新アプリを確認します",
+        val step3Detail: String = "Checks for the latest downloadable APK",
         val latestRelease: LunarReleaseInfo? = null,
         val downloadedApkFile: File? = null,
         val buildErrorLog: String? = null
@@ -243,7 +246,7 @@ internal object LunarTerminalUpdater {
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             conn.disconnect()
             if (code !in 200..299) {
-                throw IllegalStateException("最新情報の取得に失敗しました (HTTP $code)")
+                throw IllegalStateException("Failed to fetch latest release info (HTTP $code)")
             }
             val obj = JSONObject(body)
             val tagName = obj.optString("tag_name", "").trim()
@@ -299,7 +302,7 @@ internal object LunarTerminalUpdater {
         val location = conn.getHeaderField("Location").orEmpty()
         conn.disconnect()
         if (code !in 300..399 || !location.contains("/releases/tag/")) {
-            throw IllegalStateException("GitHub API 制限中のフォールバック取得に失敗しました (HTTP $code)")
+            throw IllegalStateException("Fallback fetch failed during GitHub API rate limit (HTTP $code)")
         }
         val tagName = location.substringAfter("/releases/tag/").substringBefore("?").trim()
         val buildCode = parseBuildCode(tagName, null)
@@ -308,7 +311,7 @@ internal object LunarTerminalUpdater {
         val info = LunarReleaseInfo(
             tagName = tagName,
             title = if (buildCode != null) "LunarTerminal ${tagName.substringBefore("-b")} (build $buildCode)" else "LunarTerminal $tagName",
-            releaseNotes = "GitHub リリースページから最新タグを検出しました（API制限回避モード）",
+            releaseNotes = "Detected latest tag from GitHub releases page (API rate-limit fallback)",
             publishedAt = "",
             releasePageUrl = location,
             apkName = apkName,
@@ -337,7 +340,7 @@ internal object LunarTerminalUpdater {
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             conn.disconnect()
             if (code !in 200..299) {
-                throw IllegalStateException("ビルド状況の取得に失敗しました (HTTP $code)")
+                throw IllegalStateException("Failed to fetch build status (HTTP $code)")
             }
             val runs = JSONObject(body).optJSONArray("workflow_runs")
             val info = if (runs == null || runs.length() == 0) {
@@ -384,7 +387,7 @@ internal object LunarTerminalUpdater {
         return buildString {
             append(raw.take(COPY_SHORT_HEAD_CHARS))
             appendLine()
-            appendLine("... (中略: ${omitted}文字を省略) ...")
+            appendLine("... (omitted ${omitted} characters) ...")
             append(raw.takeLast(COPY_SHORT_TAIL_CHARS))
         }
     }
@@ -406,7 +409,7 @@ internal object LunarTerminalUpdater {
         if (ok) {
             Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(context, "テキストが大きすぎるためコピーできませんでした（短縮コピーをお試しください）", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "Text is too large to copy (try the shortened copy option)", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -417,35 +420,35 @@ internal object LunarTerminalUpdater {
                 context = context,
                 label = "LunarBuildError",
                 text = fullFormatted,
-                toastMessage = "ビルドエラー全文をコピーしました（${fullFormatted.length}文字）"
+                toastMessage = "Copied full build error log (${fullFormatted.length} chars)"
             )
             return
         }
         val shortFormatted = formatBuildErrorForGemini(buildShortenedLog(raw))
         AlertDialog.Builder(context)
-            .setTitle("コピーする文章が長すぎます")
+            .setTitle("Log Text Is Very Long")
             .setMessage(
-                "このエラーログは合計 ${fullFormatted.length} 文字あります。\n" +
-                    "長すぎるとチャット欄への貼り付けが重くなったり途切れたりする場合があります。\n\n" +
-                    "どちらの方法でコピーしますか？"
+                "This error log is ${fullFormatted.length} characters long.\n" +
+                    "Very long logs may lag or get truncated when pasted into chat.\n\n" +
+                    "How would you like to copy it?"
             )
-            .setPositiveButton("すべてコピー (${fullFormatted.length}文字)") { _, _ ->
+            .setPositiveButton("Copy All (${fullFormatted.length} chars)") { _, _ ->
                 copyTextForGemini(
                     context = context,
                     label = "LunarBuildError",
                     text = fullFormatted,
-                    toastMessage = "ビルドエラー全文をコピーしました（${fullFormatted.length}文字）"
+                    toastMessage = "Copied full build error log (${fullFormatted.length} chars)"
                 )
             }
-            .setNeutralButton("短くしてコピー (${shortFormatted.length}文字)") { _, _ ->
+            .setNeutralButton("Copy Shortened (${shortFormatted.length} chars)") { _, _ ->
                 copyTextForGemini(
                     context = context,
                     label = "LunarBuildError",
                     text = shortFormatted,
-                    toastMessage = "ビルドエラー短縮版（先頭＋末尾）をコピーしました（${shortFormatted.length}文字）"
+                    toastMessage = "Copied shortened build error log (${shortFormatted.length} chars)"
                 )
             }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -468,11 +471,14 @@ internal object LunarTerminalUpdater {
             val destFile = File(cacheDir, safeName)
             val tmpFile = File(cacheDir, "$safeName.part")
 
+            coroutineContext.ensureActive()
             val conn = openHttpFollowingRedirects(downloadUrl, acceptHeader = "application/octet-stream")
+            activeDownloadConnection = conn
             try {
+                coroutineContext.ensureActive()
                 val code = conn.responseCode
                 if (code !in 200..299) {
-                    throw IllegalStateException("ダウンロードに失敗しました (HTTP $code)")
+                    throw IllegalStateException("Download failed (HTTP $code)")
                 }
                 val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedSize
                 var received = 0L
@@ -481,6 +487,7 @@ internal object LunarTerminalUpdater {
                     FileOutputStream(tmpFile).use { output ->
                         val buf = ByteArray(16 * 1024)
                         while (true) {
+                            coroutineContext.ensureActive()
                             val read = input.read(buf)
                             if (read <= 0) {
                                 break
@@ -496,9 +503,10 @@ internal object LunarTerminalUpdater {
                         output.flush()
                     }
                 }
+                coroutineContext.ensureActive()
                 onProgress(received, if (total > 0L) total else received)
                 if (!tmpFile.isFile || tmpFile.length() <= 0L) {
-                    throw IllegalStateException("ダウンロードされたファイルが空でした")
+                    throw IllegalStateException("Downloaded file was empty")
                 }
                 if (destFile.exists()) {
                     destFile.delete()
@@ -508,7 +516,16 @@ internal object LunarTerminalUpdater {
                     tmpFile.delete()
                 }
                 destFile
+            } catch (e: CancellationException) {
+                tmpFile.delete()
+                throw e
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                throw t
             } finally {
+                if (activeDownloadConnection === conn) {
+                    activeDownloadConnection = null
+                }
                 conn.disconnect()
             }
         }
@@ -517,7 +534,7 @@ internal object LunarTerminalUpdater {
     suspend fun triggerDriveToGitHubSync(rawUrl: String): GasBuildTriggerResult = withContext(Dispatchers.IO) {
         val clean = rawUrl.trim()
         if (clean.isEmpty()) {
-            return@withContext GasBuildTriggerResult(false, "クラウド連携 URL が未設定です")
+            return@withContext GasBuildTriggerResult(false, "Cloud Sync URL is not configured")
         }
         val targetUrl = when {
             clean.contains("format=json", ignoreCase = true) -> clean
@@ -531,24 +548,24 @@ internal object LunarTerminalUpdater {
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
-                    return@runCatching GasBuildTriggerResult(false, "クラウド同期エラー (HTTP $code)")
+                    return@runCatching GasBuildTriggerResult(false, "Cloud sync error (HTTP $code)")
                 }
                 val parsed = runCatching { JSONObject(body) }.getOrNull()
                 if (parsed != null) {
                     val ok = parsed.optBoolean("ok", true)
                     val msg = parsed.optString("message", "").ifBlank {
-                        parsed.optString("error", "完了しました")
+                        parsed.optString("error", "Completed")
                     }
                     val count = parsed.optJSONArray("changedFiles")?.length() ?: 0
                     GasBuildTriggerResult(ok = ok, message = msg, changedCount = count)
                 } else {
-                    GasBuildTriggerResult(true, "変更の確認を送信しました")
+                    GasBuildTriggerResult(true, "Sent change check request")
                 }
             } finally {
                 conn.disconnect()
             }
         }.getOrElse { err ->
-            GasBuildTriggerResult(false, "通信エラー: ${err.message ?: "ネットワークを確認してください"}")
+            GasBuildTriggerResult(false, "Network error: ${err.message ?: "Please check your connection"}")
         }
     }
 
@@ -556,7 +573,7 @@ internal object LunarTerminalUpdater {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             Toast.makeText(
                 context,
-                "「この提供元のアプリを許可」をオンにして戻ってください",
+                "Enable \"Allow from this source\" and return to continue",
                 Toast.LENGTH_LONG
             ).show()
             val settingsIntent = Intent(
@@ -592,10 +609,10 @@ internal object LunarTerminalUpdater {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val ch = NotificationChannel(
                     NOTIF_CHANNEL_ID,
-                    "LunarTerminal アップデート通知",
+                    "LunarTerminal Updates",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "新しいバージョンの APK が完成したときに通知します"
+                    description = "Notifies when a new APK version is ready"
                 }
                 nm.createNotificationChannel(ch)
             }
@@ -638,7 +655,7 @@ internal object LunarTerminalUpdater {
                     downloading = false,
                     progressIndeterminate = false,
                     progress = 10,
-                    primaryLabel = if (includeDriveSync) "バックグラウンドで確認中…" else "最新情報を読み込み中…",
+                    primaryLabel = if (includeDriveSync) "Checking in background…" else "Loading latest info…",
                     buildErrorLog = null
                 )
             }
@@ -653,31 +670,31 @@ internal object LunarTerminalUpdater {
                         it.copy(
                             progress = 35,
                             step1State = StepState.WAITING,
-                            step1Detail = "クラウド連携 URL が未設定のためスキップしました"
+                            step1Detail = "Skipped (Cloud Sync URL not configured)"
                         )
                     }
                 } else {
                     updateState {
                         it.copy(
-                            heroTitle = "ドライブの変更を確認しています",
-                            heroSubtitle = "このままホーム画面に戻ってもバックグラウンドで確認を続けます。",
+                            heroTitle = "Checking Drive Changes",
+                            heroSubtitle = "You can return to the home screen; checking continues in the background.",
                             progress = 24,
-                            progressLabel = "ステップ 1 / 3  •  Googleドライブを確認中…",
+                            progressLabel = "Step 1 / 3  •  Checking Google Drive…",
                             step1State = StepState.RUNNING,
-                            step1Detail = "ドライブの更新ファイルを探しています…",
+                            step1Detail = "Scanning Drive for updated files…",
                             step2State = StepState.WAITING,
-                            step2Detail = "順番に確認します",
+                            step2Detail = "Queued next",
                             step3State = StepState.WAITING,
-                            step3Detail = "順番に確認します"
+                            step3Detail = "Queued next"
                         )
                     }
                     val gasRes = triggerDriveToGitHubSync(savedUrl)
                     if (gasRes.ok) {
                         pushedCount = gasRes.changedCount
                         val summary = if (pushedCount > 0) {
-                            "${pushedCount}件の変更を送信しました（自動ビルド開始）"
+                            "Pushed $pushedCount changes (auto-build started)"
                         } else {
-                            "ドライブに未送信の変更はありませんでした"
+                            "No pending changes on Drive"
                         }
                         updateState {
                             it.copy(
@@ -696,7 +713,7 @@ internal object LunarTerminalUpdater {
                         }
                     }
                     if (pushedCount > 0) {
-                        updateState { it.copy(progressLabel = "ビルドの開始を待っています…") }
+                        updateState { it.copy(progressLabel = "Waiting for build to start…") }
                         delay(2500L)
                     }
                 }
@@ -707,9 +724,9 @@ internal object LunarTerminalUpdater {
                         progress = 30,
                         step1State = StepState.WAITING,
                         step1Detail = if (hasGas) {
-                            "「アップデートを確認」を押すとドライブ同期もまとめて実行します"
+                            "Tap \"Check for Updates\" to also sync Drive changes"
                         } else {
-                            "下の「クラウド連携設定」で自動同期を有効にできます"
+                            "Configure \"Cloud Sync Settings\" below to enable auto-sync"
                         }
                     )
                 }
@@ -718,12 +735,12 @@ internal object LunarTerminalUpdater {
             // --- Step 2: クラウドビルド状況確認 ---
             updateState {
                 it.copy(
-                    heroTitle = "ビルド状況を確認しています",
-                    heroSubtitle = "クラウドで新しいアプリを作成中かどうかチェックしています。",
+                    heroTitle = "Checking Build Status",
+                    heroSubtitle = "Checking whether a new cloud build is in progress.",
                     progress = 62,
-                    progressLabel = "ステップ 2 / 3  •  クラウドビルドを確認中…",
+                    progressLabel = "Step 2 / 3  •  Checking cloud build…",
                     step2State = StepState.RUNNING,
-                    step2Detail = "クラウドのビルド状況を取得しています…"
+                    step2Detail = "Fetching cloud build status…"
                 )
             }
 
@@ -732,20 +749,20 @@ internal object LunarTerminalUpdater {
             runRes.onSuccess { runInfo ->
                 when {
                     runInfo == null -> {
-                        updateState { it.copy(step2State = StepState.DONE, step2Detail = "ビルド履歴なし") }
+                        updateState { it.copy(step2State = StepState.DONE, step2Detail = "No build history") }
                     }
                     runInfo.isActive -> {
                         buildActive = true
-                        val statusJa = if (runInfo.status.equals("queued", ignoreCase = true)) "開始待ち" else "作成中"
+                        val statusEn = if (runInfo.status.equals("queued", ignoreCase = true)) "queued" else "building"
                         updateState {
                             it.copy(
                                 step2State = StepState.BUILDING,
-                                step2Detail = "いま新しいアプリをクラウドで${statusJa}です（通常1〜2分）"
+                                step2Detail = "Cloud build is currently $statusEn (usually 1–2 min)"
                             )
                         }
                     }
                     runInfo.conclusion.equals("success", ignoreCase = true) -> {
-                        updateState { it.copy(step2State = StepState.DONE, step2Detail = "最新のビルドは正常に完了しています") }
+                        updateState { it.copy(step2State = StepState.DONE, step2Detail = "Latest build completed successfully") }
                     }
                     else -> {
                         val errLog = if (runInfo.conclusion.equals("failure", ignoreCase = true)) {
@@ -754,41 +771,41 @@ internal object LunarTerminalUpdater {
                         updateState {
                             it.copy(
                                 step2State = StepState.ERROR,
-                                step2Detail = "直前のビルド結果: ${runInfo.conclusion.ifBlank { runInfo.status }}",
+                                step2Detail = "Last build result: ${runInfo.conclusion.ifBlank { runInfo.status }}",
                                 buildErrorLog = errLog
                             )
                         }
                     }
                 }
             }.onFailure {
-                updateState { it.copy(step2State = StepState.WAITING, step2Detail = "ビルド状況を取得できませんでした") }
+                updateState { it.copy(step2State = StepState.WAITING, step2Detail = "Could not fetch build status") }
             }
 
             // --- Step 3: 最新リリース確認 ---
             updateState {
                 it.copy(
-                    heroTitle = "最新バージョンを確認しています",
-                    heroSubtitle = "インストールできるアプリがあるか確認しています。",
+                    heroTitle = "Checking Latest Version",
+                    heroSubtitle = "Checking if an installable update is available.",
                     progress = 85,
-                    progressLabel = "ステップ 3 / 3  •  最新バージョンを確認中…",
+                    progressLabel = "Step 3 / 3  •  Checking latest release…",
                     step3State = StepState.RUNNING,
-                    step3Detail = "配布中の最新アプリを確認しています…"
+                    step3Detail = "Checking published releases…"
                 )
             }
 
             val relRes = fetchLatestRelease()
             val initialRel = relRes.getOrNull()
             if (initialRel == null) {
-                val errMsg = relRes.exceptionOrNull()?.message ?: "ネットワークエラー"
+                val errMsg = relRes.exceptionOrNull()?.message ?: "Network error"
                 updateState {
                     it.copy(
                         busy = false,
                         polling = false,
                         progress = 0,
-                        heroTitle = "確認できませんでした",
-                        heroSubtitle = "通信環境をご確認のうえ、もう一度お試しください。",
-                        progressLabel = "エラーが発生しました",
-                        primaryLabel = "アップデートを確認",
+                        heroTitle = "Update Check Failed",
+                        heroSubtitle = "Please check your network connection and try again.",
+                        progressLabel = "An error occurred",
+                        primaryLabel = "Check for Updates",
                         primaryAccent = true,
                         step3State = StepState.ERROR,
                         step3Detail = errMsg
@@ -803,8 +820,8 @@ internal object LunarTerminalUpdater {
                 if (includeDriveSync) {
                     postUpdateNotification(
                         appContext,
-                        "LunarTerminal のアップデートが届きました",
-                        "${initialRel.title} をインストールできます。タップして更新センターを開きます。"
+                        "LunarTerminal Update Available",
+                        "${initialRel.title} is ready to install. Tap to open Update Center."
                     )
                 }
                 return@launch
@@ -820,13 +837,13 @@ internal object LunarTerminalUpdater {
                             polling = false,
                             latestRelease = initialRel,
                             progress = 72,
-                            heroTitle = "新しいアプリを作成中です",
-                            heroSubtitle = "「アップデートを確認」を押すと、完成するまでバックグラウンドで見守って通知します。",
-                            progressLabel = "クラウドビルド実行中…",
-                            primaryLabel = "完成をバックグラウンドで待つ",
+                            heroTitle = "Building New Version",
+                            heroSubtitle = "Tap \"Wait in Background\" to monitor until ready and notify you.",
+                            progressLabel = "Cloud build running…",
+                            primaryLabel = "Wait in Background",
                             primaryAccent = true,
                             step3State = StepState.DONE,
-                            step3Detail = "現在の配布版は ${initialRel.title} です"
+                            step3Detail = "Latest published release: ${initialRel.title}"
                         )
                     }
                 } else {
@@ -836,13 +853,13 @@ internal object LunarTerminalUpdater {
                             polling = false,
                             latestRelease = initialRel,
                             progress = 100,
-                            heroTitle = "LunarTerminal は最新です",
-                            heroSubtitle = "最新バージョン（${initialRel.title}）をお使いです。",
-                            progressLabel = "すべての確認が完了しました",
-                            primaryLabel = "アップデートを確認",
+                            heroTitle = "LunarTerminal Is Up to Date",
+                            heroSubtitle = "You are running the latest version (${initialRel.title}).",
+                            progressLabel = "All checks completed",
+                            primaryLabel = "Check for Updates",
                             primaryAccent = true,
                             step3State = StepState.DONE,
-                            step3Detail = "配布中の最新版は ${initialRel.title} です"
+                            step3Detail = "Latest published release: ${initialRel.title}"
                         )
                     }
                 }
@@ -858,15 +875,15 @@ internal object LunarTerminalUpdater {
                     polling = true,
                     latestRelease = initialRel,
                     progress = 72,
-                    heroTitle = "新しいアプリを作成中です",
-                    heroSubtitle = "このままホーム画面に戻っても大丈夫です。完成したら通知でお知らせします。",
-                    progressLabel = "バックグラウンドで自動確認中…（残り 6:00）",
-                    primaryLabel = "今すぐ再チェック",
+                    heroTitle = "Building New Version",
+                    heroSubtitle = "You can leave this screen. You will be notified once the build is ready.",
+                    progressLabel = "Monitoring in background… (6:00 left)",
+                    primaryLabel = "Check Now",
                     primaryAccent = true,
                     step2State = StepState.BUILDING,
-                    step2Detail = "クラウドでビルド中… 完成を自動で待っています",
+                    step2Detail = "Building in the cloud… waiting automatically",
                     step3State = StepState.RUNNING,
-                    step3Detail = "新しい APK の公開を待機しています…"
+                    step3Detail = "Waiting for new APK release…"
                 )
             }
 
@@ -883,7 +900,7 @@ internal object LunarTerminalUpdater {
                     updateState {
                         it.copy(
                             progress = barPct,
-                            progressLabel = String.format(Locale.US, "バックグラウンドで自動確認中…（残り %d:%02d）", mm, ss)
+                            progressLabel = String.format(Locale.US, "Monitoring in background… (%d:%02d left)", mm, ss)
                         )
                     }
                     delay(1000L)
@@ -894,8 +911,8 @@ internal object LunarTerminalUpdater {
                     applyReadyReleaseState(latestRel)
                     postUpdateNotification(
                         appContext,
-                        "LunarTerminal の新しいバージョンが完成しました",
-                        "${latestRel.title} をインストールできます。タップして更新センターを開きます。"
+                        "New LunarTerminal Version Ready",
+                        "${latestRel.title} is ready to install. Tap to open Update Center."
                     )
                     return@launch
                 }
@@ -916,26 +933,26 @@ internal object LunarTerminalUpdater {
                             busy = false,
                             polling = false,
                             progress = 0,
-                            heroTitle = "ビルドが完了できませんでした",
+                            heroTitle = "Build Failed",
                             heroSubtitle = if (!errLog.isNullOrBlank()) {
-                                "下の赤いカードからエラーログをワンタップでコピーしてチャットに送れます。"
+                                "Tap the red card below to copy the error log and paste it into chat."
                             } else {
-                                "GitHub Actions でエラーが発生しました。下の「ビルド状況を見る」から確認できます。"
+                                "An error occurred in GitHub Actions. Tap \"Build Status\" below to inspect."
                             },
-                            progressLabel = "ビルド停止（${runCheck.conclusion}）",
-                            primaryLabel = "アップデートを確認",
+                            progressLabel = "Build stopped (${runCheck.conclusion})",
+                            primaryLabel = "Check for Updates",
                             primaryAccent = true,
                             step2State = StepState.ERROR,
-                            step2Detail = "クラウドビルドが ${runCheck.conclusion} で終了しました",
+                            step2Detail = "Cloud build ended with: ${runCheck.conclusion}",
                             step3State = StepState.WAITING,
-                            step3Detail = "新しい APK は作成されませんでした",
+                            step3Detail = "No new APK was produced",
                             buildErrorLog = errLog
                         )
                     }
                     postUpdateNotification(
                         appContext,
-                        "LunarTerminal のビルドに失敗しました",
-                        "タップしてエラーログを確認・コピーできます。"
+                        "LunarTerminal Build Failed",
+                        "Tap to inspect and copy the error log."
                     )
                     return@launch
                 }
@@ -947,15 +964,15 @@ internal object LunarTerminalUpdater {
                     busy = false,
                     polling = false,
                     progress = 95,
-                    heroTitle = "確認の待機時間を過ぎました",
-                    heroSubtitle = "まだビルドが続いている可能性があります。少し置いてからもう一度お試しください。",
-                    progressLabel = "自動待機が時間上限（6分）に達しました",
-                    primaryLabel = "アップデートを確認",
+                    heroTitle = "Background Wait Timed Out",
+                    heroSubtitle = "The build may still be running. Please wait a moment and try again.",
+                    progressLabel = "Background wait reached 6-minute limit",
+                    primaryLabel = "Check for Updates",
                     primaryAccent = true,
                     step2State = StepState.WAITING,
-                    step2Detail = "自動監視を終了しました（再確認できます）",
+                    step2Detail = "Background monitoring stopped (you can check again)",
                     step3State = StepState.WAITING,
-                    step3Detail = "新しい APK はまだ公開されていませんでした"
+                    step3Detail = "No new APK has been published yet"
                 )
             }
         }
@@ -968,15 +985,15 @@ internal object LunarTerminalUpdater {
                 polling = false,
                 latestRelease = rel,
                 progress = 100,
-                heroTitle = "新しいアップデートがあります",
-                heroSubtitle = "${rel.title} が届いています。下のボタンからそのまま更新できます。",
-                progressLabel = "アップデート準備完了",
-                primaryLabel = "もう一度確認する",
+                heroTitle = "Update Available",
+                heroSubtitle = "${rel.title} is available. Tap below to update.",
+                progressLabel = "Ready to update",
+                primaryLabel = "Check Again",
                 primaryAccent = false,
                 step2State = StepState.DONE,
-                step2Detail = "最新のビルドが完了しました",
+                step2Detail = "Latest build completed",
                 step3State = StepState.DONE,
-                step3Detail = "新しいバージョン（${rel.title}）が見つかりました"
+                step3Detail = "New version found: ${rel.title}"
             )
         }
     }
@@ -990,11 +1007,39 @@ internal object LunarTerminalUpdater {
                 polling = false,
                 downloading = false,
                 progressIndeterminate = false,
-                progressLabel = "バックグラウンド待機を中止しました",
-                primaryLabel = "アップデートを確認",
+                progressLabel = "Background wait cancelled",
+                primaryLabel = "Check for Updates",
                 primaryAccent = true,
                 step2State = if (it.step2State == StepState.BUILDING || it.step2State == StepState.RUNNING) StepState.WAITING else it.step2State,
                 step3State = if (it.step3State == StepState.RUNNING) StepState.WAITING else it.step3State
+            )
+        }
+    }
+
+    private fun cancelDownload() {
+        val conn = activeDownloadConnection
+        activeDownloadConnection = null
+        backgroundJob?.cancel()
+        backgroundJob = null
+        if (conn != null) {
+            updaterScope.launch(Dispatchers.IO) {
+                runCatching { conn.disconnect() }
+            }
+        }
+        updateState {
+            it.copy(
+                busy = false,
+                polling = false,
+                downloading = false,
+                progressIndeterminate = false,
+                progress = 0,
+                heroTitle = "Download Cancelled",
+                heroSubtitle = "Tap \"Update Now\" whenever you are ready to try again.",
+                progressLabel = "Download cancelled",
+                primaryLabel = "Check for Updates",
+                primaryAccent = true,
+                step3State = StepState.WAITING,
+                step3Detail = "Download cancelled"
             )
         }
     }
@@ -1076,7 +1121,7 @@ internal object LunarTerminalUpdater {
             setPadding((14 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (4 * dp).toInt())
         }
         navBar.addView(TextView(context).apply {
-            text = "‹ 戻る"
+            text = "‹ Back"
             textSize = 16.5f
             setTextColor(COLOR_ACCENT)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
@@ -1199,7 +1244,7 @@ internal object LunarTerminalUpdater {
         })
 
         heroCard.addView(TextView(context).apply {
-            text = "現在 v$localName  •  build $localCode"
+            text = "Current v$localName  •  build $localCode"
             textSize = 12.5f
             gravity = Gravity.CENTER
             setTextColor(COLOR_TEXT_SECONDARY)
@@ -1245,16 +1290,16 @@ internal object LunarTerminalUpdater {
         }
         heroCard.addView(tvProgressLabel)
 
-        val btnPrimary = makePillButton("アップデートを確認", COLOR_ACCENT, Color.WHITE)
+        val btnPrimary = makePillButton("Check for Updates", COLOR_ACCENT, Color.WHITE)
         heroCard.addView(btnPrimary)
 
-        val btnInstall = makePillButton("↓ 今すぐアップデート", COLOR_SUCCESS, Color.BLACK).apply {
+        val btnInstall = makePillButton("↓ Update Now", COLOR_SUCCESS, Color.BLACK).apply {
             visibility = View.GONE
         }
         heroCard.addView(btnInstall)
 
         val tvCancelWait = TextView(context).apply {
-            text = "バックグラウンド待機を中止"
+            text = "Stop Background Wait"
             textSize = 12.5f
             gravity = Gravity.CENTER
             setTextColor(COLOR_TEXT_MUTED)
@@ -1284,7 +1329,7 @@ internal object LunarTerminalUpdater {
         }
 
         stepsCard.addView(TextView(context).apply {
-            text = "確認のステップ"
+            text = "Check Steps"
             textSize = 14f
             setTextColor(COLOR_TEXT_SECONDARY)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
@@ -1361,9 +1406,9 @@ internal object LunarTerminalUpdater {
             return StepRowHolder(badgeContainer, badgeLabel, spinner, tvDetail)
         }
 
-        val step1 = addStepRow("1", "ドライブの変更をチェック", false)
-        val step2 = addStepRow("2", "クラウドのビルド状況", false)
-        val step3 = addStepRow("3", "最新バージョンの確認", true)
+        val step1 = addStepRow("1", "Check Drive Changes", false)
+        val step2 = addStepRow("2", "Cloud Build Status", false)
+        val step3 = addStepRow("3", "Latest Version Check", true)
 
         fun renderStep(holder: StepRowHolder, indexLabel: String, state: StepState, detailText: String) {
             holder.detail.text = detailText
@@ -1422,7 +1467,7 @@ internal object LunarTerminalUpdater {
             }
         }
         buildErrorCard.addView(TextView(context).apply {
-            text = "ビルドエラー詳細（自動回収）"
+            text = "Build Error Details (Auto-collected)"
             textSize = 13.5f
             setTextColor(COLOR_DANGER)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
@@ -1437,7 +1482,7 @@ internal object LunarTerminalUpdater {
             setPadding(0, (8 * dp).toInt(), 0, (12 * dp).toInt())
         }
         buildErrorCard.addView(tvBuildErrorExcerpt)
-        val btnCopyBuildError = makePillButton("エラーログをコピーしてGeminiへ送る", COLOR_DANGER, Color.WHITE).apply {
+        val btnCopyBuildError = makePillButton("Copy Error Log for Gemini", COLOR_DANGER, Color.WHITE).apply {
             setOnClickListener {
                 val raw = uiState.buildErrorLog.orEmpty()
                 copyBuildErrorWithLengthGuard(context, raw)
@@ -1464,7 +1509,7 @@ internal object LunarTerminalUpdater {
             }
         }
         crashCard.addView(TextView(context).apply {
-            text = "保存済みのクラッシュログ"
+            text = "Saved Crash Log"
             textSize = 13.5f
             setTextColor(0xFFFF9F0A.toInt())
             setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
@@ -1481,8 +1526,14 @@ internal object LunarTerminalUpdater {
         val crashBtnRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (4 * dp).toInt()
+            }
         }
-        val btnCopyCrash = makePillButton("クラッシュログをコピー", COLOR_ELEVATED, COLOR_TEXT_PRIMARY).apply {
+        val btnCopyCrash = makePillButton("Copy Crash Log", COLOR_ELEVATED, COLOR_TEXT_PRIMARY).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = (8 * dp).toInt()
             }
@@ -1490,12 +1541,16 @@ internal object LunarTerminalUpdater {
                 LunarCrashReporter.copyCrashForGemini(context)
             }
         }
-        val btnClearCrash = makePillButton("消去", COLOR_BG, COLOR_TEXT_MUTED).apply {
-            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+        val btnClearCrash = makePillButton("Clear", COLOR_BG, COLOR_TEXT_MUTED).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setPadding((18 * dp).toInt(), (14 * dp).toInt(), (18 * dp).toInt(), (14 * dp).toInt())
             setOnClickListener {
                 LunarCrashReporter.clearCrash(context)
                 crashCard.visibility = View.GONE
-                Toast.makeText(context, "クラッシュログを消去しました", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Crash log cleared", Toast.LENGTH_SHORT).show()
             }
         }
         crashBtnRow.addView(btnCopyCrash)
@@ -1553,37 +1608,37 @@ internal object LunarTerminalUpdater {
             return tv
         }
 
-        val tvGasSetting = addFooterLink("クラウド連携設定") {
+        val tvGasSetting = addFooterLink("Cloud Sync Settings") {
             val input = EditText(context).apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
                 hint = "https://script.google.com/macros/s/.../exec?key=..."
                 setText(getSavedGasTriggerUrl(context))
             }
             AlertDialog.Builder(context)
-                .setTitle("クラウド連携 URL")
-                .setMessage("ドライブの変更を自動で送るための Apps Script URL を貼り付けてください。")
+                .setTitle("Cloud Sync URL")
+                .setMessage("Paste the Apps Script URL used to sync Drive changes automatically.")
                 .setView(input)
-                .setPositiveButton("保存") { _, _ ->
+                .setPositiveButton("Save") { _, _ ->
                     saveGasTriggerUrl(context, input.text.toString())
-                    Toast.makeText(context, "連携 URL を保存しました", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Cloud Sync URL saved", Toast.LENGTH_SHORT).show()
                 }
-                .setNegativeButton("キャンセル", null)
+                .setNegativeButton("Cancel", null)
                 .show()
         }
         footerRow.addView(TextView(context).apply {
-            text = "・"
+            text = "•"
             textSize = 12.5f
             setTextColor(COLOR_TEXT_MUTED)
         })
-        addFooterLink("ビルド状況を見る") {
+        addFooterLink("Build Status") {
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ACTIONS_WEB_URL))) }
         }
         footerRow.addView(TextView(context).apply {
-            text = "・"
+            text = "•"
             textSize = 12.5f
             setTextColor(COLOR_TEXT_MUTED)
         })
-        addFooterLink("配布ページ") {
+        addFooterLink("Releases") {
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_WEB_URL))) }
         }
         body.addView(footerRow)
@@ -1643,7 +1698,7 @@ internal object LunarTerminalUpdater {
                     }
                 }
                 if (detailLines.isNotEmpty()) {
-                    tvReleaseNoteTitle.text = "最新リリース: ${rel.title}"
+                    tvReleaseNoteTitle.text = "Latest Release: ${rel.title}"
                     tvReleaseNoteBody.text = detailLines.joinToString("\n")
                     releaseNoteCard.visibility = View.VISIBLE
                 }
@@ -1651,20 +1706,24 @@ internal object LunarTerminalUpdater {
                 val newer = isRemoteNewer(localCode, rel.remoteBuildCode)
                 if (!rel.apkDownloadUrl.isNullOrBlank() && !state.busy) {
                     btnInstall.visibility = View.VISIBLE
-                    btnInstall.isEnabled = !state.downloading
-                    btnInstall.alpha = if (state.downloading) 0.55f else 1f
-                    if (state.downloadedApkFile != null && state.downloadedApkFile.isFile &&
+                    btnInstall.isEnabled = true
+                    btnInstall.alpha = 1f
+                    if (state.downloading) {
+                        btnInstall.text = "✕ Cancel Download"
+                        (btnInstall.background as? GradientDrawable)?.setColor(COLOR_DANGER)
+                        btnInstall.setTextColor(Color.WHITE)
+                    } else if (state.downloadedApkFile != null && state.downloadedApkFile.isFile &&
                         state.downloadedApkFile.name == (rel.apkName ?: "LunarTerminal-${rel.tagName}.apk")
                     ) {
-                        btnInstall.text = "インストーラーを開く (${rel.tagName})"
+                        btnInstall.text = "Open Installer (${rel.tagName})"
                         (btnInstall.background as? GradientDrawable)?.setColor(COLOR_SUCCESS)
                         btnInstall.setTextColor(Color.BLACK)
                     } else if (newer) {
-                        btnInstall.text = "↓ 今すぐアップデート (${rel.tagName})"
+                        btnInstall.text = "↓ Update Now (${rel.tagName})"
                         (btnInstall.background as? GradientDrawable)?.setColor(COLOR_SUCCESS)
                         btnInstall.setTextColor(Color.BLACK)
                     } else {
-                        btnInstall.text = "最新版を再インストール (${rel.tagName})"
+                        btnInstall.text = "Reinstall Latest (${rel.tagName})"
                         (btnInstall.background as? GradientDrawable)?.setColor(COLOR_ELEVATED)
                         btnInstall.setTextColor(COLOR_TEXT_SECONDARY)
                     }
@@ -1682,6 +1741,10 @@ internal object LunarTerminalUpdater {
         }
 
         btnInstall.setOnClickListener {
+            if (uiState.downloading) {
+                cancelDownload()
+                return@setOnClickListener
+            }
             val rel = uiState.latestRelease ?: return@setOnClickListener
             val apkUrl = rel.apkDownloadUrl ?: return@setOnClickListener
             val apkName = rel.apkName ?: "LunarTerminal-${rel.tagName}.apk"
@@ -1700,17 +1763,20 @@ internal object LunarTerminalUpdater {
                         downloading = true,
                         progressIndeterminate = false,
                         progress = 0,
-                        heroTitle = "アップデートをダウンロード中",
-                        heroSubtitle = "完了するとインストーラーが開きます。",
-                        progressLabel = "0%  •  接続中…",
-                        primaryLabel = "ダウンロード中…",
+                        heroTitle = "Downloading Update",
+                        heroSubtitle = "The installer will open automatically when finished.",
+                        progressLabel = "0%  •  Connecting…",
+                        primaryLabel = "Downloading…",
                         step3State = StepState.RUNNING,
-                        step3Detail = "最新アプリをダウンロードしています…"
+                        step3Detail = "Downloading latest APK…"
                     )
                 }
 
                 val dl = downloadApk(appContext, apkUrl, apkName, rel.apkSizeBytes) { got, total ->
                     updaterScope.launch {
+                        if (!uiState.downloading) {
+                            return@launch
+                        }
                         if (total > 0L) {
                             val pct = ((got * 100L) / total).toInt().coerceIn(0, 100)
                             val gotMb = String.format(Locale.US, "%.1f", got / (1024.0 * 1024.0))
@@ -1726,7 +1792,7 @@ internal object LunarTerminalUpdater {
                             updateState {
                                 it.copy(
                                     progressIndeterminate = true,
-                                    progressLabel = "ダウンロード中…"
+                                    progressLabel = "Downloading…"
                                 )
                             }
                         }
@@ -1734,34 +1800,40 @@ internal object LunarTerminalUpdater {
                 }
 
                 dl.onSuccess { file ->
+                    if (!uiState.downloading) {
+                        return@onSuccess
+                    }
                     updateState {
                         it.copy(
                             downloading = false,
                             downloadedApkFile = file,
                             progressIndeterminate = false,
                             progress = 100,
-                            heroTitle = "ダウンロード完了",
-                            heroSubtitle = "インストーラーが開きます。画面の案内にそって更新してください。",
-                            progressLabel = "100%  •  インストール準備完了",
-                            primaryLabel = "もう一度確認する",
+                            heroTitle = "Download Complete",
+                            heroSubtitle = "Opening installer. Follow the on-screen prompts to update.",
+                            progressLabel = "100%  •  Ready to install",
+                            primaryLabel = "Check Again",
                             step3State = StepState.DONE,
-                            step3Detail = "ダウンロードが完了しました"
+                            step3Detail = "Download complete"
                         )
                     }
                     launchApkInstaller(appContext, file)
                 }.onFailure { err ->
+                    if (err is CancellationException || !uiState.downloading) {
+                        return@onFailure
+                    }
                     updateState {
                         it.copy(
                             downloading = false,
                             progressIndeterminate = false,
                             progress = 0,
-                            heroTitle = "ダウンロードに失敗しました",
-                            heroSubtitle = err.message ?: "もう一度お試しください。",
-                            progressLabel = "ダウンロード中断",
-                            primaryLabel = "アップデートを確認",
+                            heroTitle = "Download Failed",
+                            heroSubtitle = err.message ?: "Please try again.",
+                            progressLabel = "Download interrupted",
+                            primaryLabel = "Check for Updates",
                             primaryAccent = true,
                             step3State = StepState.ERROR,
-                            step3Detail = "ダウンロードに失敗しました"
+                            step3Detail = "Download failed"
                         )
                     }
                 }
@@ -1835,13 +1907,13 @@ internal object LunarTerminalUpdater {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (loc.isNullOrBlank()) {
-                    throw IllegalStateException("リダイレクト先が空でした (HTTP $code)")
+                    throw IllegalStateException("Empty redirect location (HTTP $code)")
                 }
                 current = URL(URL(current), loc).toString()
             } else {
                 return conn
             }
         }
-        throw IllegalStateException("リダイレクト回数が上限を超えました")
+        throw IllegalStateException("Too many redirects")
     }
 }

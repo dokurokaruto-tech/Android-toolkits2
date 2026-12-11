@@ -72,6 +72,7 @@ import com.google.android.material.textview.MaterialTextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -641,7 +642,7 @@ class ChatOverlayActivity : androidx.appcompat.app.AppCompatActivity(), SharedPr
     private val displayMessages = mutableListOf<ChatDisplayItem>()
     private lateinit var adapter: ChatAdapter
     
-    private val coroutineScope = CoroutineScope(Dispatchers.Main + Job())
+    private val coroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val replyNoticeOwner = Any()
     private var replyChatResumed = false
     private var replySessionPinned: String? = null

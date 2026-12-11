@@ -829,4 +829,52 @@ class MusicPlaybackClipPolicyTest {
         assertNotNull("ExoPlayer was not initialized within timeout", exo)
         return exo!!
     }
+
+    @Test
+    fun shouldReconfigureOnLibrarySync_normalModeGaplessClipDoesNotTriggerReconfigure() {
+        val gaplessActiveSpec = PlaybackClipSpec(
+            kind = PlaybackClipKind.LEADING_SILENCE_REPEAT,
+            clipStartMs = 450L,
+            clipEndMs = null,
+            initialSeekUiMs = 450L,
+            loopBehavior = PlayerLoopBehavior.NONE
+        )
+        val resolvedNormalSpec = PlaybackClipSpec(
+            kind = PlaybackClipKind.FULL,
+            clipStartMs = 0L,
+            clipEndMs = null,
+            initialSeekUiMs = 450L,
+            loopBehavior = PlayerLoopBehavior.NONE
+        )
+        assertFalse(
+            MusicPlaybackClipPolicy.shouldReconfigureOnLibrarySync(
+                activeSpec = gaplessActiveSpec,
+                newSpec = resolvedNormalSpec
+            )
+        )
+    }
+
+    @Test
+    fun shouldReconfigureOnLibrarySync_repeatOneSilenceChangeStillTriggersReconfigure() {
+        val oldRepeatSpec = PlaybackClipSpec(
+            kind = PlaybackClipKind.LEADING_SILENCE_REPEAT,
+            clipStartMs = 450L,
+            clipEndMs = null,
+            initialSeekUiMs = 450L,
+            loopBehavior = PlayerLoopBehavior.REPEAT_ONE
+        )
+        val newRepeatSpec = PlaybackClipSpec(
+            kind = PlaybackClipKind.LEADING_SILENCE_REPEAT,
+            clipStartMs = 800L,
+            clipEndMs = null,
+            initialSeekUiMs = 800L,
+            loopBehavior = PlayerLoopBehavior.REPEAT_ONE
+        )
+        assertTrue(
+            MusicPlaybackClipPolicy.shouldReconfigureOnLibrarySync(
+                activeSpec = oldRepeatSpec,
+                newSpec = newRepeatSpec
+            )
+        )
+    }
 }

@@ -70,7 +70,7 @@ class HomeCarouselActivity : AppCompatActivity() {
                 if (pulled.status == DiaryPullStatus.UPDATED) {
                     Toast.makeText(
                         this@HomeCarouselActivity,
-                        "Driveの最新の日記を反映しました（${pulled.entryCount}件）",
+                        "Synced latest diary from Drive (${pulled.entryCount} entries)",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -95,14 +95,14 @@ class HomeCarouselActivity : AppCompatActivity() {
         lockHelpAskedThisSession = true
         runCatching {
             MaterialAlertDialogBuilder(this)
-                .setTitle("ロック画面の音楽操作がオフです")
+                .setTitle("Lock Screen Music Controls Are Off")
                 .setMessage(
-                    "ロック画面で壁紙の音楽ボタンを直接タップ操作するには、ユーザー補助設定で「Music Wallpaper Lock Controls」を ON にしてください。"
+                    "To tap music controls directly on the lock screen wallpaper, enable \"Music Wallpaper Lock Controls\" in Accessibility settings."
                 )
-                .setPositiveButton("設定を開く") { _, _ ->
+                .setPositiveButton("Open Settings") { _, _ ->
                     MusicLockOverlayService.openAccessibilitySettings(this)
                 }
-                .setNegativeButton("あとで", null)
+                .setNegativeButton("Later", null)
                 .show()
         }
     }

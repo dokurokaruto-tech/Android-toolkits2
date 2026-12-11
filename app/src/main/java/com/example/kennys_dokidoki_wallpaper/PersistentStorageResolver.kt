@@ -19,15 +19,17 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 enum class StorageLocationMode(val wireName: String, val label: String) {
-    AUTO("auto", "自動検出"),
-    INTERNAL("internal", "本体"),
-    SD_CARD("sd_card", "SDカード");
+    AUTO("auto", "Auto-detect"),
+    INTERNAL("internal", "Internal"),
+    SD_CARD("sd_card", "SD Card");
 
     companion object {
         fun fromWire(raw: String?): StorageLocationMode = when (raw) {
@@ -39,8 +41,8 @@ enum class StorageLocationMode(val wireName: String, val label: String) {
 }
 
 enum class StorageDataCategory(val dirName: String, val label: String) {
-    MUSIC("music", "音楽データ"),
-    VISUAL("visual", "イラストデータ")
+    MUSIC("music", "Music Data"),
+    VISUAL("visual", "Visual Data")
 }
 
 data class VolumeCategoryStats(
@@ -158,7 +160,7 @@ internal object PersistentStorageResolver {
     fun buildShortSummary(context: Context): String {
         val music = getMode(context, StorageDataCategory.MUSIC).label
         val visual = getMode(context, StorageDataCategory.VISUAL).label
-        return "音楽: $music / イラスト: $visual"
+        return "Music: $music / Visual: $visual"
     }
 
     fun hasAllFilesAccess(): Boolean {
@@ -326,7 +328,7 @@ internal object PersistentStorageResolver {
         for ((idx, srcFile) in allFiles.withIndex()) {
             val rel = srcFile.absolutePath.removePrefix(srcPrefix).trimStart(File.separatorChar, '/')
             val dstFile = File(dstCatDir, rel)
-            onProgress("${category.label}を移住中 (${idx + 1}/${allFiles.size}): ${srcFile.name}")
+            onProgress("Migrating ${category.label} (${idx + 1}/${allFiles.size}): ${srcFile.name}")
             if (dstFile.isFile && dstFile.length() == srcFile.length() && srcFile.length() > 0L) {
                 skipped++
                 if (deleteSourceAfterVerify) {
@@ -423,6 +425,7 @@ internal object PersistentStorageResolver {
 
     fun showSettingsDialog(context: Context, onChanged: () -> Unit = {}) {
         val summary = getStatusSummary(context)
+        val dialogScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val dp = context.resources.displayMetrics.density
         val pad = (16 * dp).toInt()
         val root = LinearLayout(context).apply {
@@ -433,10 +436,10 @@ internal object PersistentStorageResolver {
         val permText = TextView(context).apply {
             textSize = 12.5f
             if (summary.hasAllFilesAccess) {
-                text = "● 外部ストレージアクセス許可済み\n音楽とイラストで別々に保存先（本体 / SDカード）を選べます。"
+                text = "● External storage access granted\nYou can choose separate storage locations (Internal / SD Card) for Music and Visual data."
                 setTextColor(Color.parseColor("#86EFAC"))
             } else {
-                text = "● 外部ストレージアクセス未許可（アプリ内領域へ保存中）\n下のボタンから全ファイルアクセスを許可すると本体・SDカード指定と移住が使えます。"
+                text = "● External storage access not granted (saving in app storage)\nGrant All Files Access below to select Internal/SD Card storage and migrate data."
                 setTextColor(Color.parseColor("#FCA5A5"))
             }
         }
@@ -444,7 +447,7 @@ internal object PersistentStorageResolver {
 
         if (!summary.hasAllFilesAccess) {
             root.addView(MaterialButton(context).apply {
-                text = "全ファイルアクセス権限を許可する"
+                text = "Grant All Files Access"
                 setOnClickListener {
                     runCatching { context.startActivity(createAllFilesPermissionIntent(context)) }
                 }
@@ -495,25 +498,25 @@ internal object PersistentStorageResolver {
                 setTextColor(Color.parseColor("#B0B5C0"))
                 setPadding(0, (4 * dp).toInt(), 0, (6 * dp).toInt())
                 val sdText = if (sdAvailable) {
-                    "SDカード: ${sdStats.fileCount}件 (${formatMb(sdStats.totalBytes)})"
+                    "SD Card: ${sdStats.fileCount} files (${formatMb(sdStats.totalBytes)})"
                 } else {
-                    "SDカード: 未検出"
+                    "SD Card: Not detected"
                 }
-                text = "本体: ${internalStats.fileCount}件 (${formatMb(internalStats.totalBytes)})  /  $sdText"
+                text = "Internal: ${internalStats.fileCount} files (${formatMb(internalStats.totalBytes)})  /  $sdText"
             })
 
             val rg = RadioGroup(context)
             val rbAuto = RadioButton(context).apply {
                 id = radioIdOffset + 1
-                text = "自動検出（既存データがある側）"
+                text = "Auto-detect (volume with existing data)"
             }
             val rbInternal = RadioButton(context).apply {
                 id = radioIdOffset + 2
-                text = "本体（高速ロード・内部ストレージ）"
+                text = "Internal Storage (fastest loading)"
             }
             val rbSd = RadioButton(context).apply {
                 id = radioIdOffset + 3
-                text = if (sdAvailable) "SDカード（本体容量を節約）" else "SDカード（未挿入）"
+                text = if (sdAvailable) "SD Card (saves internal space)" else "SD Card (not inserted)"
                 isEnabled = sdAvailable
             }
             rg.addView(rbAuto)
@@ -533,13 +536,13 @@ internal object PersistentStorageResolver {
                         text = label
                         setOnClickListener {
                             MaterialAlertDialogBuilder(context)
-                                .setTitle("${category.label}を移住")
-                                .setMessage("「$label」を実行しますか？\nファイルをコピーしてサイズ検証後に元のファイルを削除し、保存先を自動で切り替えます。")
-                                .setPositiveButton("移住を実行") { _, _ ->
+                                .setTitle("Migrate ${category.label}")
+                                .setMessage("Run \"$label\"?\nFiles will be copied, verified by size, removed from the source, and the storage location will switch automatically.")
+                                .setPositiveButton("Start Migration") { _, _ ->
                                     isEnabled = false
                                     tvMigrationStatus.visibility = android.view.View.VISIBLE
-                                    tvMigrationStatus.text = "${category.label}の移住を開始しています..."
-                                    CoroutineScope(Dispatchers.Main.immediate).launch {
+                                    tvMigrationStatus.text = "Starting ${category.label} migration..."
+                                    dialogScope.launch {
                                         val res = withContext(Dispatchers.IO) {
                                             migrateCategoryBetweenVolumes(
                                                 context = context,
@@ -547,29 +550,29 @@ internal object PersistentStorageResolver {
                                                 targetMode = targetMode,
                                                 deleteSourceAfterVerify = true
                                             ) { msg ->
-                                                CoroutineScope(Dispatchers.Main.immediate).launch {
+                                                dialogScope.launch {
                                                     tvMigrationStatus.text = msg
                                                 }
                                             }
                                         }
-                                        val msg = "${category.label}移住完了: 移動 ${res.movedFiles}件 (${formatMb(res.movedBytes)})" +
-                                            if (res.failedFiles > 0) " / 失敗 ${res.failedFiles}件" else ""
+                                        val msg = "${category.label} migration complete: moved ${res.movedFiles} files (${formatMb(res.movedBytes)})" +
+                                            if (res.failedFiles > 0) " / failed ${res.failedFiles}" else ""
                                         tvMigrationStatus.text = msg
                                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                         rg.check(if (targetMode == StorageLocationMode.SD_CARD) rbSd.id else rbInternal.id)
                                         onChanged()
                                     }
                                 }
-                                .setNegativeButton("キャンセル", null)
+                                .setNegativeButton("Cancel", null)
                                 .show()
                         }
                     })
                 }
                 if (internalStats.fileCount > 0) {
-                    addMigrateButton("📦 本体 → SDカードへ移住 (${internalStats.fileCount}件)", StorageLocationMode.SD_CARD)
+                    addMigrateButton("📦 Migrate Internal → SD Card (${internalStats.fileCount} files)", StorageLocationMode.SD_CARD)
                 }
                 if (sdStats.fileCount > 0) {
-                    addMigrateButton("📦 SDカード → 本体へ移住 (${sdStats.fileCount}件)", StorageLocationMode.INTERNAL)
+                    addMigrateButton("📦 Migrate SD Card → Internal (${sdStats.fileCount} files)", StorageLocationMode.INTERNAL)
                 }
             }
             return card to rg
@@ -596,27 +599,27 @@ internal object PersistentStorageResolver {
 
         if (summary.hasAllFilesAccess && summary.legacyAppDataCount > 0) {
             root.addView(MaterialButton(context).apply {
-                text = "旧アプリ内データ (${summary.legacyAppDataCount} 件) を共有フォルダへ移行"
+                text = "Migrate legacy app data (${summary.legacyAppDataCount} files) to shared folder"
                 setOnClickListener {
                     isEnabled = false
-                    text = "移行中..."
-                    CoroutineScope(Dispatchers.Main.immediate).launch {
+                    text = "Migrating..."
+                    dialogScope.launch {
                         val moved = withContext(Dispatchers.IO) { migrateLegacyAppData(context) }
-                        Toast.makeText(context, "${moved} 件を共有フォルダへ移行しました", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Migrated $moved files to shared folder", Toast.LENGTH_LONG).show()
                         MusicLibraryStore.reloadFromStorage(context)
                         DataManager.loadData(context, forceReload = true)
                         onChanged()
-                        text = "移行完了 (${moved} 件)"
+                        text = "Migration complete ($moved files)"
                     }
                 }
             })
         }
 
         val scroll = ScrollView(context).apply { addView(root) }
-        MaterialAlertDialogBuilder(context)
-            .setTitle("コンテンツ保存先・移住設定")
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle("Storage Location & Migration")
             .setView(scroll)
-            .setPositiveButton("保存") { _, _ ->
+            .setPositiveButton("Save") { _, _ ->
                 val nextMusic = when (rgMusic.checkedRadioButtonId) {
                     102 -> StorageLocationMode.INTERNAL
                     103 -> StorageLocationMode.SD_CARD
@@ -631,11 +634,13 @@ internal object PersistentStorageResolver {
                 setMode(context, StorageDataCategory.VISUAL, nextVisual, persistToExternal = true)
                 MusicLibraryStore.reloadFromStorage(context)
                 DataManager.loadData(context, forceReload = true)
-                Toast.makeText(context, "保存先を更新しました（${buildShortSummary(context)}）", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "Storage location updated (${buildShortSummary(context)})", Toast.LENGTH_LONG).show()
                 onChanged()
             }
-            .setNegativeButton("閉じる", null)
-            .show()
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.setOnDismissListener { dialogScope.cancel() }
+        dialog.show()
     }
 
     private fun selectAutoBaseDirFor(

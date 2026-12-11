@@ -44,6 +44,7 @@ import java.io.File
 object MusicPlayerController {
 
     private const val PROGRESS_POLL_MS = 400L
+    private const val STANDBY_IDLE_RELEASE_MS = 45_000L
     private const val LOOP_UI_POLL_MS = 200L
     private const val RESTART_THRESHOLD_MS = 3_000L
     private const val MAX_HISTORY_SIZE = 200
@@ -133,6 +134,13 @@ object MusicPlayerController {
     private var currentVolume: Float = MusicPlaybackFadePolicy.FULL_VOLUME
     private var appContext: Context? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val idleStandbyReleaseRunnable = Runnable {
+        if (!_state.value.isPlaying && !isExoPlayingSafe()) {
+            if (standbyExoPlayer != null || prevStandbyExoPlayer != null) {
+                releaseStandbyPlayer()
+            }
+        }
+    }
     private var resumeOnFocusGain: Boolean = false
     private val restoreLock = Any()
     private var hasRestored: Boolean = false
@@ -1173,13 +1181,17 @@ object MusicPlayerController {
                     slot.leadingSilenceMs != updatedTrack.leadingSilenceMs ||
                     newSpec != activeClipSpec
                 if (clipParamsChanged && newSpec != activeClipSpec) {
-                    val sourceStructureChanged = activeClipSpec.kind != newSpec.kind ||
-                        activeClipSpec.clipStartMs != newSpec.clipStartMs ||
-                        activeClipSpec.clipEndMs != newSpec.clipEndMs ||
-                        activeClipSpec.introStartMs != newSpec.introStartMs ||
-                        activeClipSpec.loopBehavior != newSpec.loopBehavior
+                    val sourceStructureChanged = MusicPlaybackClipPolicy.shouldReconfigureOnLibrarySync(
+                        activeSpec = activeClipSpec,
+                        newSpec = newSpec
+                    )
                     if (!sourceStructureChanged) {
-                        activeClipSpec = newSpec
+                        // 待機昇格・ギャップレス遷移で先頭無音クリップ中の通常再生は clipStartMs を維持し、シーク位置のズレを防ぐ
+                        if (activeClipSpec.kind == newSpec.kind &&
+                            activeClipSpec.clipStartMs == newSpec.clipStartMs
+                        ) {
+                            activeClipSpec = newSpec
+                        }
                     } else {
                         val liveUiPos = getLivePositionMs()
                         val resumeUiMs = MusicPlaybackClipPolicy.resolveResumeUiMs(
@@ -1223,6 +1235,7 @@ object MusicPlayerController {
     fun stop() {
         runOnMain {
             resumeOnFocusGain = false
+            cancelIdleStandbyRelease()
             cancelPendingPrepare()
             stopTicker()
             unregisterBecomingNoisyReceiver()
@@ -1247,6 +1260,7 @@ object MusicPlayerController {
         historyMode: HistoryMode,
         startUiOverrideMs: Long? = null
     ) {
+        cancelIdleStandbyRelease()
         val queue = _state.value.queue
         if (index !in queue.indices) {
             return
@@ -1506,6 +1520,9 @@ object MusicPlayerController {
         if (!file.isFile && (slot.audioBytes == null || slot.audioBytes.isEmpty())) {
             pauseInternal(PauseMode.IMMEDIATE, FocusReleaseMode.KEEP_FOCUS)
             return
+        }
+        if (shouldPlay) {
+            cancelIdleStandbyRelease()
         }
         if (shouldPlay && !requestAudioFocus()) {
             return
@@ -2731,9 +2748,21 @@ object MusicPlayerController {
      *   2. IMMEDIATE なら即座に pause()、FADE_OUT なら 36ms フェード後に pause()
      *   3. 音声停止完了後に Visualizer ハードウェアを無効化（AudioFlinger の音量跳ね返りを防止）
      */
+    private fun scheduleIdleStandbyRelease() {
+        mainHandler.removeCallbacks(idleStandbyReleaseRunnable)
+        if (standbyExoPlayer != null || prevStandbyExoPlayer != null) {
+            mainHandler.postDelayed(idleStandbyReleaseRunnable, STANDBY_IDLE_RELEASE_MS)
+        }
+    }
+
+    private fun cancelIdleStandbyRelease() {
+        mainHandler.removeCallbacks(idleStandbyReleaseRunnable)
+    }
+
     private fun pauseInternal(pauseMode: PauseMode, focusRelease: FocusReleaseMode) {
         cancelPendingPrepare()
         stopTicker()
+        scheduleIdleStandbyRelease()
         fadeJob?.cancel()
         fadeJob = null
         unregisterBecomingNoisyReceiver()
@@ -2787,6 +2816,7 @@ object MusicPlayerController {
         if (focusMode == FocusAcquireMode.REQUEST && !requestAudioFocus()) {
             return
         }
+        cancelIdleStandbyRelease()
         val volumeMode = MusicPlaybackFadePolicy.resolveStartMode(PlaybackStartKind.RESUME_PAUSED)
         fadeJob?.cancel()
         fadeJob = null
@@ -2812,6 +2842,9 @@ object MusicPlayerController {
         }
         if (volumeMode == StartVolumeMode.FADE_IN) {
             startFadeIn(exo)
+        }
+        if (standbyExoPlayer == null && prevStandbyExoPlayer == null) {
+            prepareStandbyNextPlayer()
         }
     }
 
