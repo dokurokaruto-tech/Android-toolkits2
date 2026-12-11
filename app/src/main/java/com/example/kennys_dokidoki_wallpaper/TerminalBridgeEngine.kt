@@ -426,12 +426,22 @@ internal object TerminalBridgeEngine {
         val rootFolderId = DriveRootResolver.getRootFolderId(app)
             ?: throw IOException("My digital record ルートフォルダが未設定です。")
         return DriveSessionCache.withValidSession(app, webAppUrl, token) { session ->
-            val terminalId = GoogleDriveClient.ensureSubfolderDirect(
+            val deviceId = DeviceProfileStore.getDeviceId(app)
+            val terminalId = DeviceProfileStore.ensureDeviceTerminalFolder(
                 accessToken = session.accessToken,
-                parentFolderId = rootFolderId,
-                defaultName = "terminal",
-                aliasNames = listOf("terminal", "Terminal")
+                rootFolderId = rootFolderId,
+                deviceId = deviceId
             )
+            runCatching {
+                DeviceProfileStore.syncRegistryIfNeeded(
+                    context = app,
+                    accessToken = session.accessToken,
+                    rootFolderId = rootFolderId,
+                    liveBridgeOnline = TerminalBridgeService.isRunning,
+                    screenAgentArmed = LunarScreenAgentService.isArmed,
+                    force = false
+                )
+            }
             block(session.accessToken, terminalId)
         }
     }
@@ -654,7 +664,7 @@ internal object TerminalBridgeEngine {
                     mimeType = "application/json",
                     bytes = payloadBytes
                 )
-                drivePathLabel = "My digital record/terminal/index/storage_index.json"
+                drivePathLabel = "${DeviceProfileStore.getDriveTerminalPathLabel(context)}/index/storage_index.json"
             } else {
                 // 8MB 超なら 9MB 未満チャンクに自動分割（9MB 分割思想の融合）
                 val chunkSize = 8 * 1024 * 1024
@@ -696,7 +706,7 @@ internal object TerminalBridgeEngine {
                     mimeType = "application/json",
                     bytes = manifest.toString(2).toByteArray(Charsets.UTF_8)
                 )
-                drivePathLabel = "My digital record/terminal/index/storage_index_manifest.json ($partIndex 分割)"
+                drivePathLabel = "${DeviceProfileStore.getDriveTerminalPathLabel(context)}/index/storage_index_manifest.json ($partIndex 分割)"
             }
         }
 
@@ -932,7 +942,7 @@ internal object TerminalBridgeEngine {
         }
 
         onProgress(100, "確認データの送信完了")
-        val copyMsg = "Driveの「My digital record/terminal/outbox/inspect_${request.requestId}」に確認用データ（${uploaded}件）を送信したよ！中身を見て判断して！"
+        val copyMsg = "Driveの「${DeviceProfileStore.getDriveTerminalPathLabel(context)}/outbox/inspect_${request.requestId}」に確認用データ（${uploaded}件）を送信したよ！中身を見て判断して！"
         TerminalInspectFulfillResult(uploaded, skipped, copyMsg)
     }
 

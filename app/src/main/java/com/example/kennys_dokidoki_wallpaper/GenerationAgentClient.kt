@@ -124,7 +124,7 @@ object GenerationAgentClient {
     private const val ENGINE_MODE_KEY = "generation_engine_mode"
     private const val COLAB_URL_KEY = "colab_server_url"
     private const val COLAB_NOTEBOOK_URL_KEY = "colab_notebook_url"
-    const val DEFAULT_COLAB_NOTEBOOK_URL = "https://colab.research.google.com/drive/1AeAo12GvNBnFc5EQcSAG9MH4x_-BE006"
+    const val DEFAULT_COLAB_NOTEBOOK_URL = "https://colab.research.google.com/drive/1S8ASAYfANVdaIibvQQctXaXsjV12vP2D"
     private const val TAG = "GenerationAgent"
 
     private fun settings(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE)

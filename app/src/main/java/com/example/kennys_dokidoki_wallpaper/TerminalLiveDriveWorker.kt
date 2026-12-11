@@ -29,10 +29,21 @@ internal object TerminalLiveDriveWorker {
 
     private val VIDEO_EXTS = setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "ts")
 
+    @Volatile private var cachedDeviceId: String? = null
     @Volatile private var cachedInboxId: String? = null
     @Volatile private var cachedOutboxId: String? = null
     @Volatile private var cachedArchiveId: String? = null
     @Volatile private var cachedLastResultId: String? = null
+
+    private fun ensureCacheForDevice(deviceId: String) {
+        if (cachedDeviceId != deviceId) {
+            cachedDeviceId = deviceId
+            cachedInboxId = null
+            cachedOutboxId = null
+            cachedArchiveId = null
+            cachedLastResultId = null
+        }
+    }
 
     data class PollOutcome(
         val processed: Boolean,
@@ -139,6 +150,9 @@ internal object TerminalLiveDriveWorker {
             return@withContext PollOutcome(false, "", "すべてのファイルアクセス権限が未許可")
         }
 
+        val deviceId = DeviceProfileStore.getDeviceId(context)
+        val deviceName = DeviceProfileStore.getDeviceNickname(context)
+        ensureCacheForDevice(deviceId)
         TerminalBridgeEngine.withDriveTerminal(context) { accessToken, terminalId ->
             val inboxId = getInboxId(accessToken, terminalId)
             val inboxFiles = GoogleDriveClient.listFolderFilesDirect(accessToken, inboxId)
@@ -260,6 +274,8 @@ internal object TerminalLiveDriveWorker {
             val summary = "${actionLabels.joinToString("+")} (${actionLabels.size}/${commandList.size}件実行$suffix)"
             val fullResult = JSONObject()
                 .put("cmdId", cmdId)
+                .put("deviceId", deviceId)
+                .put("deviceName", deviceName)
                 .put("completedAtMs", completedAtMs)
                 .put("readOnly", readOnly)
                 .put("fastMode", !needsOutboxFolder)
@@ -288,6 +304,8 @@ internal object TerminalLiveDriveWorker {
                 )
                 val pointer = JSONObject()
                     .put("cmdId", cmdId)
+                    .put("deviceId", deviceId)
+                    .put("deviceName", deviceName)
                     .put("completedAtMs", completedAtMs)
                     .put("readOnly", readOnly)
                     .put("outboxFolderName", folderName)
@@ -1214,6 +1232,8 @@ internal object TerminalLiveDriveWorker {
             return@withContext false
         }
         val (jpeg, _) = svc.captureScreenshotJpeg(maxSide = 720)
+        stateObj.put("deviceId", DeviceProfileStore.getDeviceId(context))
+        stateObj.put("deviceName", DeviceProfileStore.getDeviceNickname(context))
         stateObj.put("capturedAtMs", System.currentTimeMillis())
 
         TerminalBridgeEngine.withDriveTerminal(context) { accessToken, terminalId ->

@@ -83,6 +83,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
     private lateinit var liveBridgeSwitch: MaterialSwitch
     private lateinit var liveModeReadOnlyBtn: TextView
     private lateinit var liveModeReadWriteBtn: TextView
+    private lateinit var liveDevicePillView: TextView
     private lateinit var liveInfoBox: LinearLayout
     private lateinit var liveStateHeadlineView: TextView
     private lateinit var liveStateDetailView: TextView
@@ -373,6 +374,27 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
         headerRow.addView(liveBridgeSwitch)
         card.addView(headerRow)
 
+        // Device identity pill (tap to open per-device settings)
+        liveDevicePillView = TextView(this).apply {
+            textSize = 12f
+            setTextColor(colorBlue)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = roundedBg(colorBlueTint, 10)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+            setOnClickListener {
+                DeviceProfileStore.showDeviceSettingsDialog(this@ScriptsActivity) {
+                    refreshLiveBridgeUi()
+                }
+            }
+        }
+        card.addView(liveDevicePillView)
+
         // Mode selector pills (READ-ONLY vs READ-WRITE)
         val modeBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -598,6 +620,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             liveModeReadWriteBtn.setTextColor(colorAmber)
         }
 
+        liveDevicePillView.text = "この端末: ${DeviceProfileStore.getDeviceNickname(this)} (${DeviceProfileStore.getDeviceId(this)})  •  端末設定 ▸"
         liveInfoBox.visibility = if (running) View.VISIBLE else View.GONE
         liveActionsBox.visibility = if (running) View.VISIBLE else View.GONE
         liveOfflineHintView.visibility = if (running) View.GONE else View.VISIBLE
@@ -610,7 +633,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             } else {
                 "初回チェック中..."
             }
-            liveStateDetailView.text = "最終チェック: $timeStr  •  監視先: My digital record/terminal/inbox"
+            liveStateDetailView.text = "最終チェック: $timeStr  •  監視先: ${DeviceProfileStore.getDriveTerminalPathLabel(this)}/inbox"
         }
     }
 
@@ -1438,7 +1461,7 @@ class ScriptsActivity : AppCompatActivity(), LunarScriptHost {
             return
         }
 
-        startActivityBanner("Gemini からの受信を確認", "My digital record/terminal/inbox を確認中...")
+        startActivityBanner("Gemini からの受信を確認", "${DeviceProfileStore.getDriveTerminalPathLabel(this)}/inbox を確認中...")
         activityProgress.isIndeterminate = true
         activeNativeJob = lifecycleScope.launch {
             try {

@@ -3590,6 +3590,15 @@ class MainActivity : AppCompatActivity(), SharedPreferences.OnSharedPreferenceCh
                             }
                         },
                         SettingsRowSpec(
+                            "この端末の設定・マルチ端末分離",
+                            DeviceProfileStore.buildShortSummary(this)
+                        ) {
+                            DeviceProfileStore.showDeviceSettingsDialog(this) {
+                                refreshAllUI()
+                                SettingsHubBuilder.refreshRootView(settingsLayout)
+                            }
+                        },
+                        SettingsRowSpec(
                             "クラウド Vault 一括保存・復元",
                             "全画像・タグ・AIチャット・日記・音楽スナップショットの保存と復元"
                         ) {

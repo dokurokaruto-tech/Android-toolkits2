@@ -129,6 +129,7 @@ class TerminalBridgeService : Service() {
             ACTION_UPDATE_MODE -> {
                 isReadOnly = intent.getBooleanExtra(EXTRA_READ_ONLY, true)
                 appendLog(if (isReadOnly) "モード変更: 読み取り専用" else "モード変更: 安全退避を許可")
+                DeviceProfileStore.syncRegistryAsync(applicationContext, liveBridgeOnline = isRunning, force = true)
                 updateNotification()
                 return START_STICKY
             }
@@ -172,7 +173,8 @@ class TerminalBridgeService : Service() {
         isRunning = true
         lastError = null
         lastStatusLine = "監視を開始しました（10秒ごと自動チェック）"
-        appendLog("Live Bridge 監視開始（10秒間隔・Drive 自動中継）")
+        appendLog("Live Bridge 監視開始 [${DeviceProfileStore.getDeviceNickname(applicationContext)}]（${DeviceProfileStore.getDriveTerminalPathLabel(applicationContext)}）")
+        DeviceProfileStore.syncRegistryAsync(applicationContext, liveBridgeOnline = true, force = true)
         updateNotification()
 
         pollLoopJob?.cancel()
@@ -236,6 +238,7 @@ class TerminalBridgeService : Service() {
         liveSnapshotJob = null
         lastStatusLine = "オフライン"
         if (LunarScreenAgentService.isArmed) LunarScreenAgentService.disarm("Live Bridge 停止")
+        DeviceProfileStore.syncRegistryAsync(applicationContext, liveBridgeOnline = false, force = true)
         appendLog("Live Bridge を停止しました")
     }
 
@@ -268,11 +271,12 @@ class TerminalBridgeService : Service() {
             Intent(this, TerminalBridgeService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val deviceNick = DeviceProfileStore.getDeviceNickname(this)
         val modeText = (if (isReadOnly) "読み取り専用" else "安全退避可") + (if (LunarScreenAgentService.isArmed) "・画面操作ON" else "")
         val title = if (isBusyProcessing) {
-            "Live Bridge 処理中...（$modeText）"
+            "Live Bridge [$deviceNick] 処理中...（$modeText）"
         } else {
-            "Live Bridge 監視中（$modeText）"
+            "Live Bridge [$deviceNick] 監視中（$modeText）"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_home_scripts)
