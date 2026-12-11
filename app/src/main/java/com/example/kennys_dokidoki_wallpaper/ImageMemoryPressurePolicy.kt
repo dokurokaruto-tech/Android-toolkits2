@@ -18,6 +18,9 @@ object ImageMemoryPressurePolicy {
     const val GRID_BINDS_PER_CYCLE = 18
     const val CYCLE_MIN_INTERVAL_MS = 12_000L
     const val HEARTBEAT_MS = 10_000L
+    const val IDLE_HEARTBEAT_MS = 60_000L
+    const val SLEEP_RAM_GRACE_MS = 20_000L
+    const val DISK_PRUNE_MIN_INTERVAL_MS = 3L * 60L * 1000L
 
     const val GRID_THUMB_WIDTH = 280
     const val GRID_THUMB_HEIGHT = 498
@@ -100,6 +103,36 @@ object ImageMemoryPressurePolicy {
     fun shouldRunHeartbeat(elapsedMs: Long): Boolean = elapsedMs >= HEARTBEAT_MS
 
     fun shouldSweepDisk(band: Band): Boolean = band == Band.HOT || band == Band.CRITICAL
+
+    /**
+     * サムネイルのディスクキャッシュ掃除（prune）を走らせるべきか判定する。
+     * - CRITICAL 時は即座に許可
+     * - それ以外は最小間隔（3分）未満の連続走査を抑止し、HOT 以上または新規読み込みがあった時だけ実行する
+     */
+    fun shouldRunDiskPrune(
+        band: Band,
+        elapsedSinceLastPruneMs: Long,
+        hasPendingDiskWrites: Boolean
+    ): Boolean {
+        if (band == Band.CRITICAL) {
+            return true
+        }
+        if (elapsedSinceLastPruneMs < DISK_PRUNE_MIN_INTERVAL_MS) {
+            return false
+        }
+        return shouldSweepDisk(band) || hasPendingDiskWrites
+    }
+
+    /**
+     * 画像操作がない CALM 状態（AIチャット・音楽画面・静止中など）では心拍を 60 秒間隔へ減速する。
+     */
+    fun nextHeartbeatDelayMs(band: Band, hadRecentImageActivity: Boolean): Long {
+        return if (band == Band.CALM && !hadRecentImageActivity) {
+            IDLE_HEARTBEAT_MS
+        } else {
+            HEARTBEAT_MS
+        }
+    }
 
     fun shouldClearGlideDisk(@Suppress("UNUSED_PARAMETER") band: Band): Boolean = false
 

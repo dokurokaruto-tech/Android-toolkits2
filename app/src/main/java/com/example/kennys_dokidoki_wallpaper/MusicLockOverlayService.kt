@@ -10,14 +10,19 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,13 +33,155 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
+ * ロック画面オーバーレイの表示抑止判定を行う純粋ポリシー。
+ * PIN・パターン・パスワード入力画面（キーガードバウンサー）やクイック設定展開中に
+ * 透明タッチ帯がシステム UI のタップを奪わないよう判定する。
+ */
+internal object MusicLockOverlayPolicy {
+
+    private val BLOCKING_PACKAGES = setOf(
+        "com.android.phone",
+        "com.android.emergency",
+        "com.google.android.dialer"
+    )
+
+    // SystemUI の PIN / パターン / パスワード入力（AOSP・Xperia・Samsung One UI）およびクイック設定の代表 ID
+    private val BLOCKING_VIEW_ID_TOKENS = listOf(
+        "keyguard_bouncer",
+        "bouncer_container",
+        "keyguard_security_container",
+        "keyguard_host_view",
+        "keyguard_pin_view",
+        "keyguard_password_view",
+        "keyguard_pattern_view",
+        "keyguard_sim_pin",
+        "keyguard_sim_puk",
+        "keyguard_sec_pin",
+        "keyguard_sec_password",
+        "keyguard_sec_pattern",
+        "sec_keyguard_bouncer",
+        "kg_pin_",
+        "kg_password_",
+        "kg_pattern_",
+        "kg_bouncer",
+        "pinentry",
+        "passwordentry",
+        "simpinentry",
+        "lockpatternview",
+        "pin_pad",
+        "num_pad",
+        "key_enter",
+        "delete_button",
+        "emergency_call_button",
+        "auth_credential",
+        "biometric_icon",
+        "quick_settings_panel",
+        "qs_detail",
+        "qs_footer",
+        "qs_customize",
+        "brightness_slider",
+        "brightness_mirror"
+    )
+
+    // SystemUI テンキーの完全一致 ID（他画面との誤一致を防ぐため短い ID は完全一致で判定）
+    private val BLOCKING_EXACT_SYSTEMUI_IDS = setOf(
+        "key0", "key1", "key2", "key3", "key4",
+        "key5", "key6", "key7", "key8", "key9",
+        "key_enter", "delete_button", "cancel_button",
+        "digit_text", "klondike_text"
+    )
+
+    private val BLOCKING_CLASS_TOKENS = listOf(
+        "lockpatternview",
+        "passwordtextview",
+        "numpadkey",
+        "keyguardpinview",
+        "keyguardpasswordview",
+        "keyguardpatternview",
+        "keyguardsecuritycontainer",
+        "keyguardbouncer",
+        "keyguardsecpinview",
+        "keyguardsecpasswordview",
+        "keyguardsecpatternview",
+        "biometricprompt"
+    )
+
+    fun isSystemUiPackage(packageName: String?): Boolean {
+        val pkg = packageName?.trim()?.lowercase().orEmpty()
+        return pkg == "com.android.systemui" || pkg.startsWith("com.android.systemui.")
+    }
+
+    fun isBlockingPackage(packageName: String?): Boolean {
+        val pkg = packageName?.trim()?.lowercase().orEmpty()
+        if (pkg.isEmpty()) return false
+        return pkg in BLOCKING_PACKAGES || pkg.contains("emergency") || pkg.contains("biometric")
+    }
+
+    /**
+     * 画面上の 1 ノードが PIN / パターン / パスワード入力またはクイック設定の要素かどうかを判定する。
+     * 非表示ノード（プリロード済みの隠しバウンサー等）は誤検知防止のため必ず除外する。
+     */
+    fun isBlockingNode(
+        packageName: String?,
+        viewIdResourceName: String?,
+        className: String?,
+        isPassword: Boolean,
+        isVisibleToUser: Boolean
+    ): Boolean {
+        if (!isVisibleToUser) {
+            return false
+        }
+        if (isPassword) {
+            return true
+        }
+        if (isBlockingPackage(packageName)) {
+            return true
+        }
+        val cls = className?.trim()?.lowercase().orEmpty()
+        if (cls.isNotEmpty() && BLOCKING_CLASS_TOKENS.any { cls.contains(it) }) {
+            return true
+        }
+        val rawId = viewIdResourceName?.trim()?.lowercase().orEmpty()
+        if (rawId.isEmpty()) {
+            return false
+        }
+        val shortId = rawId.substringAfterLast('/')
+        if (BLOCKING_VIEW_ID_TOKENS.any { shortId.contains(it) }) {
+            return true
+        }
+        if (isSystemUiPackage(packageName) && shortId in BLOCKING_EXACT_SYSTEMUI_IDS) {
+            return true
+        }
+        return false
+    }
+
+    fun shouldShowLockOverlay(
+        isInteractive: Boolean,
+        isKeyguardLocked: Boolean,
+        isMusicWallpaperActive: Boolean,
+        isLockInputOrShadeActive: Boolean
+    ): Boolean {
+        return isInteractive &&
+            isKeyguardLocked &&
+            isMusicWallpaperActive &&
+            !isLockInputOrShadeActive
+    }
+}
+
+/**
  * ロック画面の時計やメール通知を一切隠さず、下部の壁紙音楽コントロール領域だけに
  * 完全透明な TYPE_ACCESSIBILITY_OVERLAY タッチ帯を重ねるユーザー補助サービス。
+ *
+ * PIN・パターン・パスワード入力画面やクイック設定展開中は自動で透明タッチ帯を退避し、
+ * ロック解除操作やシステム UI のタップを妨げない。
  */
 class MusicLockOverlayService : AccessibilityService() {
 
     companion object {
         private const val TAP_SLOP_DP = 18f
+        private const val CONTENT_SYNC_DEBOUNCE_MS = 45L
+        private const val MAX_INSPECT_NODES = 180
+        private const val MAX_INSPECT_DEPTH = 14
 
         fun isEnabled(context: Context): Boolean {
             val expected = ComponentName(context, MusicLockOverlayService::class.java)
@@ -60,23 +207,35 @@ class MusicLockOverlayService : AccessibilityService() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var layoutJob: Job? = null
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
     private var downX = 0f
     private var downY = 0f
     private var downButtonHandled = false
+    private var lastContentCheckMs = 0L
+
+    private val deferredSyncRunnable = Runnable {
+        runCatching { syncOverlayVisibility() }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             runCatching {
                 when (intent?.action) {
-                    Intent.ACTION_SCREEN_ON -> syncOverlayVisibility()
+                    Intent.ACTION_SCREEN_ON -> {
+                        syncOverlayVisibility()
+                        mainHandler.removeCallbacks(deferredSyncRunnable)
+                        mainHandler.postDelayed(deferredSyncRunnable, 220L)
+                    }
                     Intent.ACTION_SCREEN_OFF -> {
+                        mainHandler.removeCallbacks(deferredSyncRunnable)
                         MusicWallpaperLayoutStore.setSystemOverlayActive(false)
                         removeOverlay()
                     }
                     Intent.ACTION_USER_PRESENT -> {
+                        mainHandler.removeCallbacks(deferredSyncRunnable)
                         MusicWallpaperLayoutStore.setSystemOverlayActive(false)
                         removeOverlay()
                         MusicWallpaperLayoutStore.notifyDeviceUnlocked()
@@ -119,10 +278,33 @@ class MusicLockOverlayService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            runCatching {
-                updateSystemOverlayFlag(event)
-                syncOverlayVisibility()
+        val type = event?.eventType ?: return
+        runCatching {
+            when (type) {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                    updateSystemOverlayFlag(event)
+                    syncOverlayVisibility()
+                }
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                    syncOverlayVisibility()
+                }
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                    val km = getSystemService(KeyguardManager::class.java)
+                    if (km?.isKeyguardLocked != true) {
+                        if (overlayView != null) {
+                            removeOverlay()
+                        }
+                        return
+                    }
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastContentCheckMs >= CONTENT_SYNC_DEBOUNCE_MS) {
+                        lastContentCheckMs = now
+                        syncOverlayVisibility()
+                    } else {
+                        mainHandler.removeCallbacks(deferredSyncRunnable)
+                        mainHandler.postDelayed(deferredSyncRunnable, CONTENT_SYNC_DEBOUNCE_MS)
+                    }
+                }
             }
         }
     }
@@ -144,10 +326,12 @@ class MusicLockOverlayService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        mainHandler.removeCallbacks(deferredSyncRunnable)
         removeOverlay()
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(deferredSyncRunnable)
         removeOverlay()
         layoutJob?.cancel()
         serviceScope.cancel()
@@ -161,11 +345,89 @@ class MusicLockOverlayService : AccessibilityService() {
         val interactive = pm?.isInteractive == true
         val locked = km?.isKeyguardLocked == true
 
-        if (interactive && locked && isMusicWallpaperActive()) {
+        if (!interactive || !locked) {
+            removeOverlay()
+            return
+        }
+
+        val musicActive = isMusicWallpaperActive()
+        val blockedByPinOrShade = if (musicActive) isLockInputOrSystemUiBlocking() else false
+
+        if (MusicLockOverlayPolicy.shouldShowLockOverlay(
+                isInteractive = interactive,
+                isKeyguardLocked = locked,
+                isMusicWallpaperActive = musicActive,
+                isLockInputOrShadeActive = blockedByPinOrShade
+            )
+        ) {
             showOverlay()
         } else {
             removeOverlay()
         }
+    }
+
+    /**
+     * ロック画面上に PIN・パターン・パスワード入力（キーガードバウンサー）や
+     * クイック設定パネル・緊急通報画面が表示されているかを UI ツリーから検知する。
+     */
+    private fun isLockInputOrSystemUiBlocking(): Boolean {
+        val roots = ArrayList<AccessibilityNodeInfo>(4)
+        try {
+            val windowList = runCatching { windows }.getOrNull()
+            if (!windowList.isNullOrEmpty()) {
+                for (w in windowList) {
+                    val root = runCatching { w.root }.getOrNull() ?: continue
+                    val pkg = root.packageName?.toString().orEmpty()
+                    if (pkg == packageName) {
+                        continue
+                    }
+                    roots.add(root)
+                }
+            }
+            if (roots.isEmpty()) {
+                val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+                if (activeRoot != null && activeRoot.packageName?.toString() != packageName) {
+                    roots.add(activeRoot)
+                }
+            }
+
+            var inspected = 0
+            val bounds = Rect()
+            for (root in roots) {
+                val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+                queue.add(root to 0)
+                while (queue.isNotEmpty() && inspected < MAX_INSPECT_NODES) {
+                    val (node, depth) = queue.removeFirst()
+                    inspected++
+                    val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+                    if (!visible) {
+                        continue
+                    }
+                    runCatching { node.getBoundsInScreen(bounds) }
+                    val hasArea = bounds.width() > 0 && bounds.height() > 0
+                    if (hasArea && MusicLockOverlayPolicy.isBlockingNode(
+                            packageName = node.packageName?.toString(),
+                            viewIdResourceName = node.viewIdResourceName,
+                            className = node.className?.toString(),
+                            isPassword = node.isPassword,
+                            isVisibleToUser = true
+                        )
+                    ) {
+                        return true
+                    }
+                    if (depth < MAX_INSPECT_DEPTH) {
+                        val childCount = runCatching { node.childCount }.getOrDefault(0)
+                        for (i in 0 until childCount) {
+                            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                            queue.add(child to (depth + 1))
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            return false
+        }
+        return false
     }
 
     private fun isMusicWallpaperActive(): Boolean {
@@ -239,6 +501,11 @@ class MusicLockOverlayService : AccessibilityService() {
         val lockLayout = MusicWallpaperLayoutStore.activeLockLayout.value
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // PIN 入力画面の出現直後にイベント到着が僅かに遅れた場合の安全ガード
+                if (isLockInputOrSystemUiBlocking()) {
+                    removeOverlay()
+                    return false
+                }
                 downX = x
                 downY = y
                 downButtonHandled = false

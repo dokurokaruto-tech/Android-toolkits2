@@ -99,6 +99,54 @@ class ImageMemoryPressurePolicyTest {
     }
 
     @Test
+    fun diskPruneThrottlesFrequentRunsUnlessCritical() {
+        assertFalse(
+            ImageMemoryPressurePolicy.shouldRunDiskPrune(
+                band = ImageMemoryPressurePolicy.Band.CALM,
+                elapsedSinceLastPruneMs = 10_000L,
+                hasPendingDiskWrites = true
+            )
+        )
+        assertFalse(
+            ImageMemoryPressurePolicy.shouldRunDiskPrune(
+                band = ImageMemoryPressurePolicy.Band.CALM,
+                elapsedSinceLastPruneMs = ImageMemoryPressurePolicy.DISK_PRUNE_MIN_INTERVAL_MS,
+                hasPendingDiskWrites = false
+            )
+        )
+        assertTrue(
+            ImageMemoryPressurePolicy.shouldRunDiskPrune(
+                band = ImageMemoryPressurePolicy.Band.CALM,
+                elapsedSinceLastPruneMs = ImageMemoryPressurePolicy.DISK_PRUNE_MIN_INTERVAL_MS,
+                hasPendingDiskWrites = true
+            )
+        )
+        assertTrue(
+            ImageMemoryPressurePolicy.shouldRunDiskPrune(
+                band = ImageMemoryPressurePolicy.Band.CRITICAL,
+                elapsedSinceLastPruneMs = 1_000L,
+                hasPendingDiskWrites = false
+            )
+        )
+    }
+
+    @Test
+    fun idleHeartbeatSlowsDownWhenCalmAndInactive() {
+        assertEquals(
+            ImageMemoryPressurePolicy.IDLE_HEARTBEAT_MS,
+            ImageMemoryPressurePolicy.nextHeartbeatDelayMs(ImageMemoryPressurePolicy.Band.CALM, hadRecentImageActivity = false)
+        )
+        assertEquals(
+            ImageMemoryPressurePolicy.HEARTBEAT_MS,
+            ImageMemoryPressurePolicy.nextHeartbeatDelayMs(ImageMemoryPressurePolicy.Band.CALM, hadRecentImageActivity = true)
+        )
+        assertEquals(
+            ImageMemoryPressurePolicy.HEARTBEAT_MS,
+            ImageMemoryPressurePolicy.nextHeartbeatDelayMs(ImageMemoryPressurePolicy.Band.WARM, hadRecentImageActivity = false)
+        )
+    }
+
+    @Test
     fun keepKeysSkipBlanks() {
         assertEquals(
             setOf("current", "side"),
