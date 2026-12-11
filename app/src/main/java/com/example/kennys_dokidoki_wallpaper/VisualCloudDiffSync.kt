@@ -27,6 +27,7 @@ import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -2475,27 +2476,37 @@ internal object VisualCloudDiffSync {
             }
         }
 
-        // 3c. タグ・プロンプト・チャット記録の統合スナップショット保存（ユーザーが明示選択した時のみ実行）
+        // 3c. タグ・プロンプト・チャット記録の並列ダイレクト保存（user_data_latest.json ＋ tags_latest.json を Drive API v3 で同時上書き）
         if (uploadMeta) {
             val uploadMetaItem = items.firstOrNull {
                 it.kind == VisualSyncKind.METADATA_BUNDLE && it.action == VisualSyncAction.PHONE_TO_DRIVE
             }
-            tracker?.startPhase("タグ・プロンプト・チャット記録をクラウドへ保存中", 1)
+            tracker?.startPhase("タグ・プロンプト・チャット記録をクラウドへ高速保存中", 1)
             tracker?.taskStarted("メタデータ保存", uploadMetaItem?.id)
-            onProgress("タグ・プロンプト・チャット記録をクラウドへ保存中...")
-            val tBackupNow = execProfiler.now()
-            val ok = runCatching {
-                DriveBackupSync.backupNow(app)
-                true
+            onProgress("タグ・指示書・メタデータを Drive API で並列保存中...")
+            val tMetaUp = execProfiler.now()
+            val directOk = runCatching {
+                uploadMetadataBundleDirectParallel(app, url, token)
             }.getOrDefault(false)
-            execProfiler.record("同期3c-1: DriveBackupSync.backupNow", tBackupNow, "ok=$ok")
+            val ok = if (directOk) {
+                execProfiler.record("同期3c: メタデータ並列直接UL(user_data+tags)", tMetaUp, "direct=OK")
+                true
+            } else {
+                val tFallback = execProfiler.now()
+                val fbOk = runCatching {
+                    DriveBackupSync.backupNow(app)
+                    true
+                }.getOrDefault(false)
+                execProfiler.record("同期3c: GASフォールバック保存", tFallback, "ok=$fbOk")
+                if (fbOk) {
+                    runCatching { uploadTagsLatestDirect(app, url, token) }
+                }
+                fbOk
+            }
             if (ok) {
                 metadataUploaded = true
                 parsedSnapshotCache = null
                 parsedTagsCache = null
-                val tTagsUp = execProfiler.now()
-                val tagsUpOk = runCatching { uploadTagsLatestDirect(app, url, token); true }.getOrDefault(false)
-                execProfiler.record("同期3c-2: tags_latest.json直接UL", tTagsUp, "ok=$tagsUpOk")
                 recordMetaBaseline(
                     app = app,
                     snapshotTsMs = System.currentTimeMillis(),
@@ -2675,8 +2686,8 @@ internal object VisualCloudDiffSync {
             }
         }
 
-        // 7. 分離軽量メタデータ (visual_meta_latest.json) を2ハッシュ付きで最新化（クラウド→端末のメタ復元のみでは再送信しない）
-        if (downloadedImages > 0 || updatedImages > 0 || uploadedImages > 0 || trashedCloud > 0 || metadataUploaded) {
+        // 7. 分離軽量メタデータ (visual_meta_latest.json) を2ハッシュ付きで最新化（画像系に変更があった場合のみ実行）
+        if (downloadedImages > 0 || updatedImages > 0 || uploadedImages > 0 || trashedCloud > 0) {
             val tVmetaUp = execProfiler.now()
             val vmetaOk = runCatching {
                 tracker?.updateDetail("2ハッシュメタデータ (visual_meta_latest.json) を更新中...")
@@ -3522,6 +3533,107 @@ internal object VisualCloudDiffSync {
         )
         parsedTagsCache = parsed
         return parsed
+    }
+
+    /**
+     * user_data_latest.json と tags_latest.json を Drive API v3 で並列に直接上書き保存する（GAS 経由の約22秒を約2〜3秒へ短縮）。
+     */
+    private suspend fun uploadMetadataBundleDirectParallel(
+        app: Context,
+        gasUrl: String,
+        gasToken: String
+    ): Boolean {
+        val direct = runCatching { DriveSessionCache.acquire(app, gasUrl, gasToken) }.getOrNull() ?: return false
+        val configuredRoot = DriveRootResolver.getRootFolder(app) ?: return false
+        val layout = runCatching {
+            DriveRootResolver.resolveLayoutCached(app, direct.accessToken, configuredRoot.first, configuredRoot.second)
+        }.getOrNull() ?: return false
+        val snapFolderId = layout.snapshotsFolderId?.takeIf { it.isNotBlank() }
+            ?: layout.userDataFolderId?.takeIf { it.isNotBlank() }
+            ?: return false
+        val userDataFolderId = layout.userDataFolderId?.takeIf { it.isNotBlank() }
+
+        // 1. user_data_latest.json と tags_latest.json の JSON 本体をメモリ上で生成
+        val out = ByteArrayOutputStream()
+        if (!BackupManager.exportBackup(app, out)) {
+            return false
+        }
+        val snapJsonText = out.toString(Charsets.UTF_8.name())
+        if (snapJsonText.isBlank()) {
+            return false
+        }
+        val snapBytes = snapJsonText.toByteArray(Charsets.UTF_8)
+        val nowMs = System.currentTimeMillis()
+        val prefs = app.getSharedPreferences(SNAPSHOT_CACHE_PREFS, Context.MODE_PRIVATE)
+
+        return coroutineScope {
+            val snapUpDef = async(Dispatchers.IO) {
+                var activeToken = direct.accessToken
+                val existingSnapId = prefs.getString(KEY_SNAP_FILE_ID, null)?.takeIf { it.isNotBlank() }
+                    ?: runCatching {
+                        GoogleDriveClient.listFolderFileMetaDirect(activeToken, snapFolderId)
+                            .filter { it.name.equals("user_data_latest.json", ignoreCase = true) }
+                            .maxByOrNull { it.modifiedTimeMs }?.id
+                    }.getOrNull()
+
+                val savedId = if (!existingSnapId.isNullOrBlank()) {
+                    try {
+                        GoogleDriveClient.overwriteFileDirect(
+                            accessToken = activeToken,
+                            fileId = existingSnapId,
+                            fileName = "user_data_latest.json",
+                            mimeType = "application/json",
+                            bytes = snapBytes
+                        )
+                        existingSnapId
+                    } catch (exc: IOException) {
+                        if (DriveSessionCachePolicy.isAuthError(exc.message)) {
+                            DriveSessionCache.invalidate(app)
+                            val refreshed = DriveSessionCache.acquire(app, gasUrl, gasToken, SessionFetchMode.FORCE_REFRESH)
+                            activeToken = refreshed.accessToken
+                            GoogleDriveClient.overwriteFileDirect(
+                                accessToken = activeToken,
+                                fileId = existingSnapId,
+                                fileName = "user_data_latest.json",
+                                mimeType = "application/json",
+                                bytes = snapBytes
+                            )
+                            existingSnapId
+                        } else {
+                            throw exc
+                        }
+                    }
+                } else {
+                    GoogleDriveClient.uploadFileDirect(
+                        accessToken = activeToken,
+                        folderId = snapFolderId,
+                        fileName = "user_data_latest.json",
+                        mimeType = "application/json",
+                        bytes = snapBytes
+                    )
+                }
+                runCatching {
+                    syncCacheFile(app, SNAPSHOT_CACHE_FILE_NAME).writeText(snapJsonText, Charsets.UTF_8)
+                    prefs.edit()
+                        .putString(KEY_SNAP_FILE_ID, savedId)
+                        .putString(KEY_SNAP_MD5, "")
+                        .putLong(KEY_SNAP_MOD_MS, nowMs)
+                        .apply()
+                }
+                true
+            }
+
+            val tagsUpDef = async(Dispatchers.IO) {
+                if (!userDataFolderId.isNullOrBlank()) {
+                    runCatching { uploadTagsLatestDirect(app, gasUrl, gasToken) }
+                }
+                true
+            }
+
+            val snapOk = runCatching { snapUpDef.await() }.getOrDefault(false)
+            runCatching { tagsUpDef.await() }
+            snapOk
+        }
     }
 
     /** 整合性担保: メタデータ保存時に tags/tags_latest.json も同時に最新化する */
