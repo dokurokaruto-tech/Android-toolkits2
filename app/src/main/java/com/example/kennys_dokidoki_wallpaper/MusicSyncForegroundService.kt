@@ -22,12 +22,13 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * 音楽の大量 Google Drive 同期を画面オフ・省電力モードでも継続させる dataSync フォアグラウンドサービス。
+ * Foreground dataSync service that keeps Google Drive music synchronization
+ * running reliably even when the screen turns off or battery saver is active.
  *
  *   [MusicDriveDiffSync] ──▶ sessionState (StateFlow)
  *                                   │
  *                                   v
- *                      MusicSyncForegroundService ──▶ 進捗通知 & キャンセル操作
+ *                      MusicSyncForegroundService ──▶ progress notification & cancel action
  */
 class MusicSyncForegroundService : Service() {
 
@@ -46,9 +47,16 @@ class MusicSyncForegroundService : Service() {
         internal const val ACTION_CANCEL_SYNC =
             "com.example.kennys_dokidoki_wallpaper.action.CANCEL_MUSIC_SYNC"
 
-        /** 同期開始時にフォアグラウンドサービスを起動する（制限環境での例外は安全に吸収する） */
+        @Volatile
+        private var isForegroundStarted: Boolean = false
+
+        @Volatile
+        private var stopRequested: Boolean = false
+
+        /** Starts the foreground service when sync begins (safely ignores background start restrictions). */
         fun start(context: Context) {
             val app = context.applicationContext
+            stopRequested = false
             val intent = Intent(app, MusicSyncForegroundService::class.java)
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -59,9 +67,18 @@ class MusicSyncForegroundService : Service() {
             }
         }
 
-        /** 同期終了時にフォアグラウンドサービスを停止する */
+        /**
+         * Stops the foreground service when sync ends.
+         * If startForegroundService() was just called and the service has not yet entered
+         * startForeground(), we defer stopping until onStartCommand() completes startForeground()
+         * to prevent Android 12+ ForegroundServiceDidNotStartInTimeException on fast syncs.
+         */
         fun stop(context: Context) {
             val app = context.applicationContext
+            stopRequested = true
+            if (!isForegroundStarted) {
+                return
+            }
             runCatching {
                 app.stopService(Intent(app, MusicSyncForegroundService::class.java))
             }
@@ -94,8 +111,8 @@ class MusicSyncForegroundService : Service() {
             )
 
             val tel = state.telemetry
-            val title = tel.phaseTitle.ifBlank { "Google Drive と音楽を同期中..." }
-            val detail = state.progressMessage.ifBlank { tel.detailMessage.ifBlank { "同期を準備しています..." } }
+            val title = tel.phaseTitle.ifBlank { "Syncing music with Google Drive..." }
+            val detail = state.progressMessage.ifBlank { tel.detailMessage.ifBlank { "Preparing sync..." } }
             val hasDeterminate = tel.totalCount > 0
 
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -110,7 +127,7 @@ class MusicSyncForegroundService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .addAction(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    "キャンセル",
+                    "Cancel",
                     cancelPending
                 )
 
@@ -130,10 +147,10 @@ class MusicSyncForegroundService : Service() {
             }
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "音楽クラウド同期",
+                "Music Cloud Sync",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Google Drive との音楽ファイル同期中に進捗を表示します"
+                description = "Shows progress while syncing music files with Google Drive"
                 setShowBadge(false)
             }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -141,8 +158,7 @@ class MusicSyncForegroundService : Service() {
         }
     }
 
-    override fun onCreate() {
-        super.onCreate()
+    private fun promoteToForeground() {
         ensureChannel(this)
         val initial = buildSyncNotification(this, MusicDriveDiffSync.sessionState.value)
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -151,17 +167,26 @@ class MusicSyncForegroundService : Service() {
             0
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, initial, fgsType)
+        isForegroundStarted = true
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        promoteToForeground()
         observeSession()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Always satisfy the startForegroundService() contract on every onStartCommand()
+        // before calling stopSelf(), even when a tiny sync already finished.
+        promoteToForeground()
         if (intent?.action == ACTION_CANCEL_SYNC) {
             MusicDriveDiffSync.cancelBackgroundSync(this)
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (!MusicDriveDiffSync.isSyncRunning()) {
-            stopSelf()
+        if (stopRequested || !MusicDriveDiffSync.isSyncRunning()) {
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         return START_NOT_STICKY
@@ -170,6 +195,7 @@ class MusicSyncForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isForegroundStarted = false
         observerJob?.cancel()
         observerJob = null
         serviceScope.cancel()
@@ -182,7 +208,9 @@ class MusicSyncForegroundService : Service() {
         observerJob = serviceScope.launch {
             MusicDriveDiffSync.sessionState.collectLatest { state ->
                 if (!state.running) {
-                    stopSelf()
+                    if (isForegroundStarted) {
+                        stopSelf()
+                    }
                     return@collectLatest
                 }
                 val now = SystemClock.elapsedRealtime()
